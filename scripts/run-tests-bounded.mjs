@@ -105,6 +105,8 @@ export function validateNestedFilesystemTests(root, readEntries) {
       }
       if (entry.isDirectory()) {
         pending.push({ directory: join(directory, entry.name), depth: depth + 1 });
+      } else if (typeof entry.isFile !== 'function' || !entry.isFile()) {
+        throw new Error('Special filesystem entries under tests are not approved');
       } else if (depth > 0 &&
                  (entry.name.endsWith('.test.mjs') || entry.name.endsWith('.test.ts'))) {
         throw new Error('Nested filesystem test files are not approved');
