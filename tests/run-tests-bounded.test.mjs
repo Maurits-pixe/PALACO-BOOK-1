@@ -153,16 +153,36 @@ test('nested filesystem scanner rejects untracked tests even below real subfolde
     /Nested filesystem test files/);
 });
 
-test('nested filesystem scanner bounds enumeration and does not traverse symlinks', () => {
-  const symlink = { name: 'external', isDirectory: () => false };
-  let visited = 0;
-  assert.doesNotThrow(() => validateNestedFilesystemTests('/test-root', () => {
-    visited += 1;
-    return [symlink];
-  }));
-  assert.equal(visited, 1);
+test('nested filesystem scanner rejects symlinked directories and files', () => {
+  const symlink = (name) => ({
+    name, isDirectory: () => false, isSymbolicLink: () => true,
+  });
+  for (const name of ['external', 'hidden.test.ts']) {
+    let visited = 0;
+    assert.throws(() => validateNestedFilesystemTests('/test-root', () => {
+      visited += 1;
+      return [symlink(name)];
+    }), /Symbolic links under tests are not approved/);
+    assert.equal(visited, 1);
+  }
+});
+
+test('nested filesystem scanner bounds enumeration', () => {
   const many = Array.from({ length: 10001 }, (_, i) =>
     ({ name: 'fixture-' + i, isDirectory: () => false }));
   assert.throws(() => validateNestedFilesystemTests('/test-root', () => many),
     /entry limit/);
+});
+
+test('nested filesystem scanner accepts ordinary non-symlink fixtures', () => {
+  const fixtures = [
+    { name: 'fixture.json', isDirectory: () => false, isSymbolicLink: () => false },
+    { name: 'folder', isDirectory: () => true, isSymbolicLink: () => false },
+  ];
+  let calls = 0;
+  assert.doesNotThrow(() => validateNestedFilesystemTests('/test-root', () => {
+    calls += 1;
+    return calls === 1 ? fixtures : [];
+  }));
+  assert.equal(calls, 2);
 });
