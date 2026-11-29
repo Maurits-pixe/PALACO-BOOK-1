@@ -806,3 +806,17 @@ SHA-1/SHA-256 object formats. Per-Git-call timeout is five seconds.
 This prevents unnoticed HEAD movement across check boundaries; it does
 not constitute a remote attestation or eliminate concurrent filesystem
 races. GO-13 remains DRAFT / HOLD / DENY.
+
+## Phase 69: Revalidate mandatory test inventory throughout execution
+
+CI #784 passed on the phase-68 HEAD. The bounded runner now re-enumerates
+mandatory test filenames, re-reads the Git index with a five-second bound,
+and rechecks regular-file types and the `tests` root before and after
+each test file and once at the end. The snapshot must match the
+originally planned suite exactly; additions, removals, newly indexed
+files, or nested tracked tests fail closed. Regression cases cover
+filesystem and Git-index inventory drift.
+
+This is a local integrity check across test boundaries, not a sandbox.
+Concurrent changes in the intervals between checks remain possible.
+No tests are skipped and GO-13 remains DRAFT / HOLD / DENY.
