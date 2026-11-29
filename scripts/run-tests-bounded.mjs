@@ -123,6 +123,9 @@ export function validateTestFileTypes(planned, inspect) {
     if (!metadata || !metadata.isFile() || metadata.isSymbolicLink()) {
       throw new Error('Test entry is not a regular file: ' + name);
     }
+    if (metadata.nlink !== 1) {
+      throw new Error('Mandatory test file must have exactly one hard link: ' + name);
+    }
   }
 }
 
