@@ -834,3 +834,17 @@ untracked test files, non-test fixtures, and scan bounds.
 The check does not inspect the targets of symlinked subdirectories.
 It is a local discovery control, not a complete filesystem sandbox or
 a guarantee against races between checkpoints. GO-13 DRAFT / HOLD / DENY.
+
+## Phase 71: Reject symbolic links inside the tests tree
+
+CI #794 succeeded on the phase-70 HEAD. Recursive test discovery now
+fails closed upon encountering a symbolic link anywhere under `tests`,
+rather than silently ignoring its target. This covers linked folders
+and linked non-test files; test files in the root already had a
+regular-file type requirement. Regression tests assert symlink refusal,
+ordinary fixtures and continued enumeration bounds.
+
+No symlink target is followed. This does not constitute a filesystem
+sandbox or remove time-of-check/time-of-use races. Mandatory tests, the
+90-second per-file bound and the 20-minute CI timeout are unchanged.
+GO-13 remains DRAFT / HOLD / DENY.
