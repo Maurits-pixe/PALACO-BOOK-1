@@ -820,3 +820,17 @@ filesystem and Git-index inventory drift.
 This is a local integrity check across test boundaries, not a sandbox.
 Concurrent changes in the intervals between checks remain possible.
 No tests are skipped and GO-13 remains DRAFT / HOLD / DENY.
+
+## Phase 70: Nested filesystem test discovery
+
+CI #789 succeeded on the phase-69 HEAD. Alongside the Git-index nested
+test guard, the bounded runner now recursively checks real subdirectories
+under `tests` and rejects nested `*.test.mjs` or `*.test.ts` files,
+even if untracked. It does not traverse symlinks. The scan is bounded
+to 20 levels of nesting and 10,000 directory entries, and runs at each
+existing pre/post test-inventory checkpoint. Regressions cover nested
+untracked test files, non-test fixtures, and scan bounds.
+
+The check does not inspect the targets of symlinked subdirectories.
+It is a local discovery control, not a complete filesystem sandbox or
+a guarantee against races between checkpoints. GO-13 DRAFT / HOLD / DENY.
