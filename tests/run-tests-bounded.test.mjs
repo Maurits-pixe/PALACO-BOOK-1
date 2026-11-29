@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { planTestFiles, validateTestDirectory, validateTestFileTypes, validateTrackedTestInventory, validateTestInventorySnapshot, verifyCleanTestSources, verifyCheckoutHead, TEST_INTEGRITY_PATHS, TEST_TIMEOUT_MS } from '../scripts/run-tests-bounded.mjs';
+import { planTestFiles, validateTestDirectory, validateTestFileTypes, validateTrackedTestInventory, validateTestInventorySnapshot, validateNestedFilesystemTests, verifyCleanTestSources, verifyCheckoutHead, TEST_INTEGRITY_PATHS, TEST_TIMEOUT_MS } from '../scripts/run-tests-bounded.mjs';
 
 test('discovers every JS and TS test file, sorted without filtering permitted suites', () => {
   const files = planTestFiles(['z.test.ts', 'README.md', 'b.test.mjs', 'a.test.mjs']);
@@ -133,4 +133,36 @@ test('test inventory snapshot rejects additions, removals and Git-index drift', 
     original, ['tests/alpha.test.mjs']), /differ from tracked/);
   assert.throws(() => validateTestInventorySnapshot(planned,
     original, [...tracked, 'tests/nested/hidden.test.ts']), /Nested tracked/);
+});
+
+test('nested filesystem scanner rejects untracked tests even below real subfolders', () => {
+  const dir = (name) => ({ name, isDirectory: () => true });
+  const file = (name) => ({ name, isDirectory: () => false });
+  const tree = {
+    '/test-root': [file('alpha.test.mjs'), dir('fixtures')],
+    '/test-root/fixtures': [file('notes.json'), dir('deeper')],
+    '/test-root/fixtures/deeper': [file('hidden.test.ts')],
+  };
+  const scan = (path) => tree[path] ?? [];
+  assert.throws(() => validateNestedFilesystemTests('/test-root', scan),
+    /Nested filesystem test files/);
+  tree['/test-root/fixtures/deeper'] = [file('safe.json')];
+  assert.doesNotThrow(() => validateNestedFilesystemTests('/test-root', scan));
+  tree['/test-root/fixtures'] = [file('unexpected.test.mjs')];
+  assert.throws(() => validateNestedFilesystemTests('/test-root', scan),
+    /Nested filesystem test files/);
+});
+
+test('nested filesystem scanner bounds enumeration and does not traverse symlinks', () => {
+  const symlink = { name: 'external', isDirectory: () => false };
+  let visited = 0;
+  assert.doesNotThrow(() => validateNestedFilesystemTests('/test-root', () => {
+    visited += 1;
+    return [symlink];
+  }));
+  assert.equal(visited, 1);
+  const many = Array.from({ length: 10001 }, (_, i) =>
+    ({ name: 'fixture-' + i, isDirectory: () => false }));
+  assert.throws(() => validateNestedFilesystemTests('/test-root', () => many),
+    /entry limit/);
 });
