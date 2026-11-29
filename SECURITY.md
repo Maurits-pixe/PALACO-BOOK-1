@@ -890,3 +890,18 @@ the scan. No special files or symbolic links are permitted.
 This remains a best-effort local filesystem consistency check, not
 isolation from concurrent mutations or an external trust authority.
 GO-13 stays DRAFT / HOLD / DENY.
+
+## Phase 75: Pin dependency lockfile and CI workflow during tests
+
+CI #813 succeeded on the phase-74 HEAD. The repeated
+`git diff HEAD --quiet` integrity gate now also covers
+`package-lock.json` and `.github/workflows/ci.yml`, in addition
+to the tests, runner and `package.json`. Staged or unstaged
+modifications to these tracked paths between test execution
+boundaries fail closed. Regression assertions check both
+critical paths and uniqueness of the immutable scope.
+
+This protects checked-out source/configuration consistency, not the
+installed `node_modules` tree or untracked files. It cannot rule
+out concurrent time-of-check/time-of-use races. GO-13 remains
+DRAFT / HOLD / DENY; no release or deployment.
