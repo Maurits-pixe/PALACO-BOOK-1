@@ -98,6 +98,11 @@ export function validateNestedFilesystemTests(root, readEntries) {
     for (const entry of readEntries(directory)) {
       inspected += 1;
       if (inspected > 10000) throw new Error('Nested tests scan exceeded entry limit');
+      // Links can conceal test sources outside the examined tree.
+      // Treat them as policy violations instead of skipping the target.
+      if (typeof entry.isSymbolicLink === 'function' && entry.isSymbolicLink()) {
+        throw new Error('Symbolic links under tests are not approved');
+      }
       if (entry.isDirectory()) {
         pending.push({ directory: join(directory, entry.name), depth: depth + 1 });
       } else if (depth > 0 &&
