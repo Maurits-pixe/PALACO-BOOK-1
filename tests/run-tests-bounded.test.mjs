@@ -212,3 +212,27 @@ test('mandatory test files reject hardlinks and missing link count', () => {
   assert.throws(() => validateTestFileTypes(planned, (name) =>
     file(name.endsWith('.test.ts') ? 2 : 1)), /exactly one hard link/);
 });
+
+test('recursive test scanner checks hard links of regular fixture files', () => {
+  const file = (name) => ({
+    name, isDirectory: () => false, isFile: () => true,
+    isSymbolicLink: () => false,
+  });
+  const entries = (directory) => directory === '/root'
+    ? [file('sample.json'), file('alpha.test.mjs')] : [];
+  const stat = (nlink) => ({
+    isFile: () => true, isSymbolicLink: () => false, nlink,
+  });
+  const inspected = [];
+  assert.doesNotThrow(() => validateNestedFilesystemTests('/root',
+    entries, (path) => { inspected.push(path); return stat(1); }));
+  assert.deepEqual(inspected, ['/root/sample.json', '/root/alpha.test.mjs']);
+  for (const count of [0, 2, undefined, null]) {
+    assert.throws(() => validateNestedFilesystemTests('/root',
+      entries, () => stat(count)), /exactly one hard link/);
+  }
+  assert.throws(() => validateNestedFilesystemTests('/root',
+    entries, () => ({
+      isFile: () => false, isSymbolicLink: () => false, nlink: 1,
+    })), /exactly one hard link/);
+});
