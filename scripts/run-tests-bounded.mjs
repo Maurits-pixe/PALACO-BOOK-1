@@ -8,13 +8,14 @@ import { pathToFileURL } from 'node:url';
 
 export const TEST_TIMEOUT_MS = 90_000;
 
-// Pin the test runner, dependency resolution and CI execution policy to HEAD.
+// Pin all tracked test, security-script, and workflow sources to HEAD.
+// Git pathspec directories cover tracked descendants as well as direct files.
 export const TEST_INTEGRITY_PATHS = Object.freeze([
   'tests',
-  'scripts/run-tests-bounded.mjs',
+  'scripts',
   'package.json',
   'package-lock.json',
-  '.github/workflows/ci.yml',
+  '.github/workflows',
 ]);
 
 export function planTestFiles(filenames) {
