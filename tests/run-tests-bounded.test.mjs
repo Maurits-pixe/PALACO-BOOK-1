@@ -136,8 +136,8 @@ test('test inventory snapshot rejects additions, removals and Git-index drift', 
 });
 
 test('nested filesystem scanner rejects untracked tests even below real subfolders', () => {
-  const dir = (name) => ({ name, isDirectory: () => true });
-  const file = (name) => ({ name, isDirectory: () => false });
+  const dir = (name) => ({ name, isDirectory: () => true, isFile: () => false });
+  const file = (name) => ({ name, isDirectory: () => false, isFile: () => true });
   const tree = {
     '/test-root': [file('alpha.test.mjs'), dir('fixtures')],
     '/test-root/fixtures': [file('notes.json'), dir('deeper')],
@@ -155,7 +155,7 @@ test('nested filesystem scanner rejects untracked tests even below real subfolde
 
 test('nested filesystem scanner rejects symlinked directories and files', () => {
   const symlink = (name) => ({
-    name, isDirectory: () => false, isSymbolicLink: () => true,
+    name, isDirectory: () => false, isFile: () => false, isSymbolicLink: () => true,
   });
   for (const name of ['external', 'hidden.test.ts']) {
     let visited = 0;
@@ -169,15 +169,15 @@ test('nested filesystem scanner rejects symlinked directories and files', () => 
 
 test('nested filesystem scanner bounds enumeration', () => {
   const many = Array.from({ length: 10001 }, (_, i) =>
-    ({ name: 'fixture-' + i, isDirectory: () => false }));
+    ({ name: 'fixture-' + i, isDirectory: () => false, isFile: () => true }));
   assert.throws(() => validateNestedFilesystemTests('/test-root', () => many),
     /entry limit/);
 });
 
 test('nested filesystem scanner accepts ordinary non-symlink fixtures', () => {
   const fixtures = [
-    { name: 'fixture.json', isDirectory: () => false, isSymbolicLink: () => false },
-    { name: 'folder', isDirectory: () => true, isSymbolicLink: () => false },
+    { name: 'fixture.json', isDirectory: () => false, isFile: () => true, isSymbolicLink: () => false },
+    { name: 'folder', isDirectory: () => true, isFile: () => false, isSymbolicLink: () => false },
   ];
   let calls = 0;
   assert.doesNotThrow(() => validateNestedFilesystemTests('/test-root', () => {
@@ -185,4 +185,16 @@ test('nested filesystem scanner accepts ordinary non-symlink fixtures', () => {
     return calls === 1 ? fixtures : [];
   }));
   assert.equal(calls, 2);
+});
+
+test('nested filesystem scanner rejects nonregular special entries', () => {
+  for (const entry of [
+    { name: 'pipe', isDirectory: () => false, isFile: () => false, isFIFO: () => true },
+    { name: 'socket', isDirectory: () => false, isFile: () => false, isSocket: () => true },
+    { name: 'device', isDirectory: () => false, isFile: () => false },
+    { name: 'untyped', isDirectory: () => false },
+  ]) {
+    assert.throws(() => validateNestedFilesystemTests('/test-root', () => [entry]),
+      /Special filesystem entries under tests are not approved/);
+  }
 });
