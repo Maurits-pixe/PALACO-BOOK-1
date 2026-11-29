@@ -875,3 +875,18 @@ metadata and mixed file inventories. The check is not a guarantee
 against concurrent inode replacement or other time-of-check/time-of-use
 races; it also assumes CI checkouts use ordinary singly-linked files.
 GO-13 remains DRAFT / HOLD / DENY.
+
+## Phase 74: Hardlink protection for all test-tree regular files
+
+CI #808 succeeded on the phase-73 HEAD. In addition to mandatory
+test sources, recursive test-tree discovery now inspects every ordinary
+file's `lstatSync` metadata and requires a single hard link. This
+prevents a fixture file sharing an inode with another filesystem path
+from being silently accepted. The injected inspector is independently
+covered by regressions for single-link fixtures, hardlinks and
+invalid metadata. Each existing pre/post test boundary performs
+the scan. No special files or symbolic links are permitted.
+
+This remains a best-effort local filesystem consistency check, not
+isolation from concurrent mutations or an external trust authority.
+GO-13 stays DRAFT / HOLD / DENY.
