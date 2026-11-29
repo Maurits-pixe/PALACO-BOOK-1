@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { planTestFiles, validateTestDirectory, validateTestFileTypes, validateTrackedTestInventory, verifyCleanTestSources, verifyCheckoutHead, TEST_INTEGRITY_PATHS, TEST_TIMEOUT_MS } from '../scripts/run-tests-bounded.mjs';
+import { planTestFiles, validateTestDirectory, validateTestFileTypes, validateTrackedTestInventory, validateTestInventorySnapshot, verifyCleanTestSources, verifyCheckoutHead, TEST_INTEGRITY_PATHS, TEST_TIMEOUT_MS } from '../scripts/run-tests-bounded.mjs';
 
 test('discovers every JS and TS test file, sorted without filtering permitted suites', () => {
   const files = planTestFiles(['z.test.ts', 'README.md', 'b.test.mjs', 'a.test.mjs']);
@@ -115,4 +115,22 @@ test('Git checkout identity is immutable during mandatory tests', () => {
   assert.throws(() => verifyCheckoutHead('', ''), /valid commit identity/);
   const sha256 = 'c'.repeat(64);
   assert.doesNotThrow(() => verifyCheckoutHead(sha256, sha256));
+});
+
+test('test inventory snapshot rejects additions, removals and Git-index drift', () => {
+  const original = ['alpha.test.mjs', 'beta.test.ts'];
+  const planned = planTestFiles(original);
+  const tracked = ['tests/alpha.test.mjs', 'tests/beta.test.ts'];
+  assert.doesNotThrow(() => validateTestInventorySnapshot(planned,
+    original.slice().reverse(), tracked.slice().reverse()));
+  assert.throws(() => validateTestInventorySnapshot(planned,
+    [...original, 'injected.test.mjs'], tracked), /inventory changed/);
+  assert.throws(() => validateTestInventorySnapshot(planned,
+    ['alpha.test.mjs'], tracked), /Both JS and TS/);
+  assert.throws(() => validateTestInventorySnapshot(planned,
+    original, [...tracked, 'tests/added.test.mjs']), /differ from tracked/);
+  assert.throws(() => validateTestInventorySnapshot(planned,
+    original, ['tests/alpha.test.mjs']), /differ from tracked/);
+  assert.throws(() => validateTestInventorySnapshot(planned,
+    original, [...tracked, 'tests/nested/hidden.test.ts']), /Nested tracked/);
 });
