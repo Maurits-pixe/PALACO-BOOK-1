@@ -101,6 +101,8 @@ test('test integrity scope includes runner and npm entrypoint alongside tests', 
     'tests',
     'scripts/run-tests-bounded.mjs',
     'package.json',
+    'package-lock.json',
+    '.github/workflows/ci.yml',
   ]);
   assert.ok(Object.isFrozen(TEST_INTEGRITY_PATHS));
 });
@@ -235,4 +237,10 @@ test('recursive test scanner checks hard links of regular fixture files', () => 
     entries, () => ({
       isFile: () => false, isSymbolicLink: () => false, nlink: 1,
     })), /exactly one hard link/);
+});
+
+test('dependency lockfile and CI workflow remain in immutable HEAD scope', () => {
+  assert.ok(TEST_INTEGRITY_PATHS.includes('package-lock.json'));
+  assert.ok(TEST_INTEGRITY_PATHS.includes('.github/workflows/ci.yml'));
+  assert.equal(new Set(TEST_INTEGRITY_PATHS).size, TEST_INTEGRITY_PATHS.length);
 });
