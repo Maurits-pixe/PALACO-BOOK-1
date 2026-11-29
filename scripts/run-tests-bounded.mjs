@@ -58,6 +58,33 @@ export function validateTrackedTestInventory(planned, trackedPaths) {
   }
 }
 
+// Recheck the originally planned suite at each test boundary.
+export function validateTestInventorySnapshot(planned, filenames, trackedPaths) {
+  const current = planTestFiles(filenames);
+  if (JSON.stringify(current) !== JSON.stringify(planned)) {
+    throw new Error('Mandatory test inventory changed during execution');
+  }
+  validateTrackedTestInventory(planned, trackedPaths);
+}
+
+function readTrackedTestPaths() {
+  const result = execFileSync('git',
+    ['ls-files', '--cached', '-z', '--', 'tests'], {
+      encoding: 'utf8',
+      maxBuffer: 8 * 1024 * 1024,
+      timeout: 5000,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+  return result.split('\0').filter(Boolean);
+}
+
+function checkTestInventory(planned) {
+  validateTestDirectory(lstatSync(resolve('tests')));
+  validateTestInventorySnapshot(planned, readdirSync(resolve('tests')),
+    readTrackedTestPaths());
+  validateTestFileTypes(planned, (name) => lstatSync(resolve('tests', name)));
+}
+
 // Never follow symbolic links or execute directories masquerading as test files.
 // The callback makes this rule independently testable without changing the runner.
 export function validateTestFileTypes(planned, inspect) {
@@ -127,14 +154,7 @@ export function main() {
   try {
     validateTestDirectory(lstatSync(resolve('tests')));
     planned = planTestFiles(readdirSync(resolve('tests')));
-    const trackedOutput = execFileSync('git',
-      ['ls-files', '--cached', '-z', '--', 'tests'], {
-        encoding: 'utf8',
-        maxBuffer: 8 * 1024 * 1024,
-        stdio: ['ignore', 'pipe', 'pipe'],
-      });
-    validateTrackedTestInventory(planned, trackedOutput.split('\0').filter(Boolean));
-    validateTestFileTypes(planned, (name) => lstatSync(resolve('tests', name)));
+    checkTestInventory(planned);
     checkoutHead = readCheckoutHead();
     checkTestSourceIntegrity(checkoutHead);
   } catch (error) {
@@ -144,6 +164,7 @@ export function main() {
   console.log('Required test files:', planned.length);
   for (const { name, args } of planned) {
     try {
+      checkTestInventory(planned);
       checkTestSourceIntegrity(checkoutHead);
     } catch (error) {
       console.error('Test integrity FAILED before execution:', error.message);
@@ -164,6 +185,7 @@ export function main() {
       return 1;
     }
     try {
+      checkTestInventory(planned);
       checkTestSourceIntegrity(checkoutHead);
     } catch (error) {
       console.error('Test integrity FAILED after execution:', name, error.message);
@@ -172,6 +194,8 @@ export function main() {
     console.log('PASS TEST FILE:', name);
   }
   try {
+    checkTestInventory(planned);
+    checkTestSourceIntegrity(checkoutHead);
     verifyCheckoutHead(checkoutHead, readCheckoutHead());
   } catch (error) {
     console.error('Final Git checkout identity FAILED:', error.message);
