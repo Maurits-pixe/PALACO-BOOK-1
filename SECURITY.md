@@ -860,3 +860,18 @@ directories. The symlink ban and scan limits stay unchanged.
 
 This is a type check performed at scan time; filesystem races and
 untrusted test behavior remain possible. GO-13 remains DRAFT / HOLD / DENY.
+
+## Phase 73: Reject multiply-linked mandatory test files
+
+CI #804 succeeded on the phase-72 HEAD. The mandatory test-file type
+check now also requires an exact hard-link count of one, using the
+filesystem metadata returned by `lstatSync`. A file with multiple
+hard links can share an inode with another path without appearing
+as a symlink. Such mandatory test sources now fail closed before
+execution, and at the repeated per-test inventory boundaries.
+
+Negative regressions cover counts of zero, multiple links, missing
+metadata and mixed file inventories. The check is not a guarantee
+against concurrent inode replacement or other time-of-check/time-of-use
+races; it also assumes CI checkouts use ordinary singly-linked files.
+GO-13 remains DRAFT / HOLD / DENY.
