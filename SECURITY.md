@@ -905,3 +905,19 @@ This protects checked-out source/configuration consistency, not the
 installed `node_modules` tree or untracked files. It cannot rule
 out concurrent time-of-check/time-of-use races. GO-13 remains
 DRAFT / HOLD / DENY; no release or deployment.
+
+## Phase 76: Protect all tracked security scripts and workflows
+
+CI #818 succeeded on the phase-75 HEAD. The bounded runner's existing
+`git diff HEAD --quiet` integrity check now uses the `scripts` and
+`.github/workflows` directory pathspecs, instead of selecting only
+`scripts/run-tests-bounded.mjs` and `.github/workflows/ci.yml`.
+This broadens the repeated pre/post-test guard to all tracked descendants
+of those directories, including other CI safety scripts and workflows.
+The original `tests`, `package.json`, and `package-lock.json`
+checks remain mandatory. Unit regressions assert the complete, immutable
+and non-duplicated protected pathspec list.
+
+The Git pathspec comparison covers tracked files; it does not catch
+untracked files, runtime-installed dependencies, or simultaneous changes
+entirely between checks. GO-13 remains DRAFT / HOLD / DENY.
