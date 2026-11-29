@@ -22,7 +22,7 @@ test('test execution remains explicitly bounded', () => {
 
 test('refuses symlink or directory entries impersonating mandatory test files', () => {
   const planned = planTestFiles(['ok.test.mjs', 'ok.test.ts']);
-  const regular = { isFile: () => true, isSymbolicLink: () => false };
+  const regular = { isFile: () => true, isSymbolicLink: () => false, nlink: 1 };
   assert.doesNotThrow(() => validateTestFileTypes(planned, () => regular));
   assert.throws(() => validateTestFileTypes(planned, (name) =>
     name.endsWith('.test.ts')
@@ -197,4 +197,18 @@ test('nested filesystem scanner rejects nonregular special entries', () => {
     assert.throws(() => validateNestedFilesystemTests('/test-root', () => [entry]),
       /Special filesystem entries under tests are not approved/);
   }
+});
+
+test('mandatory test files reject hardlinks and missing link count', () => {
+  const planned = planTestFiles(['alpha.test.mjs', 'beta.test.ts']);
+  const file = (nlink) => ({
+    isFile: () => true, isSymbolicLink: () => false, nlink,
+  });
+  assert.doesNotThrow(() => validateTestFileTypes(planned, () => file(1)));
+  for (const count of [0, 2, 3, undefined, null]) {
+    assert.throws(() => validateTestFileTypes(planned, () => file(count)),
+      /exactly one hard link/);
+  }
+  assert.throws(() => validateTestFileTypes(planned, (name) =>
+    file(name.endsWith('.test.ts') ? 2 : 1)), /exactly one hard link/);
 });
