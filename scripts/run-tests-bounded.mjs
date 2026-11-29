@@ -84,12 +84,12 @@ function checkTestInventory(planned) {
     readTrackedTestPaths());
   validateTestFileTypes(planned, (name) => lstatSync(resolve('tests', name)));
   validateNestedFilesystemTests(resolve('tests'), (directory) =>
-    readdirSync(directory, { withFileTypes: true }));
+    readdirSync(directory, { withFileTypes: true }), lstatSync);
 }
 
 // Recursively inspect real subdirectories; never traverse symlink targets.
 // Even untracked nested test files must fail rather than disappear from CI.
-export function validateNestedFilesystemTests(root, readEntries) {
+export function validateNestedFilesystemTests(root, readEntries, inspectFile = null) {
   const pending = [{ directory: root, depth: 0 }];
   let inspected = 0;
   while (pending.length > 0) {
@@ -107,9 +107,19 @@ export function validateNestedFilesystemTests(root, readEntries) {
         pending.push({ directory: join(directory, entry.name), depth: depth + 1 });
       } else if (typeof entry.isFile !== 'function' || !entry.isFile()) {
         throw new Error('Special filesystem entries under tests are not approved');
-      } else if (depth > 0 &&
-                 (entry.name.endsWith('.test.mjs') || entry.name.endsWith('.test.ts'))) {
-        throw new Error('Nested filesystem test files are not approved');
+      } else {
+        if (depth > 0 &&
+            (entry.name.endsWith('.test.mjs') || entry.name.endsWith('.test.ts'))) {
+          throw new Error('Nested filesystem test files are not approved');
+        }
+        if (inspectFile) {
+          // Dirent identifies the file type; lstat additionally rejects aliases
+          // to the same inode, including otherwise innocuous fixture names.
+          const stat = inspectFile(join(directory, entry.name));
+          if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1) {
+            throw new Error('Test-tree regular file must have exactly one hard link');
+          }
+        }
       }
     }
   }
