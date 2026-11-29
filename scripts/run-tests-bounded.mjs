@@ -8,11 +8,13 @@ import { pathToFileURL } from 'node:url';
 
 export const TEST_TIMEOUT_MS = 90_000;
 
-// Include the test runner and npm test entrypoint in the immutable scope.
+// Pin the test runner, dependency resolution and CI execution policy to HEAD.
 export const TEST_INTEGRITY_PATHS = Object.freeze([
   'tests',
   'scripts/run-tests-bounded.mjs',
   'package.json',
+  'package-lock.json',
+  '.github/workflows/ci.yml',
 ]);
 
 export function planTestFiles(filenames) {
