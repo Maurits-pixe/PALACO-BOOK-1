@@ -848,3 +848,15 @@ No symlink target is followed. This does not constitute a filesystem
 sandbox or remove time-of-check/time-of-use races. Mandatory tests, the
 90-second per-file bound and the 20-minute CI timeout are unchanged.
 GO-13 remains DRAFT / HOLD / DENY.
+
+## Phase 72: Reject special filesystem entries in test discovery
+
+CI #799 succeeded on the phase-71 HEAD. The recursive test-tree
+inspector now requires every non-directory, non-symlink entry to
+be a regular file. Named pipes, UNIX sockets, device nodes and
+unknown entry types fail closed rather than being treated as harmless
+fixtures. Regressions cover special entries and ordinary files and
+directories. The symlink ban and scan limits stay unchanged.
+
+This is a type check performed at scan time; filesystem races and
+untrusted test behavior remain possible. GO-13 remains DRAFT / HOLD / DENY.
