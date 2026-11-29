@@ -3,7 +3,7 @@
 // All .test.mjs and .test.ts files are mandatory; no retries or skips.
 import { readdirSync, lstatSync } from 'node:fs';
 import { spawnSync, execFileSync } from 'node:child_process';
-import { resolve } from 'node:path';
+import { resolve, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 export const TEST_TIMEOUT_MS = 90_000;
@@ -83,6 +83,29 @@ function checkTestInventory(planned) {
   validateTestInventorySnapshot(planned, readdirSync(resolve('tests')),
     readTrackedTestPaths());
   validateTestFileTypes(planned, (name) => lstatSync(resolve('tests', name)));
+  validateNestedFilesystemTests(resolve('tests'), (directory) =>
+    readdirSync(directory, { withFileTypes: true }));
+}
+
+// Recursively inspect real subdirectories; never traverse symlink targets.
+// Even untracked nested test files must fail rather than disappear from CI.
+export function validateNestedFilesystemTests(root, readEntries) {
+  const pending = [{ directory: root, depth: 0 }];
+  let inspected = 0;
+  while (pending.length > 0) {
+    const { directory, depth } = pending.pop();
+    if (depth > 20) throw new Error('Nested tests scan exceeded depth limit');
+    for (const entry of readEntries(directory)) {
+      inspected += 1;
+      if (inspected > 10000) throw new Error('Nested tests scan exceeded entry limit');
+      if (entry.isDirectory()) {
+        pending.push({ directory: join(directory, entry.name), depth: depth + 1 });
+      } else if (depth > 0 &&
+                 (entry.name.endsWith('.test.mjs') || entry.name.endsWith('.test.ts'))) {
+        throw new Error('Nested filesystem test files are not approved');
+      }
+    }
+  }
 }
 
 // Never follow symbolic links or execute directories masquerading as test files.
