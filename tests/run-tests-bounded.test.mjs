@@ -96,15 +96,16 @@ test('tracked test source verification fails closed on drift and Git errors', ()
   assert.throws(() => verifyCleanTestSources(null), /Git check failed/);
 });
 
-test('test integrity scope includes runner and npm entrypoint alongside tests', () => {
+test('test integrity scope covers tracked security scripts and all workflows', () => {
   assert.deepEqual([...TEST_INTEGRITY_PATHS], [
     'tests',
-    'scripts/run-tests-bounded.mjs',
+    'scripts',
     'package.json',
     'package-lock.json',
-    '.github/workflows/ci.yml',
+    '.github/workflows',
   ]);
   assert.ok(Object.isFrozen(TEST_INTEGRITY_PATHS));
+  assert.equal(new Set(TEST_INTEGRITY_PATHS).size, TEST_INTEGRITY_PATHS.length);
 });
 
 test('Git checkout identity is immutable during mandatory tests', () => {
@@ -239,8 +240,10 @@ test('recursive test scanner checks hard links of regular fixture files', () => 
     })), /exactly one hard link/);
 });
 
-test('dependency lockfile and CI workflow remain in immutable HEAD scope', () => {
+test('lockfile and workflow-directory policy remain in HEAD integrity scope', () => {
   assert.ok(TEST_INTEGRITY_PATHS.includes('package-lock.json'));
-  assert.ok(TEST_INTEGRITY_PATHS.includes('.github/workflows/ci.yml'));
-  assert.equal(new Set(TEST_INTEGRITY_PATHS).size, TEST_INTEGRITY_PATHS.length);
+  assert.ok(TEST_INTEGRITY_PATHS.includes('.github/workflows'));
+  assert.ok(TEST_INTEGRITY_PATHS.includes('scripts'));
+  assert.equal(TEST_INTEGRITY_PATHS.includes('.github/workflows/ci.yml'), false);
+  assert.equal(TEST_INTEGRITY_PATHS.includes('scripts/run-tests-bounded.mjs'), false);
 });
