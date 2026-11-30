@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { planTestFiles, validateTestDirectory, validateTestFileTypes, validateTrackedTestInventory, validateTestInventorySnapshot, validateNestedFilesystemTests, verifyCleanTestSources, verifyCheckoutHead, verifyNoUntrackedSecuritySources, validateSecuritySourceTypes, validateDependencyManifestTypes, captureMandatoryTestIdentities, verifyMandatoryTestIdentities, DEPENDENCY_MANIFEST_PATHS, TEST_INTEGRITY_PATHS, SECURITY_SOURCE_PATHS, TEST_TIMEOUT_MS } from '../scripts/run-tests-bounded.mjs';
+import { planTestFiles, validateTestDirectory, validateTestFileTypes, validateTrackedTestInventory, validateTestInventorySnapshot, validateNestedFilesystemTests, verifyCleanTestSources, verifyCheckoutHead, verifyNoUntrackedSecuritySources, validateSecuritySourceTypes, validateDependencyManifestTypes, captureDependencyManifestIdentities, verifyDependencyManifestIdentities, captureMandatoryTestIdentities, verifyMandatoryTestIdentities, DEPENDENCY_MANIFEST_PATHS, TEST_INTEGRITY_PATHS, SECURITY_SOURCE_PATHS, TEST_TIMEOUT_MS } from '../scripts/run-tests-bounded.mjs';
 
 test('discovers every JS and TS test file, sorted without filtering permitted suites', () => {
   const files = planTestFiles(['z.test.ts', 'README.md', 'b.test.mjs', 'a.test.mjs']);
@@ -394,5 +394,44 @@ test('mandatory test identity capture rejects missing and malformed inode metada
     assert.throws(() => captureMandatoryTestIdentities(planned,
       (name) => name === 'alpha.test.mjs' ? bad : good),
     /Cannot pin mandatory test file identity/);
+  }
+});
+
+test('dependency manifest inode identities stay stable across suite checks', () => {
+  const stat = (dev, ino) => ({
+    isFile: () => true, isSymbolicLink: () => false, nlink: 1, dev, ino,
+  });
+  const original = (path) => path === 'package.json' ? stat(11, 210) : stat(11, 211);
+  const baseline = captureDependencyManifestIdentities(original);
+  assert.deepEqual([...baseline.keys()], ['package.json', 'package-lock.json']);
+  assert.doesNotThrow(() => verifyDependencyManifestIdentities(original, baseline));
+  assert.throws(() => verifyDependencyManifestIdentities(
+    (path) => path === 'package.json' ? stat(11, 212) : original(path),
+    baseline), /identity changed: package.json/);
+  assert.throws(() => verifyDependencyManifestIdentities(
+    (path) => path === 'package-lock.json' ? stat(12, 211) : original(path),
+    baseline), /identity changed: package-lock.json/);
+  assert.throws(() => verifyDependencyManifestIdentities(original, new Map()),
+    /identity inventory changed/);
+});
+
+test('dependency identity capture rejects missing and unsafe inode metadata', () => {
+  const good = {
+    isFile: () => true, isSymbolicLink: () => false,
+    nlink: 1, dev: 11, ino: 211,
+  };
+  for (const invalid of [
+    null,
+    { ...good, dev: -1 },
+    { ...good, ino: 0 },
+    { ...good, ino: undefined },
+    { ...good, ino: Number.MAX_SAFE_INTEGER + 1 },
+    { ...good, nlink: 2 },
+    { ...good, isSymbolicLink: () => true },
+    { ...good, isFile: () => false },
+  ]) {
+    assert.throws(() => captureDependencyManifestIdentities((path) =>
+      path === 'package-lock.json' ? invalid : good),
+    /Cannot pin dependency manifest identity: package-lock.json/);
   }
 });
