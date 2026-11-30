@@ -982,3 +982,19 @@ or other non-directory entry.
 The metadata check precedes enumeration and therefore reduces but
 cannot eliminate concurrent filesystem replacement races. GO-13
 remains DRAFT / HOLD / DENY; no merge or deployment.
+
+## Phase 81: Pin mandatory test device and inode identities
+
+CI #843 succeeded on the phase-80 HEAD. The bounded runner now
+records the `dev` and `ino` values of each mandatory test file
+at suite initialization, and rechecks them at every subsequent
+test boundary. This detects replacement with another inode even
+when file content still matches the Git HEAD. The initial
+snapshot rejects missing, nonregular, symlinked, multiply linked,
+or malformed inode metadata. Regressions cover stable identities,
+changed device/inode, missing entries, and invalid metadata.
+
+This is a local file identity consistency guard, not a kernel-level
+open-file descriptor lock. Same-inode in-place changes and
+time-of-check/time-of-use races require other controls; GO-13
+remains DRAFT / HOLD / DENY.
