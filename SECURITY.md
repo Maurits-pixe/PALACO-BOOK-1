@@ -937,3 +937,18 @@ untracked files, folders, malformed output and empty clean output.
 This protects only the two named source trees, not installed
 dependencies or other untracked paths. Git and filesystem races remain
 outside the guarantee. GO-13 remains DRAFT / HOLD / DENY.
+
+## Phase 78: Verify tracked security source file types
+
+CI #828 succeeded on the phase-77 HEAD. The bounded test runner now
+fetches the Git-indexed paths in `scripts` and `.github/workflows`
+with a five-second bounded query and verifies each is a regular file
+with exactly one hard link. Every parent directory is checked with
+`lstatSync` and must not be a symlink. Missing files, special file
+types, multiply-linked files, invalid paths or inaccessible parents
+fail closed. Existing repeated test-boundary checks are retained.
+
+Negative regressions cover symlinked parents, symlinked files, hardlinks,
+special file types, invalid paths and missing inventory. This remains
+a local check, not a defense against concurrent filesystem races.
+GO-13 remains DRAFT / HOLD / DENY.
