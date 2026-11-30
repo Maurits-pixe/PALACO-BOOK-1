@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { planTestFiles, validateTestDirectory, captureTestRootIdentity, verifyTestRootIdentity, validateTestFileTypes, validateTrackedTestInventory, validateTestInventorySnapshot, validateNestedFilesystemTests, verifyCleanTestSources, verifyCheckoutHead, verifyNoUntrackedSecuritySources, validateSecuritySourceTypes, captureSecuritySourceIdentities, verifySecuritySourceIdentities, captureSecurityDirectoryIdentities, verifySecurityDirectoryIdentities, SECURITY_DIRECTORY_PATHS, validateDependencyManifestTypes, captureDependencyManifestIdentities, verifyDependencyManifestIdentities, captureMandatoryTestIdentities, verifyMandatoryTestIdentities, DEPENDENCY_MANIFEST_PATHS, TEST_INTEGRITY_PATHS, SECURITY_SOURCE_PATHS, TEST_TIMEOUT_MS } from '../scripts/run-tests-bounded.mjs';
+import { planTestFiles, validateTestDirectory, captureTestRootIdentity, verifyTestRootIdentity, recordTestTreeDirectoryIdentity, verifyTestTreeDirectoryIdentities, validateTestFileTypes, validateTrackedTestInventory, validateTestInventorySnapshot, validateNestedFilesystemTests, verifyCleanTestSources, verifyCheckoutHead, verifyNoUntrackedSecuritySources, validateSecuritySourceTypes, captureSecuritySourceIdentities, verifySecuritySourceIdentities, captureSecurityDirectoryIdentities, verifySecurityDirectoryIdentities, SECURITY_DIRECTORY_PATHS, validateDependencyManifestTypes, captureDependencyManifestIdentities, verifyDependencyManifestIdentities, captureMandatoryTestIdentities, verifyMandatoryTestIdentities, DEPENDENCY_MANIFEST_PATHS, TEST_INTEGRITY_PATHS, SECURITY_SOURCE_PATHS, TEST_TIMEOUT_MS } from '../scripts/run-tests-bounded.mjs';
 
 test('discovers every JS and TS test file, sorted without filtering permitted suites', () => {
   const files = planTestFiles(['z.test.ts', 'README.md', 'b.test.mjs', 'a.test.mjs']);
@@ -556,4 +556,45 @@ test('test root identity guard rejects invalid and redirected roots', () => {
   assert.throws(() => verifyTestRootIdentity({
     ...normal, isDirectory: () => false,
   }, expected), /Tests root is not a regular directory/);
+});
+
+test('nested fixture directories retain their physical identities', () => {
+  const valid = (dev, ino) => ({
+    isDirectory: () => true, isSymbolicLink: () => false, dev, ino,
+  });
+  const original = new Map();
+  recordTestTreeDirectoryIdentity(original, '/root', valid(7, 100));
+  recordTestTreeDirectoryIdentity(original, '/root/fixtures', valid(7, 101));
+  const identical = new Map();
+  recordTestTreeDirectoryIdentity(identical, '/root', valid(7, 100));
+  recordTestTreeDirectoryIdentity(identical, '/root/fixtures', valid(7, 101));
+  assert.doesNotThrow(() => verifyTestTreeDirectoryIdentities(original, identical));
+  const swapped = new Map(identical);
+  swapped.set('/root/fixtures', { dev: 7, ino: 999 });
+  assert.throws(() => verifyTestTreeDirectoryIdentities(original, swapped),
+    /Test-tree directory identity changed: \/root\/fixtures/);
+  const added = new Map(identical);
+  added.set('/root/new', { dev: 7, ino: 103 });
+  assert.throws(() => verifyTestTreeDirectoryIdentities(original, added),
+    /directory identity inventory changed/);
+  assert.throws(() => verifyTestTreeDirectoryIdentities(original, new Map()),
+    /directory identity inventory changed/);
+});
+
+test('test-tree identity capture rejects duplicate, unsafe and malformed directories', () => {
+  const dir = (dev, ino) => ({
+    isDirectory: () => true, isSymbolicLink: () => false, dev, ino,
+  });
+  const original = new Map();
+  recordTestTreeDirectoryIdentity(original, '/root', dir(7, 100));
+  assert.throws(() => recordTestTreeDirectoryIdentity(original, '/root', dir(7, 100)),
+    /Cannot pin test-tree directory identity/);
+  for (const invalid of [
+    null, dir(-1, 100), dir(7, 0), dir(7, undefined),
+    { ...dir(7, 100), isSymbolicLink: () => true },
+    { ...dir(7, 100), isDirectory: () => false },
+  ]) {
+    assert.throws(() => recordTestTreeDirectoryIdentity(new Map(), '/root', invalid),
+      /Cannot pin test-tree directory identity/);
+  }
 });
