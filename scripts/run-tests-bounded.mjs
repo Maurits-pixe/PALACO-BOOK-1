@@ -150,13 +150,17 @@ function readTrackedTestPaths() {
   return result.split('\0').filter(Boolean);
 }
 
-function checkTestInventory(planned) {
+function checkTestInventory(planned, pinnedIdentities = null) {
   validateTestDirectory(lstatSync(resolve('tests')));
   validateTestInventorySnapshot(planned, readdirSync(resolve('tests')),
     readTrackedTestPaths());
   validateTestFileTypes(planned, (name) => lstatSync(resolve('tests', name)));
   validateNestedFilesystemTests(resolve('tests'), (directory) =>
     readdirSync(directory, { withFileTypes: true }), lstatSync, lstatSync);
+  if (pinnedIdentities) {
+    verifyMandatoryTestIdentities(planned, (name) =>
+      lstatSync(resolve('tests', name)), pinnedIdentities);
+  }
 }
 
 // Recursively inspect real subdirectories; never traverse symlink targets.
@@ -217,6 +221,39 @@ export function validateTestFileTypes(planned, inspect) {
     }
     if (metadata.nlink !== 1) {
       throw new Error('Mandatory test file must have exactly one hard link: ' + name);
+    }
+  }
+}
+
+// Pin the device and inode of every mandatory test file for the suite.
+// This detects same-content replacement that HEAD-relative diffs cannot see.
+export function captureMandatoryTestIdentities(planned, inspect) {
+  const identities = new Map();
+  for (const { name } of planned) {
+    const stat = inspect(name);
+    if (!stat || !stat.isFile() || stat.isSymbolicLink() ||
+        stat.nlink !== 1 || !Number.isSafeInteger(stat.dev) ||
+        !Number.isSafeInteger(stat.ino) || stat.dev < 0 || stat.ino <= 0) {
+      throw new Error('Cannot pin mandatory test file identity: ' + name);
+    }
+    identities.set(name, { dev: stat.dev, ino: stat.ino });
+  }
+  if (identities.size === 0 || identities.size !== planned.length) {
+    throw new Error('Mandatory test file identity inventory is invalid');
+  }
+  return identities;
+}
+
+export function verifyMandatoryTestIdentities(planned, inspect, identities) {
+  if (!(identities instanceof Map) || identities.size !== planned.length) {
+    throw new Error('Mandatory test file identity inventory changed');
+  }
+  for (const { name } of planned) {
+    const expected = identities.get(name);
+    const stat = inspect(name);
+    if (!expected || !stat || !stat.isFile() || stat.isSymbolicLink() ||
+        stat.nlink !== 1 || stat.dev !== expected.dev || stat.ino !== expected.ino) {
+      throw new Error('Mandatory test file identity changed: ' + name);
     }
   }
 }
@@ -286,10 +323,13 @@ function checkTestSourceIntegrity(expectedHead) {
 export function main() {
   let planned;
   let checkoutHead;
+  let pinnedIdentities;
   try {
     validateTestDirectory(lstatSync(resolve('tests')));
     planned = planTestFiles(readdirSync(resolve('tests')));
     checkTestInventory(planned);
+    pinnedIdentities = captureMandatoryTestIdentities(planned,
+      (name) => lstatSync(resolve('tests', name)));
     checkoutHead = readCheckoutHead();
     checkTestSourceIntegrity(checkoutHead);
   } catch (error) {
@@ -299,7 +339,7 @@ export function main() {
   console.log('Required test files:', planned.length);
   for (const { name, args } of planned) {
     try {
-      checkTestInventory(planned);
+      checkTestInventory(planned, pinnedIdentities);
       checkTestSourceIntegrity(checkoutHead);
     } catch (error) {
       console.error('Test integrity FAILED before execution:', error.message);
@@ -320,7 +360,7 @@ export function main() {
       return 1;
     }
     try {
-      checkTestInventory(planned);
+      checkTestInventory(planned, pinnedIdentities);
       checkTestSourceIntegrity(checkoutHead);
     } catch (error) {
       console.error('Test integrity FAILED after execution:', name, error.message);
@@ -329,7 +369,7 @@ export function main() {
     console.log('PASS TEST FILE:', name);
   }
   try {
-    checkTestInventory(planned);
+    checkTestInventory(planned, pinnedIdentities);
     checkTestSourceIntegrity(checkoutHead);
     verifyCheckoutHead(checkoutHead, readCheckoutHead());
   } catch (error) {
