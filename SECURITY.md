@@ -952,3 +952,17 @@ Negative regressions cover symlinked parents, symlinked files, hardlinks,
 special file types, invalid paths and missing inventory. This remains
 a local check, not a defense against concurrent filesystem races.
 GO-13 remains DRAFT / HOLD / DENY.
+
+## Phase 79: Verify dependency manifest file types
+
+CI #833 succeeded on the phase-78 HEAD. The bounded runner now
+checks `package.json` and `package-lock.json` with `lstatSync`
+at each existing test-integrity checkpoint. Both are required to
+be regular, non-symlink files with exactly one hard link. A missing,
+special, symlinked or multiply linked dependency manifest fails closed.
+Regressions cover ordinary files, missing metadata, special files,
+symlinks, hardlinks and incomplete link counts.
+
+This supplements the tracked-content and HEAD checks; it does not
+attest installed dependencies or eliminate filesystem races.
+GO-13 remains DRAFT / HOLD / DENY.
