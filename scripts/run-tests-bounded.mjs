@@ -32,6 +32,22 @@ export function verifyNoUntrackedSecuritySources(output) {
 }
 
 
+// Critical dependency inputs must never be aliases or special files.
+export const DEPENDENCY_MANIFEST_PATHS = Object.freeze([
+  'package.json',
+  'package-lock.json',
+]);
+
+export function validateDependencyManifestTypes(inspect) {
+  for (const path of DEPENDENCY_MANIFEST_PATHS) {
+    const metadata = inspect(path);
+    if (!metadata || !metadata.isFile() ||
+        metadata.isSymbolicLink() || metadata.nlink !== 1) {
+      throw new Error('Dependency manifest is not a singly linked regular file: ' + path);
+    }
+  }
+}
+
 // Ensure tracked executable/policy files are ordinary, singly linked files.
 // Parent directories are validated without following symlinks.
 export function validateSecuritySourceTypes(paths, inspect) {
@@ -254,6 +270,7 @@ function checkTestSourceIntegrity(expectedHead) {
       stdio: ['ignore', 'pipe', 'pipe'],
     }));
   checkTrackedSecuritySourceTypes();
+  validateDependencyManifestTypes((path) => lstatSync(resolve(path)));
 }
 
 export function main() {
