@@ -317,3 +317,39 @@ test('dependency manifests must be singly linked regular files', () => {
     /Dependency manifest is not a singly linked regular file: package-lock.json/);
   }
 });
+
+test('recursive scan rejects a swapped directory before reading it', () => {
+  const folder = { name: 'fixtures', isDirectory: () => true, isFile: () => false };
+  const tree = (directory) => directory === '/root' ? [folder] : [];
+  const directory = {
+    isDirectory: () => true, isSymbolicLink: () => false,
+  };
+  const unsafeLink = {
+    isDirectory: () => true, isSymbolicLink: () => true,
+  };
+  const unsafeFile = {
+    isDirectory: () => false, isSymbolicLink: () => false,
+  };
+  let reads = 0;
+  const readEntries = (path) => { reads += 1; return tree(path); };
+  assert.doesNotThrow(() => validateNestedFilesystemTests(
+    '/root', readEntries, null, () => directory));
+  assert.equal(reads, 2);
+  for (const invalid of [unsafeLink, unsafeFile, null]) {
+    reads = 0;
+    assert.throws(() => validateNestedFilesystemTests(
+      '/root', readEntries, null,
+      (path) => path === '/root' ? directory : invalid),
+    /directory became an unsafe filesystem entry/);
+    assert.equal(reads, 1);
+  }
+});
+
+test('recursive scan rejects an unsafe test root before enumeration', () => {
+  let reads = 0;
+  assert.throws(() => validateNestedFilesystemTests('/root',
+    () => { reads += 1; return []; }, null,
+    () => ({ isDirectory: () => true, isSymbolicLink: () => true })),
+  /directory became an unsafe filesystem entry/);
+  assert.equal(reads, 0);
+});
