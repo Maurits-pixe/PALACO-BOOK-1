@@ -1030,3 +1030,19 @@ inventory changes, duplicate paths and malformed metadata.
 This is a checkpoint consistency guard and does not prevent
 same-inode in-place edits or changes made entirely between
 observations. GO-13 remains DRAFT / HOLD / DENY.
+
+## Phase 84: Pin security policy directory identities
+
+CI #860 succeeded on the phase-83 HEAD. The bounded runner now
+pins `dev` and `ino` for `scripts`, `.github`, and
+`.github/workflows` at suite initialization and verifies those
+identities at each subsequent test-integrity checkpoint. This rejects
+replacement of a complete security script or workflow directory
+with a different directory inode even if its tracked file contents
+and names are unchanged. Regressions cover ordinary directories,
+replacement, symlink redirection, non-directory entries, malformed
+identity metadata, and missing baseline inventories.
+
+This remains a checkpoint-based local filesystem guard; it does not
+eliminate mutations occurring entirely between checks. GO-13
+remains DRAFT / HOLD / DENY.
