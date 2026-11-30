@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { planTestFiles, validateTestDirectory, validateTestFileTypes, validateTrackedTestInventory, validateTestInventorySnapshot, validateNestedFilesystemTests, verifyCleanTestSources, verifyCheckoutHead, verifyNoUntrackedSecuritySources, validateSecuritySourceTypes, captureSecuritySourceIdentities, verifySecuritySourceIdentities, captureSecurityDirectoryIdentities, verifySecurityDirectoryIdentities, SECURITY_DIRECTORY_PATHS, validateDependencyManifestTypes, captureDependencyManifestIdentities, verifyDependencyManifestIdentities, captureMandatoryTestIdentities, verifyMandatoryTestIdentities, DEPENDENCY_MANIFEST_PATHS, TEST_INTEGRITY_PATHS, SECURITY_SOURCE_PATHS, TEST_TIMEOUT_MS } from '../scripts/run-tests-bounded.mjs';
+import { planTestFiles, validateTestDirectory, captureTestRootIdentity, verifyTestRootIdentity, validateTestFileTypes, validateTrackedTestInventory, validateTestInventorySnapshot, validateNestedFilesystemTests, verifyCleanTestSources, verifyCheckoutHead, verifyNoUntrackedSecuritySources, validateSecuritySourceTypes, captureSecuritySourceIdentities, verifySecuritySourceIdentities, captureSecurityDirectoryIdentities, verifySecurityDirectoryIdentities, SECURITY_DIRECTORY_PATHS, validateDependencyManifestTypes, captureDependencyManifestIdentities, verifyDependencyManifestIdentities, captureMandatoryTestIdentities, verifyMandatoryTestIdentities, DEPENDENCY_MANIFEST_PATHS, TEST_INTEGRITY_PATHS, SECURITY_SOURCE_PATHS, TEST_TIMEOUT_MS } from '../scripts/run-tests-bounded.mjs';
 
 test('discovers every JS and TS test file, sorted without filtering permitted suites', () => {
   const files = planTestFiles(['z.test.ts', 'README.md', 'b.test.mjs', 'a.test.mjs']);
@@ -518,4 +518,42 @@ test('security directory pin refuses symlinks, non-directories and invalid ident
       path === '.github/workflows' ? invalid : valid),
       /Cannot pin security directory identity/);
   }
+});
+
+test('test root device and inode remain pinned across test checkpoints', () => {
+  const stat = (dev, ino) => ({
+    isDirectory: () => true, isSymbolicLink: () => false, dev, ino,
+  });
+  const pinned = captureTestRootIdentity(stat(12, 144));
+  assert.deepEqual(pinned, { dev: 12, ino: 144 });
+  assert.ok(Object.isFrozen(pinned));
+  assert.doesNotThrow(() => verifyTestRootIdentity(stat(12, 144), pinned));
+  assert.throws(() => verifyTestRootIdentity(stat(13, 144), pinned),
+    /Tests root identity changed/);
+  assert.throws(() => verifyTestRootIdentity(stat(12, 145), pinned),
+    /Tests root identity changed/);
+  assert.throws(() => verifyTestRootIdentity(stat(12, 144), null),
+    /Tests root identity changed/);
+});
+
+test('test root identity guard rejects invalid and redirected roots', () => {
+  const normal = {
+    isDirectory: () => true, isSymbolicLink: () => false, dev: 12, ino: 144,
+  };
+  const expected = captureTestRootIdentity(normal);
+  for (const invalid of [
+    { ...normal, dev: -1 },
+    { ...normal, ino: 0 },
+    { ...normal, dev: undefined },
+    { ...normal, ino: Number.MAX_SAFE_INTEGER + 1 },
+  ]) {
+    assert.throws(() => captureTestRootIdentity(invalid),
+      /Cannot pin tests root identity/);
+  }
+  assert.throws(() => captureTestRootIdentity({
+    ...normal, isSymbolicLink: () => true,
+  }), /Tests root is not a regular directory/);
+  assert.throws(() => verifyTestRootIdentity({
+    ...normal, isDirectory: () => false,
+  }, expected), /Tests root is not a regular directory/);
 });
