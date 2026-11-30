@@ -456,8 +456,9 @@ test('tracked security sources preserve device and inode identities', () => {
   assert.throws(() => verifySecuritySourceIdentities(paths.slice(0, 1),
     original, baseline), /identity inventory changed/);
   assert.throws(() => verifySecuritySourceIdentities(
-    [...paths, 'scripts/other.mjs'], original, baseline),
-  /identity inventory changed/);
+    [...paths, 'scripts/other.mjs'],
+    (path) => path === 'scripts/other.mjs' ? stat(11, 300) : original(path),
+    baseline), /identity inventory changed/);
 });
 
 test('tracked security source identity capture rejects invalid metadata and duplicate paths', () => {
