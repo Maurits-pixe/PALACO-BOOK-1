@@ -966,3 +966,19 @@ symlinks, hardlinks and incomplete link counts.
 This supplements the tracked-content and HEAD checks; it does not
 attest installed dependencies or eliminate filesystem races.
 GO-13 remains DRAFT / HOLD / DENY.
+
+## Phase 80: Revalidate every test-tree directory before enumeration
+
+CI #838 succeeded on the phase-79 HEAD. Recursive test discovery now
+uses `lstatSync` on each directory immediately before its entries are
+read, including the `tests` root and nested fixture directories.
+A replaced symlink, regular file, inaccessible path or other
+non-directory fails closed instead of being traversed. The existing
+test-tree file checks, symlink refusal, hardlink checks, scan depth and
+entry limits remain mandatory. Regression tests cover a safe nested
+directory, an unsafe root and a nested directory replaced by a symlink
+or other non-directory entry.
+
+The metadata check precedes enumeration and therefore reduces but
+cannot eliminate concurrent filesystem replacement races. GO-13
+remains DRAFT / HOLD / DENY; no merge or deployment.
