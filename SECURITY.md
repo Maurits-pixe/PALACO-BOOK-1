@@ -1046,3 +1046,18 @@ identity metadata, and missing baseline inventories.
 This remains a checkpoint-based local filesystem guard; it does not
 eliminate mutations occurring entirely between checks. GO-13
 remains DRAFT / HOLD / DENY.
+
+## Phase 85: Pin the tests root directory inode
+
+CI #864 succeeded on the phase-84 HEAD. In addition to inspecting
+the contents of `tests` and pinning mandatory test files, the bounded
+runner now captures the `tests` directory's `dev` and `ino` values
+at suite startup. Before and after every mandatory test file, it
+rejects a test root replaced by another directory inode, including
+a same-content replacement. Negative regressions cover changed device
+and inode, invalid metadata, symlink redirection, and non-directory
+substitution. The existing per-test discovery and policy checks remain.
+
+This is a checkpoint consistency control, not a filesystem sandbox.
+The root can still change and be restored entirely between checks.
+GO-13 remains DRAFT / HOLD / DENY; no merge or deployment.
