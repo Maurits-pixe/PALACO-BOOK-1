@@ -998,3 +998,19 @@ This is a local file identity consistency guard, not a kernel-level
 open-file descriptor lock. Same-inode in-place changes and
 time-of-check/time-of-use races require other controls; GO-13
 remains DRAFT / HOLD / DENY.
+
+## Phase 82: Pin dependency manifest device and inode identities
+
+CI #848 succeeded on the phase-81 HEAD. The bounded runner now
+captures the filesystem device and inode identifiers of both
+`package.json` and `package-lock.json` at suite initialization.
+Each subsequent pre/post-test source integrity checkpoint verifies
+these identities alongside existing Git HEAD, file-type, hardlink
+and content checks. A same-content substitution with a different
+inode or device is rejected at the next checkpoint. Regressions
+cover stable manifests, changed identifiers, missing inventories,
+and invalid metadata.
+
+This detects replacements at observation points, not in-place
+mutation or changes entirely between checks. GO-13 remains
+DRAFT / HOLD / DENY, with no merge, release or deployment.
