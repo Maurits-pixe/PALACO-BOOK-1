@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { planTestFiles, validateTestDirectory, validateTestFileTypes, validateTrackedTestInventory, validateTestInventorySnapshot, validateNestedFilesystemTests, verifyCleanTestSources, verifyCheckoutHead, verifyNoUntrackedSecuritySources, validateSecuritySourceTypes, validateDependencyManifestTypes, DEPENDENCY_MANIFEST_PATHS, TEST_INTEGRITY_PATHS, SECURITY_SOURCE_PATHS, TEST_TIMEOUT_MS } from '../scripts/run-tests-bounded.mjs';
+import { planTestFiles, validateTestDirectory, validateTestFileTypes, validateTrackedTestInventory, validateTestInventorySnapshot, validateNestedFilesystemTests, verifyCleanTestSources, verifyCheckoutHead, verifyNoUntrackedSecuritySources, validateSecuritySourceTypes, validateDependencyManifestTypes, captureMandatoryTestIdentities, verifyMandatoryTestIdentities, DEPENDENCY_MANIFEST_PATHS, TEST_INTEGRITY_PATHS, SECURITY_SOURCE_PATHS, TEST_TIMEOUT_MS } from '../scripts/run-tests-bounded.mjs';
 
 test('discovers every JS and TS test file, sorted without filtering permitted suites', () => {
   const files = planTestFiles(['z.test.ts', 'README.md', 'b.test.mjs', 'a.test.mjs']);
@@ -352,4 +352,47 @@ test('recursive scan rejects an unsafe test root before enumeration', () => {
     () => ({ isDirectory: () => true, isSymbolicLink: () => true })),
   /directory became an unsafe filesystem entry/);
   assert.equal(reads, 0);
+});
+
+test('mandatory test inode identity stays stable across suite checkpoints', () => {
+  const planned = planTestFiles(['alpha.test.mjs', 'beta.test.ts']);
+  const stat = (ino, dev = 15) => ({
+    isFile: () => true, isSymbolicLink: () => false,
+    nlink: 1, ino, dev,
+  });
+  const original = (name) => stat(name === 'alpha.test.mjs' ? 100 : 200);
+  const baseline = captureMandatoryTestIdentities(planned, original);
+  assert.deepEqual([...baseline.keys()], ['alpha.test.mjs', 'beta.test.ts']);
+  assert.doesNotThrow(() => verifyMandatoryTestIdentities(planned, original, baseline));
+  assert.throws(() => verifyMandatoryTestIdentities(planned,
+    (name) => name === 'alpha.test.mjs' ? stat(101) : original(name), baseline),
+  /identity changed: alpha.test.mjs/);
+  assert.throws(() => verifyMandatoryTestIdentities(planned,
+    (name) => name === 'beta.test.ts' ? stat(200, 16) : original(name), baseline),
+  /identity changed: beta.test.ts/);
+  assert.throws(() => verifyMandatoryTestIdentities(planned, original, new Map()),
+    /identity inventory changed/);
+  assert.throws(() => verifyMandatoryTestIdentities(planned,
+    () => null, baseline), /identity changed/);
+});
+
+test('mandatory test identity capture rejects missing and malformed inode metadata', () => {
+  const planned = planTestFiles(['alpha.test.mjs', 'beta.test.ts']);
+  const good = {
+    isFile: () => true, isSymbolicLink: () => false,
+    nlink: 1, dev: 15, ino: 42,
+  };
+  for (const bad of [
+    null,
+    { ...good, ino: 0 },
+    { ...good, ino: undefined },
+    { ...good, ino: Number.MAX_SAFE_INTEGER + 1 },
+    { ...good, dev: -1 },
+    { ...good, isSymbolicLink: () => true },
+    { ...good, nlink: 2 },
+  ]) {
+    assert.throws(() => captureMandatoryTestIdentities(planned,
+      (name) => name === 'alpha.test.mjs' ? bad : good),
+    /Cannot pin mandatory test file identity/);
+  }
 });
