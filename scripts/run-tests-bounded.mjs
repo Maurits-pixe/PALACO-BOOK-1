@@ -260,25 +260,35 @@ function readTrackedTestPaths() {
   return result.split('\0').filter(Boolean);
 }
 
-function checkTestInventory(planned, pinnedIdentities = null, pinnedRoot = null) {
+function checkTestInventory(
+  planned, pinnedIdentities = null, pinnedRoot = null, pinnedDirectories = null
+) {
   const testRootMetadata = lstatSync(resolve('tests'));
   validateTestDirectory(testRootMetadata);
   if (pinnedRoot) verifyTestRootIdentity(testRootMetadata, pinnedRoot);
   validateTestInventorySnapshot(planned, readdirSync(resolve('tests')),
     readTrackedTestPaths());
   validateTestFileTypes(planned, (name) => lstatSync(resolve('tests', name)));
+  const scannedDirectories = new Map();
   validateNestedFilesystemTests(resolve('tests'), (directory) =>
-    readdirSync(directory, { withFileTypes: true }), lstatSync, lstatSync);
+    readdirSync(directory, { withFileTypes: true }), lstatSync, lstatSync,
+    (directory, metadata) =>
+      recordTestTreeDirectoryIdentity(scannedDirectories, directory, metadata));
+  if (pinnedDirectories) {
+    verifyTestTreeDirectoryIdentities(pinnedDirectories, scannedDirectories);
+  }
   if (pinnedIdentities) {
     verifyMandatoryTestIdentities(planned, (name) =>
       lstatSync(resolve('tests', name)), pinnedIdentities);
   }
+  return scannedDirectories;
 }
 
 // Recursively inspect real subdirectories; never traverse symlink targets.
 // Even untracked nested test files must fail rather than disappear from CI.
 export function validateNestedFilesystemTests(
-  root, readEntries, inspectFile = null, inspectDirectory = null
+  root, readEntries, inspectFile = null, inspectDirectory = null,
+  onDirectory = null
 ) {
   const pending = [{ directory: root, depth: 0 }];
   let inspected = 0;
@@ -292,6 +302,7 @@ export function validateNestedFilesystemTests(
       if (!metadata || !metadata.isDirectory() || metadata.isSymbolicLink()) {
         throw new Error('Test-tree directory became an unsafe filesystem entry');
       }
+      if (onDirectory) onDirectory(directory, metadata);
     }
     for (const entry of readEntries(directory)) {
       inspected += 1;
@@ -471,10 +482,11 @@ export function main() {
   let pinnedSecurityIdentities;
   let pinnedSecurityDirectories;
   let pinnedTestRoot;
+  let pinnedTestDirectories;
   try {
     validateTestDirectory(lstatSync(resolve('tests')));
     planned = planTestFiles(readdirSync(resolve('tests')));
-    checkTestInventory(planned);
+    pinnedTestDirectories = checkTestInventory(planned);
     pinnedTestRoot = captureTestRootIdentity(lstatSync(resolve('tests')));
     pinnedIdentities = captureMandatoryTestIdentities(planned,
       (name) => lstatSync(resolve('tests', name)));
@@ -493,7 +505,7 @@ export function main() {
   console.log('Required test files:', planned.length);
   for (const { name, args } of planned) {
     try {
-      checkTestInventory(planned, pinnedIdentities, pinnedTestRoot);
+      checkTestInventory(planned, pinnedIdentities, pinnedTestRoot, pinnedTestDirectories);
       checkTestSourceIntegrity(checkoutHead, pinnedDependencyIdentities, pinnedSecurityIdentities, pinnedSecurityDirectories);
     } catch (error) {
       console.error('Test integrity FAILED before execution:', error.message);
@@ -514,7 +526,7 @@ export function main() {
       return 1;
     }
     try {
-      checkTestInventory(planned, pinnedIdentities, pinnedTestRoot);
+      checkTestInventory(planned, pinnedIdentities, pinnedTestRoot, pinnedTestDirectories);
       checkTestSourceIntegrity(checkoutHead, pinnedDependencyIdentities, pinnedSecurityIdentities, pinnedSecurityDirectories);
     } catch (error) {
       console.error('Test integrity FAILED after execution:', name, error.message);
@@ -523,7 +535,7 @@ export function main() {
     console.log('PASS TEST FILE:', name);
   }
   try {
-    checkTestInventory(planned, pinnedIdentities, pinnedTestRoot);
+    checkTestInventory(planned, pinnedIdentities, pinnedTestRoot, pinnedTestDirectories);
     checkTestSourceIntegrity(checkoutHead, pinnedDependencyIdentities, pinnedSecurityIdentities, pinnedSecurityDirectories);
     verifyCheckoutHead(checkoutHead, readCheckoutHead());
   } catch (error) {
