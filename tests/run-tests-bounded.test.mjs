@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { planTestFiles, validateTestDirectory, validateTestFileTypes, validateTrackedTestInventory, validateTestInventorySnapshot, validateNestedFilesystemTests, verifyCleanTestSources, verifyCheckoutHead, verifyNoUntrackedSecuritySources, validateSecuritySourceTypes, validateDependencyManifestTypes, captureDependencyManifestIdentities, verifyDependencyManifestIdentities, captureMandatoryTestIdentities, verifyMandatoryTestIdentities, DEPENDENCY_MANIFEST_PATHS, TEST_INTEGRITY_PATHS, SECURITY_SOURCE_PATHS, TEST_TIMEOUT_MS } from '../scripts/run-tests-bounded.mjs';
+import { planTestFiles, validateTestDirectory, validateTestFileTypes, validateTrackedTestInventory, validateTestInventorySnapshot, validateNestedFilesystemTests, verifyCleanTestSources, verifyCheckoutHead, verifyNoUntrackedSecuritySources, validateSecuritySourceTypes, captureSecuritySourceIdentities, verifySecuritySourceIdentities, validateDependencyManifestTypes, captureDependencyManifestIdentities, verifyDependencyManifestIdentities, captureMandatoryTestIdentities, verifyMandatoryTestIdentities, DEPENDENCY_MANIFEST_PATHS, TEST_INTEGRITY_PATHS, SECURITY_SOURCE_PATHS, TEST_TIMEOUT_MS } from '../scripts/run-tests-bounded.mjs';
 
 test('discovers every JS and TS test file, sorted without filtering permitted suites', () => {
   const files = planTestFiles(['z.test.ts', 'README.md', 'b.test.mjs', 'a.test.mjs']);
@@ -434,4 +434,47 @@ test('dependency identity capture rejects missing and unsafe inode metadata', ()
       path === 'package-lock.json' ? invalid : good),
     /Cannot pin dependency manifest identity: package-lock.json/);
   }
+});
+
+test('tracked security sources preserve device and inode identities', () => {
+  const paths = ['scripts/check.mjs', '.github/workflows/ci.yml'];
+  const directory = { isDirectory: () => true, isSymbolicLink: () => false };
+  const stat = (dev, ino) => ({
+    isFile: () => true, isSymbolicLink: () => false, nlink: 1, dev, ino,
+  });
+  const original = (path) => paths.includes(path)
+    ? stat(11, path.startsWith('scripts/') ? 100 : 200) : directory;
+  const baseline = captureSecuritySourceIdentities(paths, original);
+  assert.deepEqual([...baseline.keys()], paths);
+  assert.doesNotThrow(() => verifySecuritySourceIdentities(paths, original, baseline));
+  assert.throws(() => verifySecuritySourceIdentities(paths, (path) =>
+    path === 'scripts/check.mjs' ? stat(11, 101) : original(path), baseline),
+  /identity changed: scripts\/check.mjs/);
+  assert.throws(() => verifySecuritySourceIdentities(paths, (path) =>
+    path === '.github/workflows/ci.yml' ? stat(12, 200) : original(path), baseline),
+  /identity changed: .github\/workflows\/ci.yml/);
+  assert.throws(() => verifySecuritySourceIdentities(paths.slice(0, 1),
+    original, baseline), /identity inventory changed/);
+  assert.throws(() => verifySecuritySourceIdentities(
+    [...paths, 'scripts/other.mjs'], original, baseline),
+  /identity inventory changed/);
+});
+
+test('tracked security source identity capture rejects invalid metadata and duplicate paths', () => {
+  const path = 'scripts/check.mjs';
+  const base = { isFile: () => true, isSymbolicLink: () => false,
+    nlink: 1, dev: 12, ino: 101 };
+  const dir = { isDirectory: () => true, isSymbolicLink: () => false };
+  const get = (metadata) => (name) => name === path ? metadata : dir;
+  for (const invalid of [
+    { ...base, ino: 0 },
+    { ...base, ino: undefined },
+    { ...base, dev: -1 },
+    { ...base, dev: Number.MAX_SAFE_INTEGER + 1 },
+  ]) {
+    assert.throws(() => captureSecuritySourceIdentities([path], get(invalid)),
+      /Cannot pin tracked security source identity/);
+  }
+  assert.throws(() => captureSecuritySourceIdentities([path, path], get(base)),
+    /identity inventory has duplicates/);
 });
