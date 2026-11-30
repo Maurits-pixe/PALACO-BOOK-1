@@ -1061,3 +1061,16 @@ substitution. The existing per-test discovery and policy checks remain.
 This is a checkpoint consistency control, not a filesystem sandbox.
 The root can still change and be restored entirely between checks.
 GO-13 remains DRAFT / HOLD / DENY; no merge or deployment.
+
+## Phase 86: Pin every recursive test-tree directory identity
+
+The bounded recursive test-tree scan now records each directory's
+`dev` and `ino` at suite startup, including nested fixture
+directories. Each subsequent pre/post-test inventory check compares
+the complete directory inventory and identities to that snapshot.
+Unexpected added, removed, or inode-replaced nested directories
+therefore fail closed. Regression tests cover stable directories,
+replacement, inventory drift, duplicate paths and malformed metadata.
+
+This is checkpoint consistency, not a filesystem sandbox or a
+time-of-check/time-of-use guarantee. GO-13 remains DRAFT / HOLD / DENY.
