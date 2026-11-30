@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { planTestFiles, validateTestDirectory, validateTestFileTypes, validateTrackedTestInventory, validateTestInventorySnapshot, validateNestedFilesystemTests, verifyCleanTestSources, verifyCheckoutHead, verifyNoUntrackedSecuritySources, validateSecuritySourceTypes, TEST_INTEGRITY_PATHS, SECURITY_SOURCE_PATHS, TEST_TIMEOUT_MS } from '../scripts/run-tests-bounded.mjs';
+import { planTestFiles, validateTestDirectory, validateTestFileTypes, validateTrackedTestInventory, validateTestInventorySnapshot, validateNestedFilesystemTests, verifyCleanTestSources, verifyCheckoutHead, verifyNoUntrackedSecuritySources, validateSecuritySourceTypes, validateDependencyManifestTypes, DEPENDENCY_MANIFEST_PATHS, TEST_INTEGRITY_PATHS, SECURITY_SOURCE_PATHS, TEST_TIMEOUT_MS } from '../scripts/run-tests-bounded.mjs';
 
 test('discovers every JS and TS test file, sorted without filtering permitted suites', () => {
   const files = planTestFiles(['z.test.ts', 'README.md', 'b.test.mjs', 'a.test.mjs']);
@@ -296,5 +296,24 @@ test('tracked security source inventory fails closed on unsafe path input', () =
     ['outside/file.mjs'], ['scripts//bad.mjs'], [null]]) {
     assert.throws(() => validateSecuritySourceTypes(paths, inspect),
       /inventory unavailable|Invalid tracked security source path/);
+  }
+});
+
+test('dependency manifests must be singly linked regular files', () => {
+  assert.deepEqual([...DEPENDENCY_MANIFEST_PATHS],
+    ['package.json', 'package-lock.json']);
+  assert.ok(Object.isFrozen(DEPENDENCY_MANIFEST_PATHS));
+  const ordinary = { isFile: () => true, isSymbolicLink: () => false, nlink: 1 };
+  assert.doesNotThrow(() => validateDependencyManifestTypes(() => ordinary));
+  for (const invalid of [
+    null,
+    { isFile: () => false, isSymbolicLink: () => false, nlink: 1 },
+    { isFile: () => true, isSymbolicLink: () => true, nlink: 1 },
+    { isFile: () => true, isSymbolicLink: () => false, nlink: 2 },
+    { isFile: () => true, isSymbolicLink: () => false, nlink: undefined },
+  ]) {
+    assert.throws(() => validateDependencyManifestTypes((path) =>
+      path === 'package-lock.json' ? invalid : ordinary),
+    /Dependency manifest is not a singly linked regular file: package-lock.json/);
   }
 });
