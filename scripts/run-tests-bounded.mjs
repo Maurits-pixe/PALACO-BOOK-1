@@ -260,8 +260,10 @@ function readTrackedTestPaths() {
   return result.split('\0').filter(Boolean);
 }
 
-function checkTestInventory(planned, pinnedIdentities = null) {
-  validateTestDirectory(lstatSync(resolve('tests')));
+function checkTestInventory(planned, pinnedIdentities = null, pinnedRoot = null) {
+  const testRootMetadata = lstatSync(resolve('tests'));
+  validateTestDirectory(testRootMetadata);
+  if (pinnedRoot) verifyTestRootIdentity(testRootMetadata, pinnedRoot);
   validateTestInventorySnapshot(planned, readdirSync(resolve('tests')),
     readTrackedTestPaths());
   validateTestFileTypes(planned, (name) => lstatSync(resolve('tests', name)));
@@ -375,6 +377,26 @@ export function validateTestDirectory(metadata) {
   }
 }
 
+// Detect replacement of the entire tests root with another directory inode.
+export function captureTestRootIdentity(metadata) {
+  validateTestDirectory(metadata);
+  if (!Number.isSafeInteger(metadata.dev) || !Number.isSafeInteger(metadata.ino) ||
+      metadata.dev < 0 || metadata.ino <= 0) {
+    throw new Error('Cannot pin tests root identity');
+  }
+  return Object.freeze({ dev: metadata.dev, ino: metadata.ino });
+}
+
+export function verifyTestRootIdentity(metadata, expected) {
+  validateTestDirectory(metadata);
+  if (!expected || !Number.isSafeInteger(expected.dev) ||
+      !Number.isSafeInteger(expected.ino) || expected.dev < 0 ||
+      expected.ino <= 0 || metadata.dev !== expected.dev ||
+      metadata.ino !== expected.ino) {
+    throw new Error('Tests root identity changed');
+  }
+}
+
 // Compare working test sources with the checked-out commit, including staged
 // and unstaged edits. Status 1 (drift) and Git failures both fail closed.
 export function verifyCleanTestSources(result) {
@@ -448,10 +470,12 @@ export function main() {
   let pinnedDependencyIdentities;
   let pinnedSecurityIdentities;
   let pinnedSecurityDirectories;
+  let pinnedTestRoot;
   try {
     validateTestDirectory(lstatSync(resolve('tests')));
     planned = planTestFiles(readdirSync(resolve('tests')));
     checkTestInventory(planned);
+    pinnedTestRoot = captureTestRootIdentity(lstatSync(resolve('tests')));
     pinnedIdentities = captureMandatoryTestIdentities(planned,
       (name) => lstatSync(resolve('tests', name)));
     checkoutHead = readCheckoutHead();
@@ -469,7 +493,7 @@ export function main() {
   console.log('Required test files:', planned.length);
   for (const { name, args } of planned) {
     try {
-      checkTestInventory(planned, pinnedIdentities);
+      checkTestInventory(planned, pinnedIdentities, pinnedTestRoot);
       checkTestSourceIntegrity(checkoutHead, pinnedDependencyIdentities, pinnedSecurityIdentities, pinnedSecurityDirectories);
     } catch (error) {
       console.error('Test integrity FAILED before execution:', error.message);
@@ -490,7 +514,7 @@ export function main() {
       return 1;
     }
     try {
-      checkTestInventory(planned, pinnedIdentities);
+      checkTestInventory(planned, pinnedIdentities, pinnedTestRoot);
       checkTestSourceIntegrity(checkoutHead, pinnedDependencyIdentities, pinnedSecurityIdentities, pinnedSecurityDirectories);
     } catch (error) {
       console.error('Test integrity FAILED after execution:', name, error.message);
@@ -499,7 +523,7 @@ export function main() {
     console.log('PASS TEST FILE:', name);
   }
   try {
-    checkTestInventory(planned, pinnedIdentities);
+    checkTestInventory(planned, pinnedIdentities, pinnedTestRoot);
     checkTestSourceIntegrity(checkoutHead, pinnedDependencyIdentities, pinnedSecurityIdentities, pinnedSecurityDirectories);
     verifyCheckoutHead(checkoutHead, readCheckoutHead());
   } catch (error) {
