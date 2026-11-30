@@ -48,6 +48,36 @@ export function validateDependencyManifestTypes(inspect) {
   }
 }
 
+// Preserve the filesystem identities of the dependency manifests.
+export function captureDependencyManifestIdentities(inspect) {
+  const identities = new Map();
+  for (const path of DEPENDENCY_MANIFEST_PATHS) {
+    const stat = inspect(path);
+    if (!stat || !stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 ||
+        !Number.isSafeInteger(stat.dev) || !Number.isSafeInteger(stat.ino) ||
+        stat.dev < 0 || stat.ino <= 0) {
+      throw new Error('Cannot pin dependency manifest identity: ' + path);
+    }
+    identities.set(path, Object.freeze({ dev: stat.dev, ino: stat.ino }));
+  }
+  return identities;
+}
+
+export function verifyDependencyManifestIdentities(inspect, identities) {
+  if (!(identities instanceof Map) ||
+      identities.size !== DEPENDENCY_MANIFEST_PATHS.length) {
+    throw new Error('Dependency manifest identity inventory changed');
+  }
+  for (const path of DEPENDENCY_MANIFEST_PATHS) {
+    const expected = identities.get(path);
+    const stat = inspect(path);
+    if (!expected || !stat || !stat.isFile() || stat.isSymbolicLink() ||
+        stat.nlink !== 1 || stat.dev !== expected.dev || stat.ino !== expected.ino) {
+      throw new Error('Dependency manifest identity changed: ' + path);
+    }
+  }
+}
+
 // Ensure tracked executable/policy files are ordinary, singly linked files.
 // Parent directories are validated without following symlinks.
 export function validateSecuritySourceTypes(paths, inspect) {
@@ -299,7 +329,7 @@ function readCheckoutHead() {
   return sha;
 }
 
-function checkTestSourceIntegrity(expectedHead) {
+function checkTestSourceIntegrity(expectedHead, dependencyIdentities = null) {
   verifyCheckoutHead(expectedHead, readCheckoutHead());
   verifyCleanTestSources(spawnSync('git',
     ['diff', 'HEAD', '--quiet', '--', ...TEST_INTEGRITY_PATHS], {
@@ -318,12 +348,17 @@ function checkTestSourceIntegrity(expectedHead) {
     }));
   checkTrackedSecuritySourceTypes();
   validateDependencyManifestTypes((path) => lstatSync(resolve(path)));
+  if (dependencyIdentities) {
+    verifyDependencyManifestIdentities((path) =>
+      lstatSync(resolve(path)), dependencyIdentities);
+  }
 }
 
 export function main() {
   let planned;
   let checkoutHead;
   let pinnedIdentities;
+  let pinnedDependencyIdentities;
   try {
     validateTestDirectory(lstatSync(resolve('tests')));
     planned = planTestFiles(readdirSync(resolve('tests')));
@@ -332,6 +367,8 @@ export function main() {
       (name) => lstatSync(resolve('tests', name)));
     checkoutHead = readCheckoutHead();
     checkTestSourceIntegrity(checkoutHead);
+    pinnedDependencyIdentities = captureDependencyManifestIdentities(
+      (path) => lstatSync(resolve(path)));
   } catch (error) {
     console.error('Test discovery FAILED:', error.message);
     return 2;
@@ -340,7 +377,7 @@ export function main() {
   for (const { name, args } of planned) {
     try {
       checkTestInventory(planned, pinnedIdentities);
-      checkTestSourceIntegrity(checkoutHead);
+      checkTestSourceIntegrity(checkoutHead, pinnedDependencyIdentities);
     } catch (error) {
       console.error('Test integrity FAILED before execution:', error.message);
       return 1;
@@ -361,7 +398,7 @@ export function main() {
     }
     try {
       checkTestInventory(planned, pinnedIdentities);
-      checkTestSourceIntegrity(checkoutHead);
+      checkTestSourceIntegrity(checkoutHead, pinnedDependencyIdentities);
     } catch (error) {
       console.error('Test integrity FAILED after execution:', name, error.message);
       return 1;
@@ -370,7 +407,7 @@ export function main() {
   }
   try {
     checkTestInventory(planned, pinnedIdentities);
-    checkTestSourceIntegrity(checkoutHead);
+    checkTestSourceIntegrity(checkoutHead, pinnedDependencyIdentities);
     verifyCheckoutHead(checkoutHead, readCheckoutHead());
   } catch (error) {
     console.error('Final Git checkout identity FAILED:', error.message);
