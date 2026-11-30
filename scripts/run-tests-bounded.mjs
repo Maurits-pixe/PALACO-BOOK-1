@@ -32,6 +32,45 @@ export function verifyNoUntrackedSecuritySources(output) {
 }
 
 
+// Ensure tracked executable/policy files are ordinary, singly linked files.
+// Parent directories are validated without following symlinks.
+export function validateSecuritySourceTypes(paths, inspect) {
+  if (!Array.isArray(paths) || paths.length === 0 ||
+      paths.some((path) => typeof path !== 'string')) {
+    throw new Error('Tracked security source inventory unavailable');
+  }
+  for (const path of paths) {
+    if (!SECURITY_SOURCE_PATHS.some((root) => path.startsWith(root + '/')) ||
+        path.split('/').some((part) => part === '' || part === '.' || part === '..')) {
+      throw new Error('Invalid tracked security source path');
+    }
+    const parts = path.split('/');
+    for (let i = 1; i < parts.length; i++) {
+      const parent = inspect(parts.slice(0, i).join('/'));
+      if (!parent || !parent.isDirectory() || parent.isSymbolicLink()) {
+        throw new Error('Security source parent is not a regular directory');
+      }
+    }
+    const file = inspect(path);
+    if (!file || !file.isFile() || file.isSymbolicLink() || file.nlink !== 1) {
+      throw new Error('Tracked security source is not a singly linked regular file');
+    }
+  }
+}
+
+function checkTrackedSecuritySourceTypes() {
+  const output = execFileSync('git',
+    ['ls-files', '--cached', '-z', '--', ...SECURITY_SOURCE_PATHS], {
+      cwd: process.cwd(),
+      encoding: 'utf8',
+      maxBuffer: 8 * 1024 * 1024,
+      timeout: 5000,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+  validateSecuritySourceTypes(output.split('\0').filter(Boolean),
+    (path) => lstatSync(resolve(path)));
+}
+
 export function planTestFiles(filenames) {
   const names = filenames
     .filter((name) => /\.test\.(?:mjs|ts)$/.test(name))
@@ -214,6 +253,7 @@ function checkTestSourceIntegrity(expectedHead) {
       timeout: 5000,
       stdio: ['ignore', 'pipe', 'pipe'],
     }));
+  checkTrackedSecuritySourceTypes();
 }
 
 export function main() {
