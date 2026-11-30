@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { planTestFiles, validateTestDirectory, validateTestFileTypes, validateTrackedTestInventory, validateTestInventorySnapshot, validateNestedFilesystemTests, verifyCleanTestSources, verifyCheckoutHead, verifyNoUntrackedSecuritySources, validateSecuritySourceTypes, captureSecuritySourceIdentities, verifySecuritySourceIdentities, validateDependencyManifestTypes, captureDependencyManifestIdentities, verifyDependencyManifestIdentities, captureMandatoryTestIdentities, verifyMandatoryTestIdentities, DEPENDENCY_MANIFEST_PATHS, TEST_INTEGRITY_PATHS, SECURITY_SOURCE_PATHS, TEST_TIMEOUT_MS } from '../scripts/run-tests-bounded.mjs';
+import { planTestFiles, validateTestDirectory, validateTestFileTypes, validateTrackedTestInventory, validateTestInventorySnapshot, validateNestedFilesystemTests, verifyCleanTestSources, verifyCheckoutHead, verifyNoUntrackedSecuritySources, validateSecuritySourceTypes, captureSecuritySourceIdentities, verifySecuritySourceIdentities, captureSecurityDirectoryIdentities, verifySecurityDirectoryIdentities, SECURITY_DIRECTORY_PATHS, validateDependencyManifestTypes, captureDependencyManifestIdentities, verifyDependencyManifestIdentities, captureMandatoryTestIdentities, verifyMandatoryTestIdentities, DEPENDENCY_MANIFEST_PATHS, TEST_INTEGRITY_PATHS, SECURITY_SOURCE_PATHS, TEST_TIMEOUT_MS } from '../scripts/run-tests-bounded.mjs';
 
 test('discovers every JS and TS test file, sorted without filtering permitted suites', () => {
   const files = planTestFiles(['z.test.ts', 'README.md', 'b.test.mjs', 'a.test.mjs']);
@@ -478,4 +478,44 @@ test('tracked security source identity capture rejects invalid metadata and dupl
   }
   assert.throws(() => captureSecuritySourceIdentities([path, path], get(base)),
     /identity inventory has duplicates/);
+});
+
+test('security policy directory identity is stable across test checkpoints', () => {
+  assert.deepEqual([...SECURITY_DIRECTORY_PATHS],
+    ['scripts', '.github', '.github/workflows']);
+  assert.ok(Object.isFrozen(SECURITY_DIRECTORY_PATHS));
+  const baselineStat = (path) => ({
+    isDirectory: () => true, isSymbolicLink: () => false,
+    dev: 7, ino: path === 'scripts' ? 100 : path === '.github' ? 200 : 300,
+  });
+  const pinned = captureSecurityDirectoryIdentities(baselineStat);
+  assert.doesNotThrow(() => verifySecurityDirectoryIdentities(baselineStat, pinned));
+  for (const path of SECURITY_DIRECTORY_PATHS) {
+    assert.throws(() => verifySecurityDirectoryIdentities((current) =>
+      current === path ? { ...baselineStat(current), ino: 999 } : baselineStat(current),
+      pinned), /Security directory identity changed/);
+    assert.throws(() => verifySecurityDirectoryIdentities((current) =>
+      current === path ? { ...baselineStat(current), dev: 8 } : baselineStat(current),
+      pinned), /Security directory identity changed/);
+  }
+  assert.throws(() => verifySecurityDirectoryIdentities(baselineStat, new Map()),
+    /directory identity inventory changed/);
+});
+
+test('security directory pin refuses symlinks, non-directories and invalid identities', () => {
+  const valid = { isDirectory: () => true, isSymbolicLink: () => false,
+    dev: 7, ino: 100 };
+  for (const invalid of [
+    null,
+    { ...valid, isDirectory: () => false },
+    { ...valid, isSymbolicLink: () => true },
+    { ...valid, dev: -1 },
+    { ...valid, ino: 0 },
+    { ...valid, ino: undefined },
+    { ...valid, ino: Number.MAX_SAFE_INTEGER + 1 },
+  ]) {
+    assert.throws(() => captureSecurityDirectoryIdentities((path) =>
+      path === '.github/workflows' ? invalid : valid),
+      /Cannot pin security directory identity/);
+  }
 });
