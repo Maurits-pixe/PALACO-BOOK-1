@@ -156,17 +156,27 @@ function checkTestInventory(planned) {
     readTrackedTestPaths());
   validateTestFileTypes(planned, (name) => lstatSync(resolve('tests', name)));
   validateNestedFilesystemTests(resolve('tests'), (directory) =>
-    readdirSync(directory, { withFileTypes: true }), lstatSync);
+    readdirSync(directory, { withFileTypes: true }), lstatSync, lstatSync);
 }
 
 // Recursively inspect real subdirectories; never traverse symlink targets.
 // Even untracked nested test files must fail rather than disappear from CI.
-export function validateNestedFilesystemTests(root, readEntries, inspectFile = null) {
+export function validateNestedFilesystemTests(
+  root, readEntries, inspectFile = null, inspectDirectory = null
+) {
   const pending = [{ directory: root, depth: 0 }];
   let inspected = 0;
   while (pending.length > 0) {
     const { directory, depth } = pending.pop();
     if (depth > 20) throw new Error('Nested tests scan exceeded depth limit');
+    // Revalidate directory metadata just before enumerating each path.
+    // Dirent alone cannot detect a parent replaced after its discovery.
+    if (inspectDirectory) {
+      const metadata = inspectDirectory(directory);
+      if (!metadata || !metadata.isDirectory() || metadata.isSymbolicLink()) {
+        throw new Error('Test-tree directory became an unsafe filesystem entry');
+      }
+    }
     for (const entry of readEntries(directory)) {
       inspected += 1;
       if (inspected > 10000) throw new Error('Nested tests scan exceeded entry limit');
