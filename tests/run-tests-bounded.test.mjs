@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { planTestFiles, validateTestDirectory, validateTestFileTypes, validateTrackedTestInventory, validateTestInventorySnapshot, validateNestedFilesystemTests, verifyCleanTestSources, verifyCheckoutHead, TEST_INTEGRITY_PATHS, TEST_TIMEOUT_MS } from '../scripts/run-tests-bounded.mjs';
+import { planTestFiles, validateTestDirectory, validateTestFileTypes, validateTrackedTestInventory, validateTestInventorySnapshot, validateNestedFilesystemTests, verifyCleanTestSources, verifyCheckoutHead, verifyNoUntrackedSecuritySources, TEST_INTEGRITY_PATHS, SECURITY_SOURCE_PATHS, TEST_TIMEOUT_MS } from '../scripts/run-tests-bounded.mjs';
 
 test('discovers every JS and TS test file, sorted without filtering permitted suites', () => {
   const files = planTestFiles(['z.test.ts', 'README.md', 'b.test.mjs', 'a.test.mjs']);
@@ -246,4 +246,22 @@ test('lockfile and workflow-directory policy remain in HEAD integrity scope', ()
   assert.ok(TEST_INTEGRITY_PATHS.includes('scripts'));
   assert.equal(TEST_INTEGRITY_PATHS.includes('.github/workflows/ci.yml'), false);
   assert.equal(TEST_INTEGRITY_PATHS.includes('scripts/run-tests-bounded.mjs'), false);
+});
+
+test('untracked security scripts and workflows fail closed', () => {
+  assert.deepEqual([...SECURITY_SOURCE_PATHS],
+    ['scripts', '.github/workflows']);
+  assert.ok(Object.isFrozen(SECURITY_SOURCE_PATHS));
+  assert.doesNotThrow(() => verifyNoUntrackedSecuritySources(''));
+  for (const output of [
+    'scripts/injected.mjs\0',
+    '.github/workflows/bypass.yml\0',
+    'scripts/ignored-cache/\0',
+    'scripts/unexpected.mjs',
+    null,
+    undefined,
+  ]) {
+    assert.throws(() => verifyNoUntrackedSecuritySources(output),
+      /Untracked security scripts or workflows/);
+  }
 });
