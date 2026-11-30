@@ -104,6 +104,42 @@ export function validateSecuritySourceTypes(paths, inspect) {
   }
 }
 
+// Keep parent policy directories anchored to the same filesystem inodes.
+export const SECURITY_DIRECTORY_PATHS = Object.freeze([
+  'scripts',
+  '.github',
+  '.github/workflows',
+]);
+
+export function captureSecurityDirectoryIdentities(inspect) {
+  const identities = new Map();
+  for (const path of SECURITY_DIRECTORY_PATHS) {
+    const stat = inspect(path);
+    if (!stat || !stat.isDirectory() || stat.isSymbolicLink() ||
+        !Number.isSafeInteger(stat.dev) || !Number.isSafeInteger(stat.ino) ||
+        stat.dev < 0 || stat.ino <= 0) {
+      throw new Error('Cannot pin security directory identity: ' + path);
+    }
+    identities.set(path, Object.freeze({ dev: stat.dev, ino: stat.ino }));
+  }
+  return identities;
+}
+
+export function verifySecurityDirectoryIdentities(inspect, identities) {
+  if (!(identities instanceof Map) ||
+      identities.size !== SECURITY_DIRECTORY_PATHS.length) {
+    throw new Error('Security directory identity inventory changed');
+  }
+  for (const path of SECURITY_DIRECTORY_PATHS) {
+    const expected = identities.get(path);
+    const stat = inspect(path);
+    if (!expected || !stat || !stat.isDirectory() || stat.isSymbolicLink() ||
+        stat.dev !== expected.dev || stat.ino !== expected.ino) {
+      throw new Error('Security directory identity changed: ' + path);
+    }
+  }
+}
+
 // Device/inode pins detect same-content replacements of tracked policy files.
 export function captureSecuritySourceIdentities(paths, inspect) {
   validateSecuritySourceTypes(paths, inspect);
@@ -374,7 +410,8 @@ function readCheckoutHead() {
 }
 
 function checkTestSourceIntegrity(
-  expectedHead, dependencyIdentities = null, securityIdentities = null
+  expectedHead, dependencyIdentities = null, securityIdentities = null,
+  directoryIdentities = null
 ) {
   verifyCheckoutHead(expectedHead, readCheckoutHead());
   verifyCleanTestSources(spawnSync('git',
@@ -393,6 +430,10 @@ function checkTestSourceIntegrity(
       stdio: ['ignore', 'pipe', 'pipe'],
     }));
   checkTrackedSecuritySourceTypes(securityIdentities);
+  if (directoryIdentities) {
+    verifySecurityDirectoryIdentities((path) =>
+      lstatSync(resolve(path)), directoryIdentities);
+  }
   validateDependencyManifestTypes((path) => lstatSync(resolve(path)));
   if (dependencyIdentities) {
     verifyDependencyManifestIdentities((path) =>
@@ -406,6 +447,7 @@ export function main() {
   let pinnedIdentities;
   let pinnedDependencyIdentities;
   let pinnedSecurityIdentities;
+  let pinnedSecurityDirectories;
   try {
     validateTestDirectory(lstatSync(resolve('tests')));
     planned = planTestFiles(readdirSync(resolve('tests')));
@@ -418,6 +460,8 @@ export function main() {
       (path) => lstatSync(resolve(path)));
     pinnedSecurityIdentities = captureSecuritySourceIdentities(
       readTrackedSecurityPaths(), (path) => lstatSync(resolve(path)));
+    pinnedSecurityDirectories = captureSecurityDirectoryIdentities(
+      (path) => lstatSync(resolve(path)));
   } catch (error) {
     console.error('Test discovery FAILED:', error.message);
     return 2;
@@ -426,7 +470,7 @@ export function main() {
   for (const { name, args } of planned) {
     try {
       checkTestInventory(planned, pinnedIdentities);
-      checkTestSourceIntegrity(checkoutHead, pinnedDependencyIdentities, pinnedSecurityIdentities);
+      checkTestSourceIntegrity(checkoutHead, pinnedDependencyIdentities, pinnedSecurityIdentities, pinnedSecurityDirectories);
     } catch (error) {
       console.error('Test integrity FAILED before execution:', error.message);
       return 1;
@@ -447,7 +491,7 @@ export function main() {
     }
     try {
       checkTestInventory(planned, pinnedIdentities);
-      checkTestSourceIntegrity(checkoutHead, pinnedDependencyIdentities, pinnedSecurityIdentities);
+      checkTestSourceIntegrity(checkoutHead, pinnedDependencyIdentities, pinnedSecurityIdentities, pinnedSecurityDirectories);
     } catch (error) {
       console.error('Test integrity FAILED after execution:', name, error.message);
       return 1;
@@ -456,7 +500,7 @@ export function main() {
   }
   try {
     checkTestInventory(planned, pinnedIdentities);
-    checkTestSourceIntegrity(checkoutHead, pinnedDependencyIdentities, pinnedSecurityIdentities);
+    checkTestSourceIntegrity(checkoutHead, pinnedDependencyIdentities, pinnedSecurityIdentities, pinnedSecurityDirectories);
     verifyCheckoutHead(checkoutHead, readCheckoutHead());
   } catch (error) {
     console.error('Final Git checkout identity FAILED:', error.message);
