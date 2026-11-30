@@ -18,6 +18,20 @@ export const TEST_INTEGRITY_PATHS = Object.freeze([
   '.github/workflows',
 ]);
 
+// Executable policy directories must not contain additional, untracked
+// files (including ignored files). Git emits NUL-terminated names.
+export const SECURITY_SOURCE_PATHS = Object.freeze([
+  'scripts',
+  '.github/workflows',
+]);
+
+export function verifyNoUntrackedSecuritySources(output) {
+  if (typeof output !== 'string' || output.length !== 0) {
+    throw new Error('Untracked security scripts or workflows are not approved');
+  }
+}
+
+
 export function planTestFiles(filenames) {
   const names = filenames
     .filter((name) => /\.test\.(?:mjs|ts)$/.test(name))
@@ -191,6 +205,14 @@ function checkTestSourceIntegrity(expectedHead) {
       stdio: 'ignore',
       timeout: 5000,
       killSignal: 'SIGKILL',
+    }));
+  verifyNoUntrackedSecuritySources(execFileSync('git',
+    ['ls-files', '--others', '--directory', '-z', '--', ...SECURITY_SOURCE_PATHS], {
+      cwd: process.cwd(),
+      encoding: 'utf8',
+      maxBuffer: 8 * 1024 * 1024,
+      timeout: 5000,
+      stdio: ['ignore', 'pipe', 'pipe'],
     }));
 }
 
