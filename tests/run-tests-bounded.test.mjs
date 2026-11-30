@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { planTestFiles, validateTestDirectory, validateTestFileTypes, validateTrackedTestInventory, validateTestInventorySnapshot, validateNestedFilesystemTests, verifyCleanTestSources, verifyCheckoutHead, verifyNoUntrackedSecuritySources, TEST_INTEGRITY_PATHS, SECURITY_SOURCE_PATHS, TEST_TIMEOUT_MS } from '../scripts/run-tests-bounded.mjs';
+import { planTestFiles, validateTestDirectory, validateTestFileTypes, validateTrackedTestInventory, validateTestInventorySnapshot, validateNestedFilesystemTests, verifyCleanTestSources, verifyCheckoutHead, verifyNoUntrackedSecuritySources, validateSecuritySourceTypes, TEST_INTEGRITY_PATHS, SECURITY_SOURCE_PATHS, TEST_TIMEOUT_MS } from '../scripts/run-tests-bounded.mjs';
 
 test('discovers every JS and TS test file, sorted without filtering permitted suites', () => {
   const files = planTestFiles(['z.test.ts', 'README.md', 'b.test.mjs', 'a.test.mjs']);
@@ -263,5 +263,38 @@ test('untracked security scripts and workflows fail closed', () => {
   ]) {
     assert.throws(() => verifyNoUntrackedSecuritySources(output),
       /Untracked security scripts or workflows/);
+  }
+});
+
+test('tracked security source types refuse links and redirected parents', () => {
+  const paths = ['scripts/safety.mjs', '.github/workflows/ci.yml'];
+  const dir = { isDirectory: () => true, isSymbolicLink: () => false };
+  const regular = { isFile: () => true, isSymbolicLink: () => false, nlink: 1 };
+  const inspect = (path) => paths.includes(path) ? regular : dir;
+  assert.doesNotThrow(() => validateSecuritySourceTypes(paths, inspect));
+  for (const count of [0, 2, undefined]) {
+    assert.throws(() => validateSecuritySourceTypes(paths, (path) =>
+      paths.includes(path) ? { ...regular, nlink: count } : dir),
+    /singly linked regular file/);
+  }
+  assert.throws(() => validateSecuritySourceTypes(paths, (path) =>
+    path === '.github' ? { isDirectory: () => true, isSymbolicLink: () => true }
+      : inspect(path)), /regular directory/);
+  assert.throws(() => validateSecuritySourceTypes(paths, (path) =>
+    path === 'scripts/safety.mjs'
+      ? { isFile: () => true, isSymbolicLink: () => true, nlink: 1 }
+      : inspect(path)), /singly linked regular file/);
+  assert.throws(() => validateSecuritySourceTypes(paths, (path) =>
+    path === 'scripts/safety.mjs'
+      ? { isFile: () => false, isSymbolicLink: () => false, nlink: 1 }
+      : inspect(path)), /singly linked regular file/);
+});
+
+test('tracked security source inventory fails closed on unsafe path input', () => {
+  const inspect = () => { throw new Error('Unexpected inspection'); };
+  for (const paths of [[], null, ['scripts/../escape.mjs'],
+    ['outside/file.mjs'], ['scripts//bad.mjs'], [null]]) {
+    assert.throws(() => validateSecuritySourceTypes(paths, inspect),
+      /inventory unavailable|Invalid tracked security source path/);
   }
 });
