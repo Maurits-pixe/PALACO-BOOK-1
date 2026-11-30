@@ -1014,3 +1014,19 @@ and invalid metadata.
 This detects replacements at observation points, not in-place
 mutation or changes entirely between checks. GO-13 remains
 DRAFT / HOLD / DENY, with no merge, release or deployment.
+
+## Phase 83: Pin tracked security script and workflow inode identities
+
+CI #853 succeeded on the phase-82 HEAD. At suite startup, the runner
+now captures filesystem `dev` and `ino` identifiers for every
+Git-tracked file under `scripts` and `.github/workflows`.
+Subsequent integrity checkpoints compare both the current Git-index
+path inventory and each file's physical identity to the baseline.
+Same-content inode replacements and additions/removals from the
+tracked inventory therefore fail closed at the next checkpoint.
+Regression tests cover legitimate files, swapped inodes or devices,
+inventory changes, duplicate paths and malformed metadata.
+
+This is a checkpoint consistency guard and does not prevent
+same-inode in-place edits or changes made entirely between
+observations. GO-13 remains DRAFT / HOLD / DENY.
