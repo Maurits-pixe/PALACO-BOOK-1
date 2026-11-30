@@ -921,3 +921,19 @@ and non-duplicated protected pathspec list.
 The Git pathspec comparison covers tracked files; it does not catch
 untracked files, runtime-installed dependencies, or simultaneous changes
 entirely between checks. GO-13 remains DRAFT / HOLD / DENY.
+
+## Phase 77: Refuse untracked security scripts and workflows
+
+CI #823 succeeded on the phase-76 HEAD. The bounded test runner now
+uses a separate, five-second bounded `git ls-files --others --directory -z`
+check for `scripts` and `.github/workflows`, rejecting any output,
+including additional untracked directories. The invocation intentionally
+does **not** pass `--exclude-standard`, so files ignored by normal Git
+status are also included in this fail-closed check. It runs at each
+existing test-boundary integrity checkpoint and complements the
+tracked-source `git diff HEAD --quiet` check. Unit regressions cover
+untracked files, folders, malformed output and empty clean output.
+
+This protects only the two named source trees, not installed
+dependencies or other untracked paths. Git and filesystem races remain
+outside the guarantee. GO-13 remains DRAFT / HOLD / DENY.
