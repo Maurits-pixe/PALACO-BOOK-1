@@ -1200,3 +1200,18 @@ missing methods and integration with the scan.
 
 This is checkpoint validation and does not eliminate filesystem races.
 GO-13 remains DRAFT / HOLD / DENY; no merge or deployment.
+
+## Phase 96: Repair strict-lstat regression expectations
+
+CI #917 failed on the phase-95 HEAD (47/51 runner regressions
+passing). Four older scanner tests expected the former directory
+or file error text when mock `lstat` data was absent or lacked
+valid type information. The phase-95 guard now correctly rejects
+that input earlier with `Invalid test-tree filesystem type metadata`.
+Assertions now accept this earlier failure for malformed mock data
+while still checking the original rejection for well-formed unsafe
+entries. Added an explicit regression separating missing lstat
+metadata from a non-file or multiply linked file.
+
+No runtime security checks were loosened. GO-13 remains
+DRAFT / HOLD / DENY; success requires a new passing CI run.
