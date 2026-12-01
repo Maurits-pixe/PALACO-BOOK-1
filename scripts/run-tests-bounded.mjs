@@ -284,8 +284,34 @@ export function verifyTestTreeDirectoryIdentities(expected, observed) {
   }
 }
 
+// Keep ordinary fixture files anchored to the initial test-tree inventory.
+export function recordTestTreeFileIdentity(identities, path, metadata) {
+  if (!(identities instanceof Map) || typeof path !== 'string' ||
+      !metadata || !metadata.isFile() || metadata.isSymbolicLink() ||
+      metadata.nlink !== 1 || !Number.isSafeInteger(metadata.dev) ||
+      !Number.isSafeInteger(metadata.ino) || metadata.dev < 0 ||
+      metadata.ino <= 0 || identities.has(path)) {
+    throw new Error('Cannot pin test-tree file identity: ' + path);
+  }
+  identities.set(path, Object.freeze({ dev: metadata.dev, ino: metadata.ino }));
+}
+
+export function verifyTestTreeFileIdentities(expected, observed) {
+  if (!(expected instanceof Map) || !(observed instanceof Map) ||
+      expected.size === 0 || expected.size !== observed.size) {
+    throw new Error('Test-tree file identity inventory changed');
+  }
+  for (const [path, original] of expected) {
+    const current = observed.get(path);
+    if (!current || current.dev !== original.dev || current.ino !== original.ino) {
+      throw new Error('Test-tree file identity changed: ' + path);
+    }
+  }
+}
+
 function checkTestInventory(
-  planned, pinnedIdentities = null, pinnedRoot = null, pinnedDirectories = null
+  planned, pinnedIdentities = null, pinnedRoot = null,
+  pinnedDirectories = null, pinnedFiles = null
 ) {
   const testRootMetadata = lstatSync(resolve('tests'));
   validateTestDirectory(testRootMetadata);
@@ -294,25 +320,31 @@ function checkTestInventory(
     readTrackedTestPaths());
   validateTestFileTypes(planned, (name) => lstatSync(resolve('tests', name)));
   const scannedDirectories = new Map();
+  const scannedFiles = new Map();
   validateNestedFilesystemTests(resolve('tests'), (directory) =>
     readdirSync(directory, { withFileTypes: true }), lstatSync, lstatSync,
     (directory, metadata) =>
-      recordTestTreeDirectoryIdentity(scannedDirectories, directory, metadata));
+      recordTestTreeDirectoryIdentity(scannedDirectories, directory, metadata),
+    (path, metadata) =>
+      recordTestTreeFileIdentity(scannedFiles, path, metadata));
   if (pinnedDirectories) {
     verifyTestTreeDirectoryIdentities(pinnedDirectories, scannedDirectories);
+  }
+  if (pinnedFiles) {
+    verifyTestTreeFileIdentities(pinnedFiles, scannedFiles);
   }
   if (pinnedIdentities) {
     verifyMandatoryTestIdentities(planned, (name) =>
       lstatSync(resolve('tests', name)), pinnedIdentities);
   }
-  return scannedDirectories;
+  return { directories: scannedDirectories, files: scannedFiles };
 }
 
 // Recursively inspect real subdirectories; never traverse symlink targets.
 // Even untracked nested test files must fail rather than disappear from CI.
 export function validateNestedFilesystemTests(
   root, readEntries, inspectFile = null, inspectDirectory = null,
-  onDirectory = null
+  onDirectory = null, onFile = null
 ) {
   const pending = [{ directory: root, depth: 0 }];
   let inspected = 0;
@@ -352,6 +384,7 @@ export function validateNestedFilesystemTests(
           if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1) {
             throw new Error('Test-tree regular file must have exactly one hard link');
           }
+          if (onFile) onFile(join(directory, entry.name), stat);
         }
       }
     }
@@ -507,10 +540,13 @@ export function main() {
   let pinnedSecurityDirectories;
   let pinnedTestRoot;
   let pinnedTestDirectories;
+  let pinnedTestFiles;
   try {
     validateTestDirectory(lstatSync(resolve('tests')));
     planned = planTestFiles(readdirSync(resolve('tests')));
-    pinnedTestDirectories = checkTestInventory(planned);
+    const treeSnapshot = checkTestInventory(planned);
+    pinnedTestDirectories = treeSnapshot.directories;
+    pinnedTestFiles = treeSnapshot.files;
     pinnedTestRoot = captureTestRootIdentity(lstatSync(resolve('tests')));
     pinnedIdentities = captureMandatoryTestIdentities(planned,
       (name) => lstatSync(resolve('tests', name)));
@@ -529,7 +565,7 @@ export function main() {
   console.log('Required test files:', planned.length);
   for (const { name, args } of planned) {
     try {
-      checkTestInventory(planned, pinnedIdentities, pinnedTestRoot, pinnedTestDirectories);
+      checkTestInventory(planned, pinnedIdentities, pinnedTestRoot, pinnedTestDirectories, pinnedTestFiles);
       checkTestSourceIntegrity(checkoutHead, pinnedDependencyIdentities, pinnedSecurityIdentities, pinnedSecurityDirectories);
     } catch (error) {
       console.error('Test integrity FAILED before execution:', error.message);
@@ -550,7 +586,7 @@ export function main() {
       return 1;
     }
     try {
-      checkTestInventory(planned, pinnedIdentities, pinnedTestRoot, pinnedTestDirectories);
+      checkTestInventory(planned, pinnedIdentities, pinnedTestRoot, pinnedTestDirectories, pinnedTestFiles);
       checkTestSourceIntegrity(checkoutHead, pinnedDependencyIdentities, pinnedSecurityIdentities, pinnedSecurityDirectories);
     } catch (error) {
       console.error('Test integrity FAILED after execution:', name, error.message);
@@ -559,7 +595,7 @@ export function main() {
     console.log('PASS TEST FILE:', name);
   }
   try {
-    checkTestInventory(planned, pinnedIdentities, pinnedTestRoot, pinnedTestDirectories);
+    checkTestInventory(planned, pinnedIdentities, pinnedTestRoot, pinnedTestDirectories, pinnedTestFiles);
     checkTestSourceIntegrity(checkoutHead, pinnedDependencyIdentities, pinnedSecurityIdentities, pinnedSecurityDirectories);
     verifyCheckoutHead(checkoutHead, readCheckoutHead());
   } catch (error) {
