@@ -1276,3 +1276,16 @@ distinct normalized names.
 This is portable-name defense in depth; Unicode case folding can
 vary by platform and the scanner remains subject to filesystem
 race limitations. GO-13 remains DRAFT / HOLD / DENY.
+
+## Phase 101: Complete Windows-forbidden filename character rejection
+
+CI #940 succeeded on the phase-100 HEAD. The recursive test-tree
+name validator now rejects the full Windows forbidden character set:
+`< > : " / \\ | ? *`, in addition to previously blocked control
+characters, device names, trailing spaces/dots, and Unicode-normalization
+or case-insensitive collisions. The new regression checks each
+prohibited character, verifies that no file metadata is inspected
+after rejection, and permits ordinary portable names.
+
+The policy covers test-tree enumeration and is not an OS-level
+sandbox. GO-13 remains DRAFT / HOLD / DENY; no merge or deployment.
