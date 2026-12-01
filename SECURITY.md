@@ -1215,3 +1215,18 @@ metadata from a non-file or multiply linked file.
 
 No runtime security checks were loosened. GO-13 remains
 DRAFT / HOLD / DENY; success requires a new passing CI run.
+
+## Phase 97: Reject contradictory lstat file and directory identity
+
+CI #920 succeeded on the phase-96 repair HEAD. The recursive
+filesystem metadata validator now checks the opposite file-kind
+predicate whenever one is supplied by the stat object: a file may
+not simultaneously claim to be a directory, and vice versa.
+Nonboolean opposite-predicate results also fail closed. Existing
+minimal one-predicate test doubles remain supported, but real
+`fs.Stats` objects are checked for contradictory classifications.
+Regression tests cover contradictory, malformed and valid types
+and scanner integration.
+
+This is a metadata consistency check, not a filesystem sandbox or a
+time-of-check/time-of-use guarantee. GO-13 remains DRAFT / HOLD / DENY.
