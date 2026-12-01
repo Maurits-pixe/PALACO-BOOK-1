@@ -791,7 +791,7 @@ test('recursive scanner refuses incomplete and contradictory Dirent shapes', () 
     assert.equal(reads, 0);
   }
   assert.deepEqual(validateTestTreeEntryShape(ordinary),
-    { directory: false, file: true });
+    { directory: false, file: true, symbolicLink: false });
   assert.doesNotThrow(() => validateNestedFilesystemTests('/root',
     () => [ordinary], () => stat));
 });
@@ -800,7 +800,26 @@ test('unsupported Dirent types still fail closed after shape validation', () => 
   const special = { name: 'socket', isDirectory: () => false,
     isFile: () => false, isSymbolicLink: () => false };
   assert.deepEqual(validateTestTreeEntryShape(special),
-    { directory: false, file: false });
+    { directory: false, file: false, symbolicLink: false });
   assert.throws(() => validateNestedFilesystemTests('/root',
     () => [special]), /Special filesystem entries under tests are not approved/);
+});
+
+test('recursive scanner refuses nonboolean symbolic-link classifications', () => {
+  const ordinary = { name: 'data.json', isDirectory: () => false,
+    isFile: () => true, isSymbolicLink: () => false };
+  for (const invalid of ['false', 0, 1, null, undefined, {}, []]) {
+    let inspected = 0;
+    assert.throws(() => validateNestedFilesystemTests('/root',
+      () => [{ ...ordinary, isSymbolicLink: () => invalid }],
+      () => { inspected++; return null; }),
+    /Invalid test-tree symbolic-link type metadata/);
+    assert.equal(inspected, 0);
+  }
+  assert.throws(() => validateNestedFilesystemTests('/root',
+    () => [{ ...ordinary, isSymbolicLink: () => true }]),
+  /Symbolic links under tests are not approved/);
+  assert.deepEqual(validateTestTreeEntryShape({
+    name: 'legacy.json', isDirectory: () => false, isFile: () => true,
+  }), { directory: false, file: true, symbolicLink: false });
 });
