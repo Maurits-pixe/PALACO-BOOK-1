@@ -1230,3 +1230,19 @@ and scanner integration.
 
 This is a metadata consistency check, not a filesystem sandbox or a
 time-of-check/time-of-use guarantee. GO-13 remains DRAFT / HOLD / DENY.
+
+## Phase 98: Reject duplicate physical inodes across test-tree paths
+
+CI #925 succeeded on the phase-97 HEAD. After collecting all
+directory and ordinary-file identities in the bounded recursive
+test scan, the runner now checks that no two paths share the
+same device/inode pair, including across file and directory
+inventories. Malformed inventory metadata fails closed. This
+complements the single-hardlink rule for regular files and
+detects duplicate or aliasing directory identities. Regression
+tests cover valid distinct identities, device-separated inode
+numbers, duplicate directory and file inodes, cross-kind aliases
+and invalid inventories.
+
+This is checkpoint consistency, not a filesystem isolation
+guarantee. GO-13 remains DRAFT / HOLD / DENY.
