@@ -659,3 +659,31 @@ test('test-tree file identity recording rejects unsafe metadata and duplicates',
       new Map(), '/root/data.json', invalid), /Cannot pin test-tree file identity/);
   }
 });
+
+test('recursive scanner detects directory replacement during enumeration', () => {
+  const ordinary = (ino, dev = 3) => ({
+    isDirectory: () => true, isSymbolicLink: () => false, dev, ino,
+  });
+  const dirent = { name: 'fixture.json', isDirectory: () => false,
+    isFile: () => true, isSymbolicLink: () => false };
+  const regular = { isFile: () => true, isSymbolicLink: () => false,
+    nlink: 1, dev: 3, ino: 99 };
+  let inspection = 0;
+  let reads = 0;
+  assert.doesNotThrow(() => validateNestedFilesystemTests('/root',
+    () => { reads++; return [dirent]; }, () => regular,
+    () => { inspection++; return ordinary(11); }));
+  assert.equal(inspection, 2);
+  assert.equal(reads, 1);
+  for (const changed of [ordinary(12), ordinary(11, 4),
+    { isDirectory: () => false, isSymbolicLink: () => false, dev: 3, ino: 11 },
+    { isDirectory: () => true, isSymbolicLink: () => true, dev: 3, ino: 11 },
+    null]) {
+    inspection = 0;
+    assert.throws(() => validateNestedFilesystemTests('/root',
+      () => [dirent], () => regular,
+      () => (++inspection === 1 ? ordinary(11) : changed)),
+    /directory identity changed during enumeration/);
+    assert.equal(inspection, 2);
+  }
+});
