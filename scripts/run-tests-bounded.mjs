@@ -382,11 +382,21 @@ export function validateNestedFilesystemTests(
         if (inspectFile) {
           // Dirent identifies the file type; lstat additionally rejects aliases
           // to the same inode, including otherwise innocuous fixture names.
-          const stat = inspectFile(join(directory, entry.name));
-          if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1) {
+          const path = join(directory, entry.name);
+          const stat = inspectFile(path);
+          if (!stat || !stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1) {
             throw new Error('Test-tree regular file must have exactly one hard link');
           }
-          if (onFile) onFile(join(directory, entry.name), stat);
+          if (onFile) {
+            onFile(path, stat);
+            // Reject a file swapped while its identity was being recorded.
+            const exitStat = inspectFile(path);
+            if (!exitStat || !exitStat.isFile() || exitStat.isSymbolicLink() ||
+                exitStat.nlink !== 1 || exitStat.dev !== stat.dev ||
+                exitStat.ino !== stat.ino) {
+              throw new Error('Test-tree file identity changed during inspection');
+            }
+          }
         }
       }
     }
