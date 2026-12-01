@@ -1014,3 +1014,31 @@ test('recursive scanner refuses NFC and casefold name collisions', () => {
     () => [ordinary('caf\u00e9.json'), ordinary('other.json')],
     () => stat));
 });
+
+test('recursive scanner refuses all Windows-forbidden filename characters', () => {
+  const ordinary = (name) => ({
+    name, isDirectory: () => false, isFile: () => true,
+    isSymbolicLink: () => false,
+  });
+  const stat = { isFile: () => true, isSymbolicLink: () => false,
+    nlink: 1, dev: 2, ino: 11 };
+  for (const badName of [
+    'angle<left.json', 'angle>right.json', 'quoted"name.json',
+    'pipe|file.json', 'question?.json', 'star*.json',
+    'stream:file.json', 'folder\\file.json', 'folder/file.json',
+  ]) {
+    let checked = 0;
+    assert.throws(() => validateNestedFilesystemTests('/root',
+      () => [ordinary(badName)],
+      () => { checked++; return stat; }),
+    /Invalid or duplicate test-tree directory entry/);
+    assert.equal(checked, 0);
+  }
+  for (const allowed of [
+    'angle-left.json', 'star-name.json', 'question-mark.json',
+    'café.json', 'normal_file.test.json',
+  ]) {
+    assert.doesNotThrow(() => validateNestedFilesystemTests('/root',
+      () => [ordinary(allowed)], () => stat));
+  }
+});
