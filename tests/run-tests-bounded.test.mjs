@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { planTestFiles, validateTestDirectory, captureTestRootIdentity, verifyTestRootIdentity, recordTestTreeDirectoryIdentity, verifyTestTreeDirectoryIdentities, validateTestFileTypes, validateTrackedTestInventory, validateTestInventorySnapshot, validateNestedFilesystemTests, verifyCleanTestSources, verifyCheckoutHead, verifyNoUntrackedSecuritySources, validateSecuritySourceTypes, captureSecuritySourceIdentities, verifySecuritySourceIdentities, captureSecurityDirectoryIdentities, verifySecurityDirectoryIdentities, SECURITY_DIRECTORY_PATHS, validateDependencyManifestTypes, captureDependencyManifestIdentities, verifyDependencyManifestIdentities, captureMandatoryTestIdentities, verifyMandatoryTestIdentities, DEPENDENCY_MANIFEST_PATHS, TEST_INTEGRITY_PATHS, SECURITY_SOURCE_PATHS, TEST_TIMEOUT_MS } from '../scripts/run-tests-bounded.mjs';
+import { planTestFiles, validateTestDirectory, captureTestRootIdentity, verifyTestRootIdentity, recordTestTreeDirectoryIdentity, verifyTestTreeDirectoryIdentities, recordTestTreeFileIdentity, verifyTestTreeFileIdentities, validateTestFileTypes, validateTrackedTestInventory, validateTestInventorySnapshot, validateNestedFilesystemTests, verifyCleanTestSources, verifyCheckoutHead, verifyNoUntrackedSecuritySources, validateSecuritySourceTypes, captureSecuritySourceIdentities, verifySecuritySourceIdentities, captureSecurityDirectoryIdentities, verifySecurityDirectoryIdentities, SECURITY_DIRECTORY_PATHS, validateDependencyManifestTypes, captureDependencyManifestIdentities, verifyDependencyManifestIdentities, captureMandatoryTestIdentities, verifyMandatoryTestIdentities, DEPENDENCY_MANIFEST_PATHS, TEST_INTEGRITY_PATHS, SECURITY_SOURCE_PATHS, TEST_TIMEOUT_MS } from '../scripts/run-tests-bounded.mjs';
 
 test('discovers every JS and TS test file, sorted without filtering permitted suites', () => {
   const files = planTestFiles(['z.test.ts', 'README.md', 'b.test.mjs', 'a.test.mjs']);
@@ -601,5 +601,61 @@ test('test-tree identity capture rejects duplicate, unsafe and malformed directo
   ]) {
     assert.throws(() => recordTestTreeDirectoryIdentity(new Map(), '/root', invalid),
       /Cannot pin test-tree directory identity/);
+  }
+});
+
+test('recursive scanner exposes every regular file to the identity recorder', () => {
+  const fixtures = [
+    { name: 'data.json', isDirectory: () => false, isFile: () => true,
+      isSymbolicLink: () => false },
+  ];
+  const stat = { isFile: () => true, isSymbolicLink: () => false,
+    nlink: 1, dev: 5, ino: 11 };
+  const directories = { isDirectory: () => true, isSymbolicLink: () => false };
+  const files = new Map();
+  validateNestedFilesystemTests('/root', () => fixtures, () => stat,
+    () => directories, null,
+    (path, metadata) => recordTestTreeFileIdentity(files, path, metadata));
+  assert.deepEqual([...files.keys()], ['/root/data.json']);
+  assert.deepEqual(files.get('/root/data.json'), { dev: 5, ino: 11 });
+});
+
+test('test-tree regular file snapshot detects replacements and inventory drift', () => {
+  const valid = (dev, ino) => ({
+    isFile: () => true, isSymbolicLink: () => false, nlink: 1, dev, ino,
+  });
+  const expected = new Map();
+  recordTestTreeFileIdentity(expected, '/root/fixture.json', valid(3, 10));
+  recordTestTreeFileIdentity(expected, '/root/case.test.mjs', valid(3, 11));
+  const observed = new Map(expected);
+  assert.doesNotThrow(() => verifyTestTreeFileIdentities(expected, observed));
+  observed.set('/root/fixture.json', { dev: 3, ino: 99 });
+  assert.throws(() => verifyTestTreeFileIdentities(expected, observed),
+    /Test-tree file identity changed: \/root\/fixture.json/);
+  observed.set('/root/fixture.json', { dev: 3, ino: 10 });
+  observed.delete('/root/case.test.mjs');
+  assert.throws(() => verifyTestTreeFileIdentities(expected, observed),
+    /Test-tree file identity inventory changed/);
+  observed.set('/root/new.json', { dev: 3, ino: 12 });
+  assert.throws(() => verifyTestTreeFileIdentities(expected, observed),
+    /Test-tree file identity changed/);
+});
+
+test('test-tree file identity recording rejects unsafe metadata and duplicates', () => {
+  const file = (dev, ino) => ({
+    isFile: () => true, isSymbolicLink: () => false, nlink: 1, dev, ino,
+  });
+  const existing = new Map();
+  recordTestTreeFileIdentity(existing, '/root/data.json', file(3, 11));
+  assert.throws(() => recordTestTreeFileIdentity(existing,
+    '/root/data.json', file(3, 11)), /Cannot pin test-tree file identity/);
+  for (const invalid of [
+    null, file(-1, 11), file(3, 0), file(3, undefined),
+    { ...file(3, 11), nlink: 2 },
+    { ...file(3, 11), isSymbolicLink: () => true },
+    { ...file(3, 11), isFile: () => false },
+  ]) {
+    assert.throws(() => recordTestTreeFileIdentity(
+      new Map(), '/root/data.json', invalid), /Cannot pin test-tree file identity/);
   }
 });
