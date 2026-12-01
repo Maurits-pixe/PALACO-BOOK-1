@@ -353,12 +353,14 @@ export function validateNestedFilesystemTests(
     if (depth > 20) throw new Error('Nested tests scan exceeded depth limit');
     // Revalidate directory metadata just before enumerating each path.
     // Dirent alone cannot detect a parent replaced after its discovery.
+    let entryMetadata = null;
     if (inspectDirectory) {
-      const metadata = inspectDirectory(directory);
-      if (!metadata || !metadata.isDirectory() || metadata.isSymbolicLink()) {
+      entryMetadata = inspectDirectory(directory);
+      if (!entryMetadata || !entryMetadata.isDirectory() ||
+          entryMetadata.isSymbolicLink()) {
         throw new Error('Test-tree directory became an unsafe filesystem entry');
       }
-      if (onDirectory) onDirectory(directory, metadata);
+      if (onDirectory) onDirectory(directory, entryMetadata);
     }
     for (const entry of readEntries(directory)) {
       inspected += 1;
@@ -386,6 +388,17 @@ export function validateNestedFilesystemTests(
           }
           if (onFile) onFile(join(directory, entry.name), stat);
         }
+      }
+    }
+    // A directory can be replaced while its entries are being read.
+    // Re-check that we examined the same directory inode.
+    if (inspectDirectory) {
+      const exitMetadata = inspectDirectory(directory);
+      if (!exitMetadata || !exitMetadata.isDirectory() ||
+          exitMetadata.isSymbolicLink() ||
+          exitMetadata.dev !== entryMetadata.dev ||
+          exitMetadata.ino !== entryMetadata.ino) {
+        throw new Error('Test-tree directory identity changed during enumeration');
       }
     }
   }
