@@ -1186,3 +1186,17 @@ true symbolic links, and ordinary entries.
 
 This strengthens metadata validation without changing the existing
 filesystem race assumptions. GO-13 remains DRAFT / HOLD / DENY.
+
+## Phase 95: Require strict lstat type classifications in recursive scanning
+
+CI #912 succeeded on the phase-94 HEAD. The recursive scanner now
+requires callable `isFile` / `isDirectory` and
+`isSymbolicLink` methods on inspected filesystem metadata, with
+strict boolean results at directory entry/exit and file entry/exit
+checks. Malformed results fail closed rather than relying on
+truthiness. Existing inode checks, symlink rejection and hardlink
+policy remain in force. Regressions cover invalid return types,
+missing methods and integration with the scan.
+
+This is checkpoint validation and does not eliminate filesystem races.
+GO-13 remains DRAFT / HOLD / DENY; no merge or deployment.
