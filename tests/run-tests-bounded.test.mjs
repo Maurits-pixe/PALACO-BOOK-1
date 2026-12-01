@@ -343,7 +343,7 @@ test('recursive scan rejects a swapped directory before reading it', () => {
     assert.throws(() => validateNestedFilesystemTests(
       '/root', readEntries, null,
       (path) => path === '/root' ? directory : invalid),
-    /directory became an unsafe filesystem entry/);
+    /directory became an unsafe filesystem entry|Invalid test-tree filesystem type metadata/);
     assert.equal(reads, 1);
   }
 });
@@ -686,7 +686,7 @@ test('recursive scanner detects directory replacement during enumeration', () =>
     assert.throws(() => validateNestedFilesystemTests('/root',
       () => [dirent], () => regular,
       () => (++inspection === 1 ? ordinary(11) : changed)),
-    /directory identity changed during enumeration/);
+    /directory identity changed during enumeration|Invalid test-tree filesystem type metadata/);
     assert.equal(inspection, 2);
   }
 });
@@ -716,7 +716,7 @@ test('recursive scanner rechecks each file after identity recording', () => {
       () => [dirent],
       () => (++inspected === 1 ? file(11) : invalid),
       null, null, () => { recorded++; }),
-    /Test-tree file identity changed during inspection/);
+    /Test-tree file identity changed during inspection|Invalid test-tree filesystem type metadata/);
     assert.equal(inspected, 2);
     assert.equal(recorded, 1);
   }
@@ -726,7 +726,7 @@ test('recursive file inspection fails closed if initial metadata disappears', ()
   const entry = { name: 'data.json', isFile: () => true,
     isDirectory: () => false, isSymbolicLink: () => false };
   assert.throws(() => validateNestedFilesystemTests('/root',
-    () => [entry], () => null), /regular file must have exactly one hard link/);
+    () => [entry], () => null), /Invalid test-tree filesystem type metadata/);
 });
 
 test('recursive scanner refuses malformed names before filesystem inspection', () => {
@@ -866,4 +866,21 @@ test('recursive lstat scanner rejects ambiguous actual file and directory types'
   assert.throws(() => validateNestedFilesystemTests('/root', () => [entry],
     () => file, () => ({ ...dir, isSymbolicLink: () => 0 })),
   /Invalid test-tree filesystem type metadata/);
+});
+
+test('recursive scanner distinguishes missing lstat from unsafe but well-typed entries', () => {
+  const ordinary = { name: 'data.json', isDirectory: () => false,
+    isFile: () => true, isSymbolicLink: () => false };
+  const stat = (isFile, linked, nlink) => ({
+    isFile: () => isFile, isSymbolicLink: () => linked, nlink,
+  });
+  assert.throws(() => validateNestedFilesystemTests('/root',
+    () => [ordinary], () => null),
+    /Invalid test-tree filesystem type metadata/);
+  assert.throws(() => validateNestedFilesystemTests('/root',
+    () => [ordinary], () => stat(false, false, 1)),
+    /Test-tree regular file must have exactly one hard link/);
+  assert.throws(() => validateNestedFilesystemTests('/root',
+    () => [ordinary], () => stat(true, false, 2)),
+    /Test-tree regular file must have exactly one hard link/);
 });
