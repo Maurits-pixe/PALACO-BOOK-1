@@ -371,7 +371,7 @@ export function validateTestTreeEntryName(name, seenNames) {
   // Reject names which can resolve differently on Windows or macOS.
   if (typeof name !== 'string' || name.length === 0 ||
       name === '.' || name === '..' || name.includes('/') ||
-      name.includes('\\') || name.includes(':') ||
+      name.includes('\\') || /[<>:"|?*]/.test(name) ||
       /[\x00-\x1f\x7f]/.test(name) || /[. ]$/.test(name) ||
       /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(name) ||
       !(seenNames instanceof Set) || name !== name.normalize('NFC')) {
