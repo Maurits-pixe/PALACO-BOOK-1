@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { planTestFiles, validateTestDirectory, captureTestRootIdentity, verifyTestRootIdentity, recordTestTreeDirectoryIdentity, verifyTestTreeDirectoryIdentities, recordTestTreeFileIdentity, verifyTestTreeFileIdentities, verifyUniqueTestTreeInodes, validateTestFileTypes, validateTrackedTestInventory, validateTestInventorySnapshot, validateNestedFilesystemTests, validateTestTreeEntryName, validateTestTreeEntryShape, validateTestTreeStatType, verifyCleanTestSources, verifyCheckoutHead, verifyNoUntrackedSecuritySources, validateSecuritySourceTypes, captureSecuritySourceIdentities, verifySecuritySourceIdentities, captureSecurityDirectoryIdentities, verifySecurityDirectoryIdentities, SECURITY_DIRECTORY_PATHS, validateDependencyManifestTypes, captureDependencyManifestIdentities, verifyDependencyManifestIdentities, captureMandatoryTestIdentities, verifyMandatoryTestIdentities, DEPENDENCY_MANIFEST_PATHS, TEST_INTEGRITY_PATHS, SECURITY_SOURCE_PATHS, TEST_TIMEOUT_MS } from '../scripts/run-tests-bounded.mjs';
+import { planTestFiles, validateTestDirectory, captureTestRootIdentity, verifyTestRootIdentity, recordTestTreeDirectoryIdentity, verifyTestTreeDirectoryIdentities, recordTestTreeFileIdentity, verifyTestTreeFileIdentities, verifyUniqueTestTreeInodes, validateTestFileTypes, validateTrackedTestInventory, validateTestInventorySnapshot, validateNestedFilesystemTests, validateTestTreeEntryName, hasUnpairedUtf16Surrogate, validateTestTreeEntryShape, validateTestTreeStatType, verifyCleanTestSources, verifyCheckoutHead, verifyNoUntrackedSecuritySources, validateSecuritySourceTypes, captureSecuritySourceIdentities, verifySecuritySourceIdentities, captureSecurityDirectoryIdentities, verifySecurityDirectoryIdentities, SECURITY_DIRECTORY_PATHS, validateDependencyManifestTypes, captureDependencyManifestIdentities, verifyDependencyManifestIdentities, captureMandatoryTestIdentities, verifyMandatoryTestIdentities, DEPENDENCY_MANIFEST_PATHS, TEST_INTEGRITY_PATHS, SECURITY_SOURCE_PATHS, TEST_TIMEOUT_MS } from '../scripts/run-tests-bounded.mjs';
 
 test('discovers every JS and TS test file, sorted without filtering permitted suites', () => {
   const files = planTestFiles(['z.test.ts', 'README.md', 'b.test.mjs', 'a.test.mjs']);
@@ -1071,4 +1071,33 @@ test('recursive scanner refuses invisible Unicode formatting and separators', ()
     assert.doesNotThrow(() => validateNestedFilesystemTests('/root',
       () => [ordinary(allowed)], () => stat));
   }
+});
+
+test('recursive scanner refuses unpaired UTF-16 surrogate code units', () => {
+  const ordinary = (name) => ({
+    name, isDirectory: () => false, isFile: () => true,
+    isSymbolicLink: () => false,
+  });
+  const stat = { isFile: () => true, isSymbolicLink: () => false,
+    nlink: 1, dev: 2, ino: 11 };
+  for (const invalid of [
+    '\ud800.json', '\udbff.json', 'data\udc00.json',
+    'data\udfff', '\ud800A', '\ud800\ud800', '\udc00\udc00',
+  ]) {
+    assert.equal(hasUnpairedUtf16Surrogate(invalid), true);
+    let checked = 0;
+    assert.throws(() => validateNestedFilesystemTests('/root',
+      () => [ordinary(invalid)], () => { checked++; return stat; }),
+    /Invalid or duplicate test-tree directory entry/);
+    assert.equal(checked, 0);
+  }
+  for (const valid of [
+    'emoji-\ud83d\ude80.json', 'music-\ud834\udd1e.json',
+    '日本語.json', 'plain.json',
+  ]) {
+    assert.equal(hasUnpairedUtf16Surrogate(valid), false);
+    assert.doesNotThrow(() => validateNestedFilesystemTests('/root',
+      () => [ordinary(valid)], () => stat));
+  }
+  assert.equal(hasUnpairedUtf16Surrogate(null), true);
 });
