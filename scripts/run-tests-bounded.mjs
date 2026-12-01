@@ -367,6 +367,22 @@ function checkTestInventory(
 }
 
 // Reject malformed or repeated directory entries before path construction.
+// Avoid lossy UTF-16 to UTF-8 conversion of malformed path strings.
+export function hasUnpairedUtf16Surrogate(value) {
+  if (typeof value !== 'string') return true;
+  for (let i = 0; i < value.length; i++) {
+    const unit = value.charCodeAt(i);
+    if (unit >= 0xd800 && unit <= 0xdbff) {
+      if (i + 1 >= value.length) return true;
+      const next = value.charCodeAt(++i);
+      if (next < 0xdc00 || next > 0xdfff) return true;
+    } else if (unit >= 0xdc00 && unit <= 0xdfff) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function validateTestTreeEntryName(name, seenNames) {
   // Reject names which can resolve differently on Windows or macOS.
   if (typeof name !== 'string' || name.length === 0 ||
@@ -375,7 +391,8 @@ export function validateTestTreeEntryName(name, seenNames) {
       /[\x00-\x1f\x7f-\x9f]/.test(name) ||
       /[\p{Cf}\p{Zl}\p{Zp}]/u.test(name) || /[. ]$/.test(name) ||
       /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(name) ||
-      !(seenNames instanceof Set) || name !== name.normalize('NFC')) {
+      !(seenNames instanceof Set) || name !== name.normalize('NFC') ||
+      hasUnpairedUtf16Surrogate(name)) {
     throw new Error('Invalid or duplicate test-tree directory entry');
   }
   // Case-insensitive hosts can map distinct spellings to the same entry.
