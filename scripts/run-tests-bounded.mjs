@@ -376,6 +376,22 @@ export function validateTestTreeEntryShape(entry) {
   return { directory, file, symbolicLink };
 }
 
+// Require unambiguous lstat file-kind checks before accepting tree entries.
+export function validateTestTreeStatType(metadata, kind) {
+  const predicate = kind === 'directory' ? 'isDirectory' : 'isFile';
+  if ((kind !== 'directory' && kind !== 'file') || !metadata ||
+      typeof metadata[predicate] !== 'function' ||
+      typeof metadata.isSymbolicLink !== 'function') {
+    throw new Error('Invalid test-tree filesystem type metadata');
+  }
+  const ordinary = metadata[predicate]();
+  const linked = metadata.isSymbolicLink();
+  if (typeof ordinary !== 'boolean' || typeof linked !== 'boolean') {
+    throw new Error('Invalid test-tree filesystem type metadata');
+  }
+  return ordinary && !linked;
+}
+
 // Recursively inspect real subdirectories; never traverse symlink targets.
 // Even untracked nested test files must fail rather than disappear from CI.
 export function validateNestedFilesystemTests(
@@ -392,8 +408,7 @@ export function validateNestedFilesystemTests(
     let entryMetadata = null;
     if (inspectDirectory) {
       entryMetadata = inspectDirectory(directory);
-      if (!entryMetadata || !entryMetadata.isDirectory() ||
-          entryMetadata.isSymbolicLink()) {
+      if (!validateTestTreeStatType(entryMetadata, 'directory')) {
         throw new Error('Test-tree directory became an unsafe filesystem entry');
       }
       if (onDirectory) onDirectory(directory, entryMetadata);
@@ -423,14 +438,14 @@ export function validateNestedFilesystemTests(
           // to the same inode, including otherwise innocuous fixture names.
           const path = join(directory, entry.name);
           const stat = inspectFile(path);
-          if (!stat || !stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1) {
+          if (!validateTestTreeStatType(stat, 'file') || stat.nlink !== 1) {
             throw new Error('Test-tree regular file must have exactly one hard link');
           }
           if (onFile) {
             onFile(path, stat);
             // Reject a file swapped while its identity was being recorded.
             const exitStat = inspectFile(path);
-            if (!exitStat || !exitStat.isFile() || exitStat.isSymbolicLink() ||
+            if (!validateTestTreeStatType(exitStat, 'file') ||
                 exitStat.nlink !== 1 || exitStat.dev !== stat.dev ||
                 exitStat.ino !== stat.ino) {
               throw new Error('Test-tree file identity changed during inspection');
@@ -443,8 +458,7 @@ export function validateNestedFilesystemTests(
     // Re-check that we examined the same directory inode.
     if (inspectDirectory) {
       const exitMetadata = inspectDirectory(directory);
-      if (!exitMetadata || !exitMetadata.isDirectory() ||
-          exitMetadata.isSymbolicLink() ||
+      if (!validateTestTreeStatType(exitMetadata, 'directory') ||
           exitMetadata.dev !== entryMetadata.dev ||
           exitMetadata.ino !== entryMetadata.ino) {
         throw new Error('Test-tree directory identity changed during enumeration');
