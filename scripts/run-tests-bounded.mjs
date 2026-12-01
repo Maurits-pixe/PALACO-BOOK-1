@@ -368,9 +368,12 @@ function checkTestInventory(
 
 // Reject malformed or repeated directory entries before path construction.
 export function validateTestTreeEntryName(name, seenNames) {
+  // Enforce portable names so fixtures cannot resolve differently on Windows.
   if (typeof name !== 'string' || name.length === 0 ||
       name === '.' || name === '..' || name.includes('/') ||
-      name.includes('\\') || name.includes('\0') ||
+      name.includes('\\') || name.includes(':') ||
+      /[\x00-\x1f\x7f]/.test(name) || /[. ]$/.test(name) ||
+      /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(name) ||
       !(seenNames instanceof Set) || seenNames.has(name)) {
     throw new Error('Invalid or duplicate test-tree directory entry');
   }
