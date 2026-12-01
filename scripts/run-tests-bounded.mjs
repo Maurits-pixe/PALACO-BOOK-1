@@ -351,6 +351,24 @@ export function validateTestTreeEntryName(name, seenNames) {
   seenNames.add(name);
 }
 
+// Guard against incomplete or contradictory directory-entry metadata.
+export function validateTestTreeEntryShape(entry) {
+  if (!entry || typeof entry !== 'object' ||
+      typeof entry.isDirectory !== 'function' ||
+      typeof entry.isFile !== 'function' ||
+      (entry.isSymbolicLink !== undefined &&
+       typeof entry.isSymbolicLink !== 'function')) {
+    throw new Error('Invalid test-tree directory entry type metadata');
+  }
+  const directory = entry.isDirectory();
+  const file = entry.isFile();
+  if (typeof directory !== 'boolean' || typeof file !== 'boolean' ||
+      (directory && file)) {
+    throw new Error('Contradictory test-tree directory entry type metadata');
+  }
+  return { directory, file };
+}
+
 // Recursively inspect real subdirectories; never traverse symlink targets.
 // Even untracked nested test files must fail rather than disappear from CI.
 export function validateNestedFilesystemTests(
@@ -378,14 +396,15 @@ export function validateNestedFilesystemTests(
       inspected += 1;
       if (inspected > 10000) throw new Error('Nested tests scan exceeded entry limit');
       validateTestTreeEntryName(entry?.name, seenNames);
+      const entryType = validateTestTreeEntryShape(entry);
       // Links can conceal test sources outside the examined tree.
       // Treat them as policy violations instead of skipping the target.
       if (typeof entry.isSymbolicLink === 'function' && entry.isSymbolicLink()) {
         throw new Error('Symbolic links under tests are not approved');
       }
-      if (entry.isDirectory()) {
+      if (entryType.directory) {
         pending.push({ directory: join(directory, entry.name), depth: depth + 1 });
-      } else if (typeof entry.isFile !== 'function' || !entry.isFile()) {
+      } else if (!entryType.file) {
         throw new Error('Special filesystem entries under tests are not approved');
       } else {
         if (depth > 0 &&
