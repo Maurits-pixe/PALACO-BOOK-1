@@ -1131,3 +1131,15 @@ as well as missing initial metadata.
 
 The second check reduces but cannot eliminate concurrent
 time-of-check/time-of-use races. GO-13 remains DRAFT / HOLD / DENY.
+
+## Phase 91: Validate recursive test-tree entry names and uniqueness
+
+CI #894 succeeded on the phase-90 HEAD. The bounded recursive
+test-tree scanner now refuses empty, dot, dot-dot, separator-containing,
+NUL-containing, nonstring and duplicate entry names before constructing
+any child paths or reading child file metadata. Duplicate detection is
+scoped to each enumerated directory. Regression tests cover unsafe
+names, duplicate records, and normal entries.
+
+This is defense in depth against malformed enumeration data; it
+does not eliminate filesystem races. GO-13 remains DRAFT / HOLD / DENY.
