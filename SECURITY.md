@@ -1172,3 +1172,17 @@ special-filesystem-entry rejection. No runtime policy was
 relaxed. A passing CI run on the new HEAD remains required.
 
 GO-13 stays DRAFT / HOLD / DENY. No merge or deployment.
+
+## Phase 94: Require boolean symbolic-link classification
+
+CI #907 succeeded on the phase-93 repair HEAD. The recursive
+Dirent-shape validator now checks that a supplied `isSymbolicLink()`
+method returns a strict boolean and reports an explicit metadata
+error otherwise. Confirmed symbolic links remain prohibited.
+Legacy synthetic Dirents without this optional method remain
+accepted, with their other type checks unchanged. Regression
+tests cover strings, numbers, nullish and object return values,
+true symbolic links, and ordinary entries.
+
+This strengthens metadata validation without changing the existing
+filesystem race assumptions. GO-13 remains DRAFT / HOLD / DENY.
