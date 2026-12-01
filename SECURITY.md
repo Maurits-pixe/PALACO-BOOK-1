@@ -1143,3 +1143,18 @@ names, duplicate records, and normal entries.
 
 This is defense in depth against malformed enumeration data; it
 does not eliminate filesystem races. GO-13 remains DRAFT / HOLD / DENY.
+
+## Phase 92: Validate recursive directory entry type metadata
+
+CI #899 succeeded on the phase-91 HEAD. The bounded scanner now
+checks that each directory entry provides callable `isDirectory`
+and `isFile` methods and an optional callable `isSymbolicLink`
+method, and that file and directory classification is boolean and
+not contradictory. Invalid entries fail closed before traversal
+or file metadata inspection. Special filesystem entries remain
+forbidden. Regression tests cover missing methods, malformed
+return types, contradictory classification, normal files and
+unsupported special entries.
+
+This validates enumeration metadata but cannot eliminate concurrent
+filesystem races. GO-13 remains DRAFT / HOLD / DENY.
