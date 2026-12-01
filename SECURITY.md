@@ -1087,3 +1087,19 @@ named helper exports before exercising their behavior.
 
 The failure is recorded as such; success requires a new passing CI run.
 GO-13 remains DRAFT / HOLD / DENY; no merge or deployment.
+
+## Phase 88: Pin all regular test-tree file identities
+
+CI #879 passed on the phase-87 repair HEAD. The existing bounded
+recursive test-tree scan now also records the filesystem `dev` and
+`ino` values of every regular file, including fixtures as well as
+mandatory tests. Each subsequent pre/post-test inventory check
+compares both file paths and their identities with the initial snapshot.
+Unexpected additions, removals and same-content inode replacements
+of fixture files therefore fail closed at the next checkpoint.
+Regression tests cover scan callback integration, stable identities,
+replacement, inventory drift, duplicate paths and invalid metadata.
+
+This is checkpoint-based consistency, not a filesystem sandbox or
+a guarantee against mutations entirely between observations. GO-13
+remains DRAFT / HOLD / DENY; no merge or deployment.
