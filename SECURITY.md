@@ -1306,3 +1306,18 @@ CJK, Arabic and Cyrillic names.
 This is a conservative test-tree filename policy, not a general
 Unicode security solution or filesystem sandbox. GO-13 remains
 DRAFT / HOLD / DENY; no merge or production deployment.
+
+## Phase 103: Reject unpaired UTF-16 surrogates in test-tree paths
+
+CI #948 succeeded on the phase-102 HEAD. Recursive test discovery
+now rejects malformed UTF-16 names containing unpaired high or
+low surrogate code units before filesystem metadata inspection.
+This avoids lossy conversion of malformed JavaScript strings into
+UTF-8 paths, where replacement characters could create ambiguity.
+Well-formed surrogate pairs, including astral-plane characters
+such as emoji, remain permitted. Regression tests cover malformed
+high/low sequences, correct surrogate pairs and normal names.
+
+This control is restricted to test-tree discovery; it does not
+replace a filesystem sandbox or race-free path resolution.
+GO-13 remains DRAFT / HOLD / DENY; no merge or deployment.
