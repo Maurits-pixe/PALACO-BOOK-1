@@ -389,6 +389,18 @@ export function validateTestTreeStatType(metadata, kind) {
   if (typeof ordinary !== 'boolean' || typeof linked !== 'boolean') {
     throw new Error('Invalid test-tree filesystem type metadata');
   }
+  // Real fs.Stats exposes both predicates. Reject contradictory identities;
+  // retain compatibility with older single-predicate test doubles.
+  const opposite = kind === 'directory' ? 'isFile' : 'isDirectory';
+  if (metadata[opposite] !== undefined) {
+    if (typeof metadata[opposite] !== 'function') {
+      throw new Error('Invalid test-tree filesystem type metadata');
+    }
+    const otherKind = metadata[opposite]();
+    if (typeof otherKind !== 'boolean' || (ordinary && otherKind)) {
+      throw new Error('Contradictory test-tree filesystem type metadata');
+    }
+  }
   return ordinary && !linked;
 }
 
