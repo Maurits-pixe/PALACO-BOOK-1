@@ -1260,3 +1260,19 @@ Regression tests cover forbidden names and permitted near-misses.
 This guard is for test-tree discovery; it does not replace operating
 system filesystem isolation or remove race windows. GO-13 remains
 DRAFT / HOLD / DENY; no merge or deployment.
+
+## Phase 100: NFC and case-insensitive test-tree name uniqueness
+
+CI #935 succeeded on the phase-99 HEAD. Recursive test discovery
+now requires Unicode NFC-normalized entry names and compares their
+lowercased spellings within each directory before accepting a new
+entry. This rejects canonically decomposed spellings and common
+case-insensitive name collisions that may behave differently on
+Windows and macOS. It does not impose an ASCII-only restriction;
+normalized Unicode names remain permitted. Regression tests cover
+NFD inputs, case-only duplicates, mixed-case accented names and
+distinct normalized names.
+
+This is portable-name defense in depth; Unicode case folding can
+vary by platform and the scanner remains subject to filesystem
+race limitations. GO-13 remains DRAFT / HOLD / DENY.
