@@ -1289,3 +1289,20 @@ after rejection, and permits ordinary portable names.
 
 The policy covers test-tree enumeration and is not an OS-level
 sandbox. GO-13 remains DRAFT / HOLD / DENY; no merge or deployment.
+
+## Phase 102: Reject invisible Unicode format and separator characters
+
+CI #944 succeeded on the phase-101 HEAD. The recursive test-tree
+name validator now rejects Unicode format characters (category Cf),
+Unicode line and paragraph separators (Zl/Zp), and the C1 control
+range (U+0080-U+009F), in addition to earlier ASCII controls,
+Windows-invalid names and Unicode NFC/case collision checks.
+These characters can make filenames appear deceptively similar or
+obscure their display in reviews. Regression tests cover zero-width
+characters, bidirectional marks, BOM/word joiner, Unicode line
+separators and C1 controls, while preserving ordinary accented,
+CJK, Arabic and Cyrillic names.
+
+This is a conservative test-tree filename policy, not a general
+Unicode security solution or filesystem sandbox. GO-13 remains
+DRAFT / HOLD / DENY; no merge or production deployment.
