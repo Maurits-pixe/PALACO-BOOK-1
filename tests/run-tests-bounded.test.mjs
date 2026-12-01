@@ -558,6 +558,11 @@ test('test root identity guard rejects invalid and redirected roots', () => {
   }, expected), /Tests root is not a regular directory/);
 });
 
+test('nested test directory identity helpers are exported', () => {
+  assert.equal(typeof recordTestTreeDirectoryIdentity, 'function');
+  assert.equal(typeof verifyTestTreeDirectoryIdentities, 'function');
+});
+
 test('nested fixture directories retain their physical identities', () => {
   const valid = (dev, ino) => ({
     isDirectory: () => true, isSymbolicLink: () => false, dev, ino,
