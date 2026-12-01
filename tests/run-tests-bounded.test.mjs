@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { planTestFiles, validateTestDirectory, captureTestRootIdentity, verifyTestRootIdentity, recordTestTreeDirectoryIdentity, verifyTestTreeDirectoryIdentities, recordTestTreeFileIdentity, verifyTestTreeFileIdentities, validateTestFileTypes, validateTrackedTestInventory, validateTestInventorySnapshot, validateNestedFilesystemTests, validateTestTreeEntryName, validateTestTreeEntryShape, verifyCleanTestSources, verifyCheckoutHead, verifyNoUntrackedSecuritySources, validateSecuritySourceTypes, captureSecuritySourceIdentities, verifySecuritySourceIdentities, captureSecurityDirectoryIdentities, verifySecurityDirectoryIdentities, SECURITY_DIRECTORY_PATHS, validateDependencyManifestTypes, captureDependencyManifestIdentities, verifyDependencyManifestIdentities, captureMandatoryTestIdentities, verifyMandatoryTestIdentities, DEPENDENCY_MANIFEST_PATHS, TEST_INTEGRITY_PATHS, SECURITY_SOURCE_PATHS, TEST_TIMEOUT_MS } from '../scripts/run-tests-bounded.mjs';
+import { planTestFiles, validateTestDirectory, captureTestRootIdentity, verifyTestRootIdentity, recordTestTreeDirectoryIdentity, verifyTestTreeDirectoryIdentities, recordTestTreeFileIdentity, verifyTestTreeFileIdentities, validateTestFileTypes, validateTrackedTestInventory, validateTestInventorySnapshot, validateNestedFilesystemTests, validateTestTreeEntryName, validateTestTreeEntryShape, validateTestTreeStatType, verifyCleanTestSources, verifyCheckoutHead, verifyNoUntrackedSecuritySources, validateSecuritySourceTypes, captureSecuritySourceIdentities, verifySecuritySourceIdentities, captureSecurityDirectoryIdentities, verifySecurityDirectoryIdentities, SECURITY_DIRECTORY_PATHS, validateDependencyManifestTypes, captureDependencyManifestIdentities, verifyDependencyManifestIdentities, captureMandatoryTestIdentities, verifyMandatoryTestIdentities, DEPENDENCY_MANIFEST_PATHS, TEST_INTEGRITY_PATHS, SECURITY_SOURCE_PATHS, TEST_TIMEOUT_MS } from '../scripts/run-tests-bounded.mjs';
 
 test('discovers every JS and TS test file, sorted without filtering permitted suites', () => {
   const files = planTestFiles(['z.test.ts', 'README.md', 'b.test.mjs', 'a.test.mjs']);
@@ -822,4 +822,48 @@ test('recursive scanner refuses nonboolean symbolic-link classifications', () =>
   assert.deepEqual(validateTestTreeEntryShape({
     name: 'legacy.json', isDirectory: () => false, isFile: () => true,
   }), { directory: false, file: true, symbolicLink: false });
+});
+
+test('recursive lstat validator rejects nonboolean kind and symlink results', () => {
+  const file = { isFile: () => true, isSymbolicLink: () => false };
+  const directory = { isDirectory: () => true, isSymbolicLink: () => false };
+  assert.equal(validateTestTreeStatType(file, 'file'), true);
+  assert.equal(validateTestTreeStatType(directory, 'directory'), true);
+  assert.equal(validateTestTreeStatType({
+    ...file, isSymbolicLink: () => true,
+  }, 'file'), false);
+  assert.equal(validateTestTreeStatType({
+    ...directory, isDirectory: () => false,
+  }, 'directory'), false);
+  for (const bad of [null, {}, { ...file, isFile: () => 'true' },
+    { ...file, isSymbolicLink: () => 0 },
+    { ...file, isSymbolicLink: undefined }]) {
+    assert.throws(() => validateTestTreeStatType(bad, 'file'),
+      /Invalid test-tree filesystem type metadata/);
+  }
+  for (const bad of [
+    { ...directory, isDirectory: () => 1 },
+    { ...directory, isSymbolicLink: () => 'false' },
+    { ...directory, isSymbolicLink: null },
+  ]) {
+    assert.throws(() => validateTestTreeStatType(bad, 'directory'),
+      /Invalid test-tree filesystem type metadata/);
+  }
+  assert.throws(() => validateTestTreeStatType(file, 'unknown'),
+    /Invalid test-tree filesystem type metadata/);
+});
+
+test('recursive lstat scanner rejects ambiguous actual file and directory types', () => {
+  const entry = { name: 'fixture.json', isFile: () => true,
+    isDirectory: () => false, isSymbolicLink: () => false };
+  const dir = { isDirectory: () => true, isSymbolicLink: () => false,
+    dev: 1, ino: 11 };
+  const file = { isFile: () => true, isSymbolicLink: () => false,
+    dev: 1, ino: 12, nlink: 1 };
+  assert.throws(() => validateNestedFilesystemTests('/root', () => [entry],
+    () => ({ ...file, isFile: () => 1 }), () => dir),
+  /Invalid test-tree filesystem type metadata/);
+  assert.throws(() => validateNestedFilesystemTests('/root', () => [entry],
+    () => file, () => ({ ...dir, isSymbolicLink: () => 0 })),
+  /Invalid test-tree filesystem type metadata/);
 });
