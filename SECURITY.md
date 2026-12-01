@@ -1074,3 +1074,16 @@ replacement, inventory drift, duplicate paths and malformed metadata.
 
 This is checkpoint consistency, not a filesystem sandbox or a
 time-of-check/time-of-use guarantee. GO-13 remains DRAFT / HOLD / DENY.
+
+## Phase 87: Repair recursive test-tree identity helper exports
+
+CI #874 failed on the phase-86 HEAD because the test runner invoked
+`recordTestTreeDirectoryIdentity` without its function being defined.
+The paired `verifyTestTreeDirectoryIdentities` helper was also absent.
+Both functions are now explicitly defined and exported in
+`scripts/run-tests-bounded.mjs`, preserving the phase-86
+nested-directory integrity policy. A regression now asserts the
+named helper exports before exercising their behavior.
+
+The failure is recorded as such; success requires a new passing CI run.
+GO-13 remains DRAFT / HOLD / DENY; no merge or deployment.
