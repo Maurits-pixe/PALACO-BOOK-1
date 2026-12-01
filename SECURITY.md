@@ -1246,3 +1246,17 @@ and invalid inventories.
 
 This is checkpoint consistency, not a filesystem isolation
 guarantee. GO-13 remains DRAFT / HOLD / DENY.
+
+## Phase 99: Reject nonportable test-tree entry names
+
+CI #930 succeeded on the phase-98 HEAD. The recursive scanner now
+rejects additional unsafe names before path construction: ASCII
+control characters, DEL, colons, trailing spaces/dots and Windows
+reserved device basenames (CON, PRN, AUX, NUL, COM1-COM9,
+LPT1-LPT9, including names with extensions). This reduces
+cross-platform path ambiguity and alternate-data-stream hazards.
+Regression tests cover forbidden names and permitted near-misses.
+
+This guard is for test-tree discovery; it does not replace operating
+system filesystem isolation or remove race windows. GO-13 remains
+DRAFT / HOLD / DENY; no merge or deployment.
