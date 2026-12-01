@@ -366,7 +366,14 @@ export function validateTestTreeEntryShape(entry) {
       (directory && file)) {
     throw new Error('Contradictory test-tree directory entry type metadata');
   }
-  return { directory, file };
+  // An absent symlink method is permitted for legacy synthetic entries;
+  // if it exists, its result must be a strict boolean, never a truthy alias.
+  const symbolicLink = typeof entry.isSymbolicLink === 'function'
+    ? entry.isSymbolicLink() : false;
+  if (typeof symbolicLink !== 'boolean') {
+    throw new Error('Invalid test-tree symbolic-link type metadata');
+  }
+  return { directory, file, symbolicLink };
 }
 
 // Recursively inspect real subdirectories; never traverse symlink targets.
@@ -399,7 +406,7 @@ export function validateNestedFilesystemTests(
       const entryType = validateTestTreeEntryShape(entry);
       // Links can conceal test sources outside the examined tree.
       // Treat them as policy violations instead of skipping the target.
-      if (typeof entry.isSymbolicLink === 'function' && entry.isSymbolicLink()) {
+      if (entryType.symbolicLink) {
         throw new Error('Symbolic links under tests are not approved');
       }
       if (entryType.directory) {
