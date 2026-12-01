@@ -1103,3 +1103,18 @@ replacement, inventory drift, duplicate paths and invalid metadata.
 This is checkpoint-based consistency, not a filesystem sandbox or
 a guarantee against mutations entirely between observations. GO-13
 remains DRAFT / HOLD / DENY; no merge or deployment.
+
+## Phase 89: Recheck each directory after enumeration
+
+CI #884 succeeded on the phase-88 HEAD. The recursive test-tree
+scanner now inspects each directory with `lstatSync` both before
+and immediately after enumerating its entries. A symlink, other
+non-directory type, or a changed `dev`/`ino` at the second
+inspection fails closed. Regression tests cover stable scans, inode
+replacement, device changes, symlink redirection and non-directory
+substitution during enumeration. The pinned initial file and
+directory inventories remain enforced at subsequent checkpoints.
+
+This additional inspection narrows the observation gap but does not
+eliminate concurrency or a change restored before reinspection.
+GO-13 remains DRAFT / HOLD / DENY.
