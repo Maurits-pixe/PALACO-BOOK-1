@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { planTestFiles, validateTestDirectory, captureTestRootIdentity, verifyTestRootIdentity, recordTestTreeDirectoryIdentity, verifyTestTreeDirectoryIdentities, recordTestTreeFileIdentity, verifyTestTreeFileIdentities, validateTestFileTypes, validateTrackedTestInventory, validateTestInventorySnapshot, validateNestedFilesystemTests, validateTestTreeEntryName, validateTestTreeEntryShape, validateTestTreeStatType, verifyCleanTestSources, verifyCheckoutHead, verifyNoUntrackedSecuritySources, validateSecuritySourceTypes, captureSecuritySourceIdentities, verifySecuritySourceIdentities, captureSecurityDirectoryIdentities, verifySecurityDirectoryIdentities, SECURITY_DIRECTORY_PATHS, validateDependencyManifestTypes, captureDependencyManifestIdentities, verifyDependencyManifestIdentities, captureMandatoryTestIdentities, verifyMandatoryTestIdentities, DEPENDENCY_MANIFEST_PATHS, TEST_INTEGRITY_PATHS, SECURITY_SOURCE_PATHS, TEST_TIMEOUT_MS } from '../scripts/run-tests-bounded.mjs';
+import { planTestFiles, validateTestDirectory, captureTestRootIdentity, verifyTestRootIdentity, recordTestTreeDirectoryIdentity, verifyTestTreeDirectoryIdentities, recordTestTreeFileIdentity, verifyTestTreeFileIdentities, verifyUniqueTestTreeInodes, validateTestFileTypes, validateTrackedTestInventory, validateTestInventorySnapshot, validateNestedFilesystemTests, validateTestTreeEntryName, validateTestTreeEntryShape, validateTestTreeStatType, verifyCleanTestSources, verifyCheckoutHead, verifyNoUntrackedSecuritySources, validateSecuritySourceTypes, captureSecuritySourceIdentities, verifySecuritySourceIdentities, captureSecurityDirectoryIdentities, verifySecurityDirectoryIdentities, SECURITY_DIRECTORY_PATHS, validateDependencyManifestTypes, captureDependencyManifestIdentities, verifyDependencyManifestIdentities, captureMandatoryTestIdentities, verifyMandatoryTestIdentities, DEPENDENCY_MANIFEST_PATHS, TEST_INTEGRITY_PATHS, SECURITY_SOURCE_PATHS, TEST_TIMEOUT_MS } from '../scripts/run-tests-bounded.mjs';
 
 test('discovers every JS and TS test file, sorted without filtering permitted suites', () => {
   const files = planTestFiles(['z.test.ts', 'README.md', 'b.test.mjs', 'a.test.mjs']);
@@ -917,4 +917,45 @@ test('recursive scanner refuses a file that also claims to be a directory', () =
   assert.throws(() => validateNestedFilesystemTests('/root',
     () => [entry], () => stat),
     /Contradictory test-tree filesystem type metadata/);
+});
+
+test('recursive identity inventory rejects aliases across distinct paths and kinds', () => {
+  const identity = (dev, ino) => ({ dev, ino });
+  const directories = new Map([
+    ['/root', identity(1, 100)], ['/root/nested', identity(1, 101)],
+  ]);
+  const files = new Map([
+    ['/root/fixture.json', identity(1, 102)],
+    ['/root/nested/example.json', identity(2, 102)],
+  ]);
+  assert.doesNotThrow(() => verifyUniqueTestTreeInodes(directories, files));
+  assert.doesNotThrow(() => verifyUniqueTestTreeInodes(directories, new Map()));
+  const duplicatedDirectory = new Map(directories);
+  duplicatedDirectory.set('/root/other', identity(1, 101));
+  assert.throws(() => verifyUniqueTestTreeInodes(duplicatedDirectory, files),
+    /Test-tree inode alias/);
+  const duplicatedFile = new Map(files);
+  duplicatedFile.set('/root/another.json', identity(1, 102));
+  assert.throws(() => verifyUniqueTestTreeInodes(directories, duplicatedFile),
+    /Test-tree inode alias/);
+  const crossKindAlias = new Map(files);
+  crossKindAlias.set('/root/fixture.json', identity(1, 100));
+  assert.throws(() => verifyUniqueTestTreeInodes(directories, crossKindAlias),
+    /Test-tree inode alias/);
+});
+
+test('recursive inode alias validator fails closed on malformed identity inventory', () => {
+  const root = new Map([['/root', { dev: 1, ino: 11 }]]);
+  for (const invalid of [null, [], new Map()]) {
+    assert.throws(() => verifyUniqueTestTreeInodes(invalid, new Map()),
+      /Invalid test-tree identity inventory/);
+  }
+  assert.throws(() => verifyUniqueTestTreeInodes(root, null),
+    /Invalid test-tree identity inventory/);
+  for (const invalid of [{ dev: 1, ino: 0 }, { dev: -1, ino: 12 },
+    { dev: 1, ino: '12' }, null]) {
+    assert.throws(() => verifyUniqueTestTreeInodes(root,
+      new Map([['/root/file.json', invalid]])),
+    /Invalid test-tree inode identity/);
+  }
 });
