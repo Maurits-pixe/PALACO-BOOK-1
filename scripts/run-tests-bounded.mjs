@@ -340,6 +340,17 @@ function checkTestInventory(
   return { directories: scannedDirectories, files: scannedFiles };
 }
 
+// Reject malformed or repeated directory entries before path construction.
+export function validateTestTreeEntryName(name, seenNames) {
+  if (typeof name !== 'string' || name.length === 0 ||
+      name === '.' || name === '..' || name.includes('/') ||
+      name.includes('\\') || name.includes('\0') ||
+      !(seenNames instanceof Set) || seenNames.has(name)) {
+    throw new Error('Invalid or duplicate test-tree directory entry');
+  }
+  seenNames.add(name);
+}
+
 // Recursively inspect real subdirectories; never traverse symlink targets.
 // Even untracked nested test files must fail rather than disappear from CI.
 export function validateNestedFilesystemTests(
@@ -362,9 +373,11 @@ export function validateNestedFilesystemTests(
       }
       if (onDirectory) onDirectory(directory, entryMetadata);
     }
+    const seenNames = new Set();
     for (const entry of readEntries(directory)) {
       inspected += 1;
       if (inspected > 10000) throw new Error('Nested tests scan exceeded entry limit');
+      validateTestTreeEntryName(entry?.name, seenNames);
       // Links can conceal test sources outside the examined tree.
       // Treat them as policy violations instead of skipping the target.
       if (typeof entry.isSymbolicLink === 'function' && entry.isSymbolicLink()) {
