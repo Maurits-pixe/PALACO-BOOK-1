@@ -260,6 +260,30 @@ function readTrackedTestPaths() {
   return result.split('\0').filter(Boolean);
 }
 
+// Pin the real device and inode of every scanned test directory.
+export function recordTestTreeDirectoryIdentity(identities, path, metadata) {
+  if (!(identities instanceof Map) || typeof path !== 'string' ||
+      !metadata || !metadata.isDirectory() || metadata.isSymbolicLink() ||
+      !Number.isSafeInteger(metadata.dev) || !Number.isSafeInteger(metadata.ino) ||
+      metadata.dev < 0 || metadata.ino <= 0 || identities.has(path)) {
+    throw new Error('Cannot pin test-tree directory identity: ' + path);
+  }
+  identities.set(path, Object.freeze({ dev: metadata.dev, ino: metadata.ino }));
+}
+
+export function verifyTestTreeDirectoryIdentities(expected, observed) {
+  if (!(expected instanceof Map) || !(observed instanceof Map) ||
+      expected.size === 0 || expected.size !== observed.size) {
+    throw new Error('Test-tree directory identity inventory changed');
+  }
+  for (const [path, original] of expected) {
+    const current = observed.get(path);
+    if (!current || current.dev !== original.dev || current.ino !== original.ino) {
+      throw new Error('Test-tree directory identity changed: ' + path);
+    }
+  }
+}
+
 function checkTestInventory(
   planned, pinnedIdentities = null, pinnedRoot = null, pinnedDirectories = null
 ) {
