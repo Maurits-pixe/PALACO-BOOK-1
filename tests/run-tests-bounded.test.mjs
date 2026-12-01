@@ -1042,3 +1042,33 @@ test('recursive scanner refuses all Windows-forbidden filename characters', () =
       () => [ordinary(allowed)], () => stat));
   }
 });
+
+test('recursive scanner refuses invisible Unicode formatting and separators', () => {
+  const ordinary = (name) => ({
+    name, isDirectory: () => false, isFile: () => true,
+    isSymbolicLink: () => false,
+  });
+  const stat = { isFile: () => true, isSymbolicLink: () => false,
+    nlink: 1, dev: 2, ino: 11 };
+  for (const badName of [
+    'zero\u200bwidth.json', 'join\u200dhere.json',
+    'left\u200eright.json', 'right\u200fleft.json',
+    'word\u2060joiner.json', 'bom\uFEFFinside.json',
+    'line\u2028break.json', 'paragraph\u2029break.json',
+    'control\u0085next.json',
+  ]) {
+    let checked = 0;
+    assert.throws(() => validateNestedFilesystemTests('/root',
+      () => [ordinary(badName)],
+      () => { checked++; return stat; }),
+    /Invalid or duplicate test-tree directory entry/);
+    assert.equal(checked, 0);
+  }
+  for (const allowed of [
+    'café.json', '東京.json', 'ملف.json', 'данные.json',
+    'example file.json',
+  ]) {
+    assert.doesNotThrow(() => validateNestedFilesystemTests('/root',
+      () => [ordinary(allowed)], () => stat));
+  }
+});
