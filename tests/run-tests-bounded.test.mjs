@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { planTestFiles, validateTestDirectory, captureTestRootIdentity, verifyTestRootIdentity, recordTestTreeDirectoryIdentity, verifyTestTreeDirectoryIdentities, recordTestTreeFileIdentity, verifyTestTreeFileIdentities, validateTestFileTypes, validateTrackedTestInventory, validateTestInventorySnapshot, validateNestedFilesystemTests, verifyCleanTestSources, verifyCheckoutHead, verifyNoUntrackedSecuritySources, validateSecuritySourceTypes, captureSecuritySourceIdentities, verifySecuritySourceIdentities, captureSecurityDirectoryIdentities, verifySecurityDirectoryIdentities, SECURITY_DIRECTORY_PATHS, validateDependencyManifestTypes, captureDependencyManifestIdentities, verifyDependencyManifestIdentities, captureMandatoryTestIdentities, verifyMandatoryTestIdentities, DEPENDENCY_MANIFEST_PATHS, TEST_INTEGRITY_PATHS, SECURITY_SOURCE_PATHS, TEST_TIMEOUT_MS } from '../scripts/run-tests-bounded.mjs';
+import { planTestFiles, validateTestDirectory, captureTestRootIdentity, verifyTestRootIdentity, recordTestTreeDirectoryIdentity, verifyTestTreeDirectoryIdentities, recordTestTreeFileIdentity, verifyTestTreeFileIdentities, validateTestFileTypes, validateTrackedTestInventory, validateTestInventorySnapshot, validateNestedFilesystemTests, validateTestTreeEntryName, verifyCleanTestSources, verifyCheckoutHead, verifyNoUntrackedSecuritySources, validateSecuritySourceTypes, captureSecuritySourceIdentities, verifySecuritySourceIdentities, captureSecurityDirectoryIdentities, verifySecurityDirectoryIdentities, SECURITY_DIRECTORY_PATHS, validateDependencyManifestTypes, captureDependencyManifestIdentities, verifyDependencyManifestIdentities, captureMandatoryTestIdentities, verifyMandatoryTestIdentities, DEPENDENCY_MANIFEST_PATHS, TEST_INTEGRITY_PATHS, SECURITY_SOURCE_PATHS, TEST_TIMEOUT_MS } from '../scripts/run-tests-bounded.mjs';
 
 test('discovers every JS and TS test file, sorted without filtering permitted suites', () => {
   const files = planTestFiles(['z.test.ts', 'README.md', 'b.test.mjs', 'a.test.mjs']);
@@ -724,4 +724,46 @@ test('recursive file inspection fails closed if initial metadata disappears', ()
     isDirectory: () => false, isSymbolicLink: () => false };
   assert.throws(() => validateNestedFilesystemTests('/root',
     () => [entry], () => null), /regular file must have exactly one hard link/);
+});
+
+test('recursive scanner refuses malformed names before filesystem inspection', () => {
+  const validEntry = (name) => ({
+    name, isFile: () => true, isDirectory: () => false,
+    isSymbolicLink: () => false,
+  });
+  const stat = { isFile: () => true, isSymbolicLink: () => false,
+    nlink: 1, dev: 2, ino: 11 };
+  for (const badName of [
+    '', '.', '..', '../escape', 'part/name', 'part\\name',
+    'bad\0name', null, undefined, 7,
+  ]) {
+    let inspected = 0;
+    assert.throws(() => validateNestedFilesystemTests('/root',
+      () => [validEntry(badName)],
+      () => { inspected++; return stat; }),
+    /Invalid or duplicate test-tree directory entry/);
+    assert.equal(inspected, 0);
+  }
+  assert.doesNotThrow(() => validateNestedFilesystemTests('/root',
+    () => [validEntry('fixture.json')], () => stat));
+});
+
+test('recursive scanner rejects duplicate entries in the same folder', () => {
+  const entry = (name) => ({
+    name, isDirectory: () => false, isFile: () => true,
+    isSymbolicLink: () => false,
+  });
+  let inspections = 0;
+  const stat = { isFile: () => true, isSymbolicLink: () => false,
+    nlink: 1, dev: 2, ino: 11 };
+  assert.throws(() => validateNestedFilesystemTests('/root',
+    () => [entry('data.json'), entry('data.json')],
+    () => { inspections++; return stat; }),
+    /Invalid or duplicate test-tree directory entry/);
+  assert.equal(inspections, 1);
+  const seen = new Set();
+  assert.doesNotThrow(() => validateTestTreeEntryName('a.json', seen));
+  assert.doesNotThrow(() => validateTestTreeEntryName('b.json', seen));
+  assert.throws(() => validateTestTreeEntryName('a.json', seen),
+    /Invalid or duplicate/);
 });
