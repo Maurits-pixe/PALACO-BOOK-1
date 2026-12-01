@@ -195,11 +195,14 @@ test('nested filesystem scanner rejects nonregular special entries', () => {
     { name: 'pipe', isDirectory: () => false, isFile: () => false, isFIFO: () => true },
     { name: 'socket', isDirectory: () => false, isFile: () => false, isSocket: () => true },
     { name: 'device', isDirectory: () => false, isFile: () => false },
-    { name: 'untyped', isDirectory: () => false },
   ]) {
     assert.throws(() => validateNestedFilesystemTests('/test-root', () => [entry]),
       /Special filesystem entries under tests are not approved/);
   }
+  // An incomplete Dirent must fail at the earlier metadata boundary.
+  assert.throws(() => validateNestedFilesystemTests('/test-root',
+    () => [{ name: 'untyped', isDirectory: () => false }]),
+    /Invalid test-tree directory entry type metadata/);
 });
 
 test('mandatory test files reject hardlinks and missing link count', () => {
