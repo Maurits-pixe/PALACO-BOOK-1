@@ -1158,3 +1158,17 @@ unsupported special entries.
 
 This validates enumeration metadata but cannot eliminate concurrent
 filesystem races. GO-13 remains DRAFT / HOLD / DENY.
+
+## Phase 93: Repair legacy special-entry regression expectation
+
+CI #904 failed on the phase-92 HEAD: 47/48 bounded-runner
+regressions passed. The older special-filesystem-entry test
+expected a special-file error even for an incomplete Dirent
+missing its `isFile` method. The new phase-92 metadata gate
+correctly rejects that entry earlier. The test now explicitly
+asserts the metadata error for incomplete Dirent objects,
+while the FIFO, socket and device cases still require the
+special-filesystem-entry rejection. No runtime policy was
+relaxed. A passing CI run on the new HEAD remains required.
+
+GO-13 stays DRAFT / HOLD / DENY. No merge or deployment.
