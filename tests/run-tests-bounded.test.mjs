@@ -884,3 +884,37 @@ test('recursive scanner distinguishes missing lstat from unsafe but well-typed e
     () => [ordinary], () => stat(true, false, 2)),
     /Test-tree regular file must have exactly one hard link/);
 });
+
+test('recursive lstat validator rejects contradictory file and directory types', () => {
+  const stat = (isFile, isDirectory) => ({
+    isFile: () => isFile, isDirectory: () => isDirectory,
+    isSymbolicLink: () => false,
+  });
+  assert.equal(validateTestTreeStatType(stat(true, false), 'file'), true);
+  assert.equal(validateTestTreeStatType(stat(false, true), 'directory'), true);
+  for (const kind of ['file', 'directory']) {
+    assert.throws(() => validateTestTreeStatType(stat(true, true), kind),
+      /Contradictory test-tree filesystem type metadata/);
+    const opposite = kind === 'file' ? 'isDirectory' : 'isFile';
+    assert.throws(() => validateTestTreeStatType({
+      ...stat(true, false), [opposite]: () => 'false',
+    }, kind), /Contradictory test-tree filesystem type metadata/);
+    assert.throws(() => validateTestTreeStatType({
+      ...stat(true, false), [opposite]: null,
+    }, kind), /Invalid test-tree filesystem type metadata/);
+  }
+  // Existing synthetic test fixtures with one type predicate are valid.
+  assert.equal(validateTestTreeStatType({
+    isFile: () => true, isSymbolicLink: () => false,
+  }, 'file'), true);
+});
+
+test('recursive scanner refuses a file that also claims to be a directory', () => {
+  const entry = { name: 'data.json', isFile: () => true,
+    isDirectory: () => false, isSymbolicLink: () => false };
+  const stat = { isFile: () => true, isDirectory: () => true,
+    isSymbolicLink: () => false, nlink: 1, dev: 1, ino: 11 };
+  assert.throws(() => validateNestedFilesystemTests('/root',
+    () => [entry], () => stat),
+    /Contradictory test-tree filesystem type metadata/);
+});
