@@ -309,6 +309,31 @@ export function verifyTestTreeFileIdentities(expected, observed) {
   }
 }
 
+// Refuse filesystem identity aliases between distinct test-tree paths.
+export function verifyUniqueTestTreeInodes(directories, files) {
+  if (!(directories instanceof Map) || !(files instanceof Map) ||
+      directories.size === 0) {
+    throw new Error('Invalid test-tree identity inventory');
+  }
+  const seen = new Map();
+  for (const [kind, inventory] of [['directory', directories], ['file', files]]) {
+    for (const [path, identity] of inventory) {
+      if (typeof path !== 'string' || path.length === 0 ||
+          !identity || !Number.isSafeInteger(identity.dev) ||
+          !Number.isSafeInteger(identity.ino) ||
+          identity.dev < 0 || identity.ino <= 0) {
+        throw new Error('Invalid test-tree inode identity');
+      }
+      const key = identity.dev + ':' + identity.ino;
+      const previous = seen.get(key);
+      if (previous) {
+        throw new Error('Test-tree inode alias: ' + previous + ' and ' + kind + ':' + path);
+      }
+      seen.set(key, kind + ':' + path);
+    }
+  }
+}
+
 function checkTestInventory(
   planned, pinnedIdentities = null, pinnedRoot = null,
   pinnedDirectories = null, pinnedFiles = null
@@ -327,6 +352,7 @@ function checkTestInventory(
       recordTestTreeDirectoryIdentity(scannedDirectories, directory, metadata),
     (path, metadata) =>
       recordTestTreeFileIdentity(scannedFiles, path, metadata));
+  verifyUniqueTestTreeInodes(scannedDirectories, scannedFiles);
   if (pinnedDirectories) {
     verifyTestTreeDirectoryIdentities(pinnedDirectories, scannedDirectories);
   }
