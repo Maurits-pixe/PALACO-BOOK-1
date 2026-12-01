@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { planTestFiles, validateTestDirectory, captureTestRootIdentity, verifyTestRootIdentity, recordTestTreeDirectoryIdentity, verifyTestTreeDirectoryIdentities, recordTestTreeFileIdentity, verifyTestTreeFileIdentities, validateTestFileTypes, validateTrackedTestInventory, validateTestInventorySnapshot, validateNestedFilesystemTests, validateTestTreeEntryName, verifyCleanTestSources, verifyCheckoutHead, verifyNoUntrackedSecuritySources, validateSecuritySourceTypes, captureSecuritySourceIdentities, verifySecuritySourceIdentities, captureSecurityDirectoryIdentities, verifySecurityDirectoryIdentities, SECURITY_DIRECTORY_PATHS, validateDependencyManifestTypes, captureDependencyManifestIdentities, verifyDependencyManifestIdentities, captureMandatoryTestIdentities, verifyMandatoryTestIdentities, DEPENDENCY_MANIFEST_PATHS, TEST_INTEGRITY_PATHS, SECURITY_SOURCE_PATHS, TEST_TIMEOUT_MS } from '../scripts/run-tests-bounded.mjs';
+import { planTestFiles, validateTestDirectory, captureTestRootIdentity, verifyTestRootIdentity, recordTestTreeDirectoryIdentity, verifyTestTreeDirectoryIdentities, recordTestTreeFileIdentity, verifyTestTreeFileIdentities, validateTestFileTypes, validateTrackedTestInventory, validateTestInventorySnapshot, validateNestedFilesystemTests, validateTestTreeEntryName, validateTestTreeEntryShape, verifyCleanTestSources, verifyCheckoutHead, verifyNoUntrackedSecuritySources, validateSecuritySourceTypes, captureSecuritySourceIdentities, verifySecuritySourceIdentities, captureSecurityDirectoryIdentities, verifySecurityDirectoryIdentities, SECURITY_DIRECTORY_PATHS, validateDependencyManifestTypes, captureDependencyManifestIdentities, verifyDependencyManifestIdentities, captureMandatoryTestIdentities, verifyMandatoryTestIdentities, DEPENDENCY_MANIFEST_PATHS, TEST_INTEGRITY_PATHS, SECURITY_SOURCE_PATHS, TEST_TIMEOUT_MS } from '../scripts/run-tests-bounded.mjs';
 
 test('discovers every JS and TS test file, sorted without filtering permitted suites', () => {
   const files = planTestFiles(['z.test.ts', 'README.md', 'b.test.mjs', 'a.test.mjs']);
@@ -766,4 +766,38 @@ test('recursive scanner rejects duplicate entries in the same folder', () => {
   assert.doesNotThrow(() => validateTestTreeEntryName('b.json', seen));
   assert.throws(() => validateTestTreeEntryName('a.json', seen),
     /Invalid or duplicate/);
+});
+
+test('recursive scanner refuses incomplete and contradictory Dirent shapes', () => {
+  const ordinary = { name: 'data.json', isDirectory: () => false,
+    isFile: () => true, isSymbolicLink: () => false };
+  const stat = { isFile: () => true, isSymbolicLink: () => false,
+    nlink: 1, dev: 2, ino: 11 };
+  for (const invalid of [
+    { ...ordinary, isDirectory: undefined },
+    { ...ordinary, isFile: null },
+    { ...ordinary, isSymbolicLink: 'false' },
+    { ...ordinary, isDirectory: () => true },
+    { ...ordinary, isDirectory: () => 0 },
+    { ...ordinary, isFile: () => 'true' },
+  ]) {
+    let reads = 0;
+    assert.throws(() => validateNestedFilesystemTests('/root',
+      () => [invalid], () => { reads++; return stat; }),
+    /Invalid test-tree directory entry type metadata|Contradictory test-tree directory entry type metadata/);
+    assert.equal(reads, 0);
+  }
+  assert.deepEqual(validateTestTreeEntryShape(ordinary),
+    { directory: false, file: true });
+  assert.doesNotThrow(() => validateNestedFilesystemTests('/root',
+    () => [ordinary], () => stat));
+});
+
+test('unsupported Dirent types still fail closed after shape validation', () => {
+  const special = { name: 'socket', isDirectory: () => false,
+    isFile: () => false, isSymbolicLink: () => false };
+  assert.deepEqual(validateTestTreeEntryShape(special),
+    { directory: false, file: false });
+  assert.throws(() => validateNestedFilesystemTests('/root',
+    () => [special]), /Special filesystem entries under tests are not approved/);
 });
