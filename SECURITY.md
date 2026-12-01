@@ -1118,3 +1118,16 @@ directory inventories remain enforced at subsequent checkpoints.
 This additional inspection narrows the observation gap but does not
 eliminate concurrency or a change restored before reinspection.
 GO-13 remains DRAFT / HOLD / DENY.
+
+## Phase 90: Recheck each test-tree file after identity recording
+
+CI #889 succeeded on the phase-89 HEAD. When the recursive scanner
+records the identity of a regular test or fixture file, it now
+calls `lstatSync` again immediately after recording the identity.
+An intervening inode/device change, symlink, hardlink, missing
+file or nonregular filesystem entry fails closed. Regression
+tests cover a stable file and each invalid post-recording state,
+as well as missing initial metadata.
+
+The second check reduces but cannot eliminate concurrent
+time-of-check/time-of-use races. GO-13 remains DRAFT / HOLD / DENY.
