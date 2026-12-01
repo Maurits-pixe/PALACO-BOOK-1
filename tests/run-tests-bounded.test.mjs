@@ -959,3 +959,29 @@ test('recursive inode alias validator fails closed on malformed identity invento
     /Invalid test-tree inode identity/);
   }
 });
+
+test('recursive scanner refuses Windows-unsafe and ambiguous entry names', () => {
+  const ordinary = (name) => ({
+    name, isDirectory: () => false, isFile: () => true,
+    isSymbolicLink: () => false,
+  });
+  const stat = { isFile: () => true, isSymbolicLink: () => false,
+    nlink: 1, dev: 2, ino: 11 };
+  for (const badName of [
+    'CON', 'con.txt', 'PRN', 'aux.json', 'nul', 'COM1',
+    'com9.test', 'LPT1.txt', 'lpt9', 'data.txt.',
+    'trailing ', 'name:stream', 'bad\nname', 'bad\tname', 'bad\x7fname',
+  ]) {
+    let inspected = 0;
+    assert.throws(() => validateNestedFilesystemTests('/root',
+      () => [ordinary(badName)],
+      () => { inspected++; return stat; }),
+    /Invalid or duplicate test-tree directory entry/);
+    assert.equal(inspected, 0);
+  }
+  for (const safe of ['console.json', 'com10.json', 'lpt10.json',
+    'example file.json', '.gitkeep', 'fixture.json']) {
+    assert.doesNotThrow(() => validateNestedFilesystemTests('/root',
+      () => [ordinary(safe)], () => stat));
+  }
+});
