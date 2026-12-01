@@ -687,3 +687,41 @@ test('recursive scanner detects directory replacement during enumeration', () =>
     assert.equal(inspection, 2);
   }
 });
+
+test('recursive scanner rechecks each file after identity recording', () => {
+  const file = (ino, dev = 3) => ({
+    isFile: () => true, isSymbolicLink: () => false, nlink: 1, dev, ino,
+  });
+  const dirent = { name: 'data.json', isFile: () => true,
+    isDirectory: () => false, isSymbolicLink: () => false };
+  let inspected = 0;
+  let recorded = 0;
+  assert.doesNotThrow(() => validateNestedFilesystemTests('/root',
+    () => [dirent], () => { inspected++; return file(11); }, null, null,
+    () => { recorded++; }));
+  assert.equal(inspected, 2);
+  assert.equal(recorded, 1);
+  for (const invalid of [
+    file(12), file(11, 4), null,
+    { ...file(11), isFile: () => false },
+    { ...file(11), isSymbolicLink: () => true },
+    { ...file(11), nlink: 2 },
+  ]) {
+    inspected = 0;
+    recorded = 0;
+    assert.throws(() => validateNestedFilesystemTests('/root',
+      () => [dirent],
+      () => (++inspected === 1 ? file(11) : invalid),
+      null, null, () => { recorded++; }),
+    /Test-tree file identity changed during inspection/);
+    assert.equal(inspected, 2);
+    assert.equal(recorded, 1);
+  }
+});
+
+test('recursive file inspection fails closed if initial metadata disappears', () => {
+  const entry = { name: 'data.json', isFile: () => true,
+    isDirectory: () => false, isSymbolicLink: () => false };
+  assert.throws(() => validateNestedFilesystemTests('/root',
+    () => [entry], () => null), /regular file must have exactly one hard link/);
+});
