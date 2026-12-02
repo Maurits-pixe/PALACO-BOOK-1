@@ -1101,3 +1101,36 @@ test('recursive scanner refuses unpaired UTF-16 surrogate code units', () => {
   }
   assert.equal(hasUnpairedUtf16Surrogate(null), true);
 });
+
+test('recursive scanner enforces a 255-byte UTF-8 name component limit', () => {
+  const ordinary = (name) => ({
+    name, isDirectory: () => false, isFile: () => true,
+    isSymbolicLink: () => false,
+  });
+  const stat = { isFile: () => true, isSymbolicLink: () => false,
+    nlink: 1, dev: 2, ino: 11 };
+  const accepted = [
+    'a'.repeat(255),
+    'é'.repeat(127) + 'a',
+    '🚀'.repeat(63) + 'abc',
+  ];
+  const refused = [
+    'a'.repeat(256),
+    'é'.repeat(128),
+    '🚀'.repeat(64),
+  ];
+  for (const name of accepted) {
+    assert.equal(Buffer.byteLength(name, 'utf8'), 255);
+    assert.doesNotThrow(() => validateNestedFilesystemTests('/root',
+      () => [ordinary(name)], () => stat));
+  }
+  for (const name of refused) {
+    assert.ok(Buffer.byteLength(name, 'utf8') > 255);
+    let inspected = 0;
+    assert.throws(() => validateNestedFilesystemTests('/root',
+      () => [ordinary(name)],
+      () => { inspected++; return stat; }),
+    /Invalid or duplicate test-tree directory entry/);
+    assert.equal(inspected, 0);
+  }
+});
