@@ -1383,3 +1383,19 @@ separators, controls and normal international paths.
 
 This check cannot prevent all visually confusable Unicode names
 or eliminate filesystem races. GO-13 remains DRAFT / HOLD / DENY.
+
+## Phase 108: Refuse dot-segment path traversal in the test-tree root
+
+CI #973 succeeded on the phase-107 HEAD. The complete test-tree path
+validator now rejects explicit `.` and `..` path components,
+recognizing both POSIX and Windows separators. This prevents
+syntactically ambiguous or parent-traversing supplied root paths
+from being enumerated before lexical validation. The check takes
+place before lstat and readdir, and complements existing hidden
+Unicode, UTF-16, NUL and byte-length restrictions. Regression tests
+include POSIX and Windows-style traversal segments, early
+filesystem rejection and benign names containing dots.
+
+This does not claim containment against operating-system aliases,
+junctions, symlinks or filesystem races. GO-13 remains
+DRAFT / HOLD / DENY; no merge or deployment.
