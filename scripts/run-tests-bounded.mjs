@@ -392,7 +392,8 @@ export function validateTestTreeEntryName(name, seenNames) {
       /[\p{Cf}\p{Zl}\p{Zp}]/u.test(name) || /[. ]$/.test(name) ||
       /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(name) ||
       !(seenNames instanceof Set) || name !== name.normalize('NFC') ||
-      hasUnpairedUtf16Surrogate(name)) {
+      hasUnpairedUtf16Surrogate(name) ||
+      Buffer.byteLength(name, 'utf8') > 255) {
     throw new Error('Invalid or duplicate test-tree directory entry');
   }
   // Case-insensitive hosts can map distinct spellings to the same entry.
