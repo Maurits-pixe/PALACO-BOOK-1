@@ -1369,3 +1369,17 @@ enumeration or metadata inspection, preserve the byte-length
 boundary, and accept valid international and astral-plane names.
 The change is a CI input-validation guard, not a filesystem
 sandbox. GO-13 remains DRAFT / HOLD / DENY.
+
+## Phase 107: Reject hidden Unicode formatting in complete root paths
+
+CI #969 succeeded on the phase-106 HEAD. The complete test-tree path
+validator now rejects ASCII controls (other than the already denied
+NUL), C1 controls, DEL, Unicode formatting characters (Cf), and line
+and paragraph separators (Zl/Zp), even when they occur in an
+already-supplied root directory rather than a discovered child name.
+Checks run before directory metadata inspection or enumeration.
+Regression cases cover zero-width and bidi formatting, line
+separators, controls and normal international paths.
+
+This check cannot prevent all visually confusable Unicode names
+or eliminate filesystem races. GO-13 remains DRAFT / HOLD / DENY.
