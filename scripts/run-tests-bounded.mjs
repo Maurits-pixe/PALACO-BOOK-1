@@ -457,6 +457,15 @@ export function validateTestTreeStatType(metadata, kind) {
   return ordinary && !linked;
 }
 
+// Reserve one byte for the POSIX NUL terminator at the 4096-byte limit.
+// This is a conservative CI policy, not a universal OS guarantee.
+export function validateTestTreePathLength(path) {
+  if (typeof path !== 'string' || path.length === 0 ||
+      Buffer.byteLength(path, 'utf8') > 4095) {
+    throw new Error('Test-tree UTF-8 path exceeds 4095-byte limit');
+  }
+}
+
 // Recursively inspect real subdirectories; never traverse symlink targets.
 // Even untracked nested test files must fail rather than disappear from CI.
 export function validateNestedFilesystemTests(
@@ -468,6 +477,7 @@ export function validateNestedFilesystemTests(
   while (pending.length > 0) {
     const { directory, depth } = pending.pop();
     if (depth > 20) throw new Error('Nested tests scan exceeded depth limit');
+    validateTestTreePathLength(directory);
     // Revalidate directory metadata just before enumerating each path.
     // Dirent alone cannot detect a parent replaced after its discovery.
     let entryMetadata = null;
@@ -483,6 +493,8 @@ export function validateNestedFilesystemTests(
       inspected += 1;
       if (inspected > 10000) throw new Error('Nested tests scan exceeded entry limit');
       validateTestTreeEntryName(entry?.name, seenNames);
+      const childPath = join(directory, entry.name);
+      validateTestTreePathLength(childPath);
       const entryType = validateTestTreeEntryShape(entry);
       // Links can conceal test sources outside the examined tree.
       // Treat them as policy violations instead of skipping the target.
@@ -490,7 +502,7 @@ export function validateNestedFilesystemTests(
         throw new Error('Symbolic links under tests are not approved');
       }
       if (entryType.directory) {
-        pending.push({ directory: join(directory, entry.name), depth: depth + 1 });
+        pending.push({ directory: childPath, depth: depth + 1 });
       } else if (!entryType.file) {
         throw new Error('Special filesystem entries under tests are not approved');
       } else {
@@ -501,7 +513,7 @@ export function validateNestedFilesystemTests(
         if (inspectFile) {
           // Dirent identifies the file type; lstat additionally rejects aliases
           // to the same inode, including otherwise innocuous fixture names.
-          const path = join(directory, entry.name);
+          const path = childPath;
           const stat = inspectFile(path);
           if (!validateTestTreeStatType(stat, 'file') || stat.nlink !== 1) {
             throw new Error('Test-tree regular file must have exactly one hard link');
