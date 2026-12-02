@@ -1321,3 +1321,18 @@ high/low sequences, correct surrogate pairs and normal names.
 This control is restricted to test-tree discovery; it does not
 replace a filesystem sandbox or race-free path resolution.
 GO-13 remains DRAFT / HOLD / DENY; no merge or deployment.
+
+## Phase 104: Bound test-tree filename components to 255 UTF-8 bytes
+
+CI #952 succeeded on the phase-103 HEAD. The recursive scanner
+now caps each test-tree filename component at 255 bytes when
+encoded as UTF-8, rather than counting UTF-16 code units. This
+enforces a conservative component-size policy before constructing
+child paths, helping avoid unexpectedly long names across common
+filesystems. Regression tests cover the inclusive 255-byte limit
+and refusal above it for ASCII, accented and supplementary-plane
+Unicode characters.
+
+This cap is a portable test discovery policy, not a guarantee of
+compatibility with every filesystem or storage configuration.
+GO-13 remains DRAFT / HOLD / DENY; no merge or deployment.
