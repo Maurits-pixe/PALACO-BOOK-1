@@ -1164,6 +1164,35 @@ test('recursive scanner rejects an oversized root before enumeration', () => {
   assert.equal(reads, 0);
   for (const invalid of ['', null]) {
     assert.throws(() => validateTestTreePathLength(invalid),
-      /UTF-8 path exceeds 4095-byte limit/);
+      /Invalid test-tree UTF-8 path encoding/);
   }
+});
+
+test('recursive scanner refuses malformed root path encodings before enumeration', () => {
+  const malformed = [
+    '/root/\u0000hidden', '/root/\ud800', '/root/\udc00',
+    '/root/\ud800x', '/root/\udc00\udc00',
+  ];
+  for (const root of malformed) {
+    let enumerations = 0;
+    let inspections = 0;
+    assert.throws(() => validateNestedFilesystemTests(root,
+      () => { enumerations++; return []; },
+      null, () => { inspections++; return null; }),
+    /Invalid test-tree UTF-8 path encoding/);
+    assert.equal(enumerations, 0);
+    assert.equal(inspections, 0);
+  }
+  for (const valid of ['/root/café', '/root/🚀', '/root/東京']) {
+    assert.doesNotThrow(() => validateTestTreePathLength(valid));
+    assert.doesNotThrow(() => validateNestedFilesystemTests(valid, () => []));
+  }
+});
+
+test('UTF-8 path validator retains separate encoding and length errors', () => {
+  assert.throws(() => validateTestTreePathLength('/root/' + 'a'.repeat(4090)),
+    /UTF-8 path exceeds 4095-byte limit/);
+  assert.throws(() => validateTestTreePathLength('/root/\u0000' + 'a'.repeat(4090)),
+    /Invalid test-tree UTF-8 path encoding/);
+  assert.doesNotThrow(() => validateTestTreePathLength('/root/' + '🚀'.repeat(100)));
 });
