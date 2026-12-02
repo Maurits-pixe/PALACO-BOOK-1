@@ -465,7 +465,8 @@ export function validateTestTreePathLength(path) {
   if (typeof path !== 'string' || path.length === 0 ||
       path.includes('\0') || hasUnpairedUtf16Surrogate(path) ||
       /[\x01-\x1f\x7f-\x9f]/.test(path) ||
-      /[\p{Cf}\p{Zl}\p{Zp}]/u.test(path)) {
+      /[\p{Cf}\p{Zl}\p{Zp}]/u.test(path) ||
+      /(?:^|[\\/])\.{1,2}(?=$|[\\/])/.test(path)) {
     throw new Error('Invalid test-tree UTF-8 path encoding');
   }
   if (Buffer.byteLength(path, 'utf8') > 4095) {
