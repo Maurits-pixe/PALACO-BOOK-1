@@ -1223,3 +1223,28 @@ test('recursive scanner refuses hidden formatting and controls in full root path
     assert.doesNotThrow(() => validateNestedFilesystemTests(valid, () => []));
   }
 });
+
+test('recursive scanner refuses explicit dot and parent path segments', () => {
+  for (const root of [
+    '/root/./tests', '/root/../tests', '/./root', '/../root',
+    '/root/.', '/root/..', 'tests/./fixtures',
+    'tests/../secrets', 'C:\\root\\..\\tests',
+    'C:\\root\\.\\tests', '.\\tests', '..\\tests',
+  ]) {
+    let enumerated = 0;
+    let inspected = 0;
+    assert.throws(() => validateNestedFilesystemTests(root,
+      () => { enumerated++; return []; },
+      null, () => { inspected++; return null; }),
+    /Invalid test-tree UTF-8 path encoding/);
+    assert.equal(enumerated, 0);
+    assert.equal(inspected, 0);
+  }
+  for (const allowed of [
+    '/root/.../tests', '/root/.github/tests',
+    '/root/dot..name', '/root/normal/tests',
+    'C:\\root\\normal\\tests',
+  ]) {
+    assert.doesNotThrow(() => validateTestTreePathLength(allowed));
+  }
+});
