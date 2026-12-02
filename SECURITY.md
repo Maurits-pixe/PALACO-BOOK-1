@@ -1336,3 +1336,19 @@ Unicode characters.
 This cap is a portable test discovery policy, not a guarantee of
 compatibility with every filesystem or storage configuration.
 GO-13 remains DRAFT / HOLD / DENY; no merge or deployment.
+
+## Phase 105: Bound full test-tree paths to 4095 UTF-8 bytes
+
+CI #957 succeeded on the phase-104 HEAD. The recursive scanner
+now caps every complete path at 4095 UTF-8 bytes, reserving one
+terminator byte within a 4096-byte POSIX-style path budget.
+The root is checked before enumeration, and each child path is
+checked before its filesystem metadata is inspected or the
+directory is queued. Regression tests cover the inclusive
+boundary, oversized child paths, multibyte oversized roots and
+normal paths.
+
+This intentionally conservative CI rule does not claim that all
+operating systems support 4095-byte paths. It is not a filesystem
+sandbox or a defense against every filesystem race. GO-13 remains
+DRAFT / HOLD / DENY; no merge or deployment.
