@@ -1196,3 +1196,30 @@ test('UTF-8 path validator retains separate encoding and length errors', () => {
     /Invalid test-tree UTF-8 path encoding/);
   assert.doesNotThrow(() => validateTestTreePathLength('/root/' + '🚀'.repeat(100)));
 });
+
+test('recursive scanner refuses hidden formatting and controls in full root paths', () => {
+  const hidden = [
+    '/root/\u200bhidden', '/root/\u200djoined',
+    '/root/\u200frtl', '/root/\u2060word',
+    '/root/\ufeffbom', '/root/\u2028line',
+    '/root/\u2029paragraph', '/root/\u0085control',
+    '/root/\u007fdel', '/root/\tcolumn',
+  ];
+  for (const root of hidden) {
+    let enumerations = 0;
+    let inspections = 0;
+    assert.throws(() => validateNestedFilesystemTests(root,
+      () => { enumerations++; return []; },
+      null, () => { inspections++; return null; }),
+    /Invalid test-tree UTF-8 path encoding/);
+    assert.equal(enumerations, 0);
+    assert.equal(inspections, 0);
+  }
+  for (const valid of [
+    '/root/normal space', '/root/café', '/root/東京',
+    '/root/🚀',
+  ]) {
+    assert.doesNotThrow(() => validateTestTreePathLength(valid));
+    assert.doesNotThrow(() => validateNestedFilesystemTests(valid, () => []));
+  }
+});
