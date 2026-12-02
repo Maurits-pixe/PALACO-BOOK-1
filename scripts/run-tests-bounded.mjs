@@ -460,8 +460,13 @@ export function validateTestTreeStatType(metadata, kind) {
 // Reserve one byte for the POSIX NUL terminator at the 4096-byte limit.
 // This is a conservative CI policy, not a universal OS guarantee.
 export function validateTestTreePathLength(path) {
+  // Node's UTF-8 conversion replaces malformed UTF-16, so validate first.
+  // NUL may truncate OS-level path handling even when the byte budget fits.
   if (typeof path !== 'string' || path.length === 0 ||
-      Buffer.byteLength(path, 'utf8') > 4095) {
+      path.includes('\\0') || hasUnpairedUtf16Surrogate(path)) {
+    throw new Error('Invalid test-tree UTF-8 path encoding');
+  }
+  if (Buffer.byteLength(path, 'utf8') > 4095) {
     throw new Error('Test-tree UTF-8 path exceeds 4095-byte limit');
   }
 }
