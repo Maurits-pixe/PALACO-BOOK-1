@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { planTestFiles, validateTestDirectory, captureTestRootIdentity, verifyTestRootIdentity, recordTestTreeDirectoryIdentity, verifyTestTreeDirectoryIdentities, recordTestTreeFileIdentity, verifyTestTreeFileIdentities, verifyUniqueTestTreeInodes, validateTestFileTypes, validateTrackedTestInventory, validateTestInventorySnapshot, validateNestedFilesystemTests, validateTestTreeEntryName, hasUnpairedUtf16Surrogate, validateTestTreeEntryShape, validateTestTreeStatType, verifyCleanTestSources, verifyCheckoutHead, verifyNoUntrackedSecuritySources, validateSecuritySourceTypes, captureSecuritySourceIdentities, verifySecuritySourceIdentities, captureSecurityDirectoryIdentities, verifySecurityDirectoryIdentities, SECURITY_DIRECTORY_PATHS, validateDependencyManifestTypes, captureDependencyManifestIdentities, verifyDependencyManifestIdentities, captureMandatoryTestIdentities, verifyMandatoryTestIdentities, DEPENDENCY_MANIFEST_PATHS, TEST_INTEGRITY_PATHS, SECURITY_SOURCE_PATHS, TEST_TIMEOUT_MS } from '../scripts/run-tests-bounded.mjs';
+import { planTestFiles, validateTestDirectory, captureTestRootIdentity, verifyTestRootIdentity, recordTestTreeDirectoryIdentity, verifyTestTreeDirectoryIdentities, recordTestTreeFileIdentity, verifyTestTreeFileIdentities, verifyUniqueTestTreeInodes, validateTestFileTypes, validateTrackedTestInventory, validateTestInventorySnapshot, validateNestedFilesystemTests, validateTestTreeEntryName, hasUnpairedUtf16Surrogate, validateTestTreePathLength, validateTestTreeEntryShape, validateTestTreeStatType, verifyCleanTestSources, verifyCheckoutHead, verifyNoUntrackedSecuritySources, validateSecuritySourceTypes, captureSecuritySourceIdentities, verifySecuritySourceIdentities, captureSecurityDirectoryIdentities, verifySecurityDirectoryIdentities, SECURITY_DIRECTORY_PATHS, validateDependencyManifestTypes, captureDependencyManifestIdentities, verifyDependencyManifestIdentities, captureMandatoryTestIdentities, verifyMandatoryTestIdentities, DEPENDENCY_MANIFEST_PATHS, TEST_INTEGRITY_PATHS, SECURITY_SOURCE_PATHS, TEST_TIMEOUT_MS } from '../scripts/run-tests-bounded.mjs';
 
 test('discovers every JS and TS test file, sorted without filtering permitted suites', () => {
   const files = planTestFiles(['z.test.ts', 'README.md', 'b.test.mjs', 'a.test.mjs']);
@@ -1132,5 +1132,38 @@ test('recursive scanner enforces a 255-byte UTF-8 name component limit', () => {
       () => { inspected++; return stat; }),
     /Invalid or duplicate test-tree directory entry/);
     assert.equal(inspected, 0);
+  }
+});
+
+test('recursive scanner bounds complete UTF-8 path length before inspecting files', () => {
+  const ordinary = (name) => ({
+    name, isDirectory: () => false, isFile: () => true,
+    isSymbolicLink: () => false,
+  });
+  const stat = { isFile: () => true, isSymbolicLink: () => false,
+    nlink: 1, dev: 2, ino: 11 };
+  const path = '/root/' + 'a'.repeat(4089);
+  assert.equal(Buffer.byteLength(path, 'utf8'), 4095);
+  assert.doesNotThrow(() => validateTestTreePathLength(path));
+  assert.throws(() => validateTestTreePathLength(path + 'x'),
+    /UTF-8 path exceeds 4095-byte limit/);
+  let inspections = 0;
+  assert.throws(() => validateNestedFilesystemTests(path,
+    () => [ordinary('x')], () => { inspections++; return stat; }),
+  /UTF-8 path exceeds 4095-byte limit/);
+  assert.equal(inspections, 0);
+  assert.doesNotThrow(() => validateNestedFilesystemTests('/root',
+    () => [ordinary('normal.json')], () => stat));
+});
+
+test('recursive scanner rejects an oversized root before enumeration', () => {
+  let reads = 0;
+  assert.throws(() => validateNestedFilesystemTests(
+    '/' + 'é'.repeat(2048), () => { reads++; return []; }),
+  /UTF-8 path exceeds 4095-byte limit/);
+  assert.equal(reads, 0);
+  for (const invalid of ['', null]) {
+    assert.throws(() => validateTestTreePathLength(invalid),
+      /UTF-8 path exceeds 4095-byte limit/);
   }
 });
