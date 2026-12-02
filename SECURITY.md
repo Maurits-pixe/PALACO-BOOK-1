@@ -1352,3 +1352,20 @@ This intentionally conservative CI rule does not claim that all
 operating systems support 4095-byte paths. It is not a filesystem
 sandbox or a defense against every filesystem race. GO-13 remains
 DRAFT / HOLD / DENY; no merge or deployment.
+
+## Phase 106: Reject malformed complete UTF-8 test-tree paths
+
+CI #962 succeeded on the phase-105 HEAD. Before applying the
+4095-byte path budget or enumerating the test-tree root, the
+runner now rejects embedded NUL characters and unpaired UTF-16
+surrogates in the entire supplied path. This prevents lossy
+UTF-16-to-UTF-8 conversion from disguising malformed root paths
+that were not previously covered by child component validation.
+Invalid encoding and excessive path length produce separate
+fail-closed errors.
+
+Regression tests verify root rejection before either filesystem
+enumeration or metadata inspection, preserve the byte-length
+boundary, and accept valid international and astral-plane names.
+The change is a CI input-validation guard, not a filesystem
+sandbox. GO-13 remains DRAFT / HOLD / DENY.
