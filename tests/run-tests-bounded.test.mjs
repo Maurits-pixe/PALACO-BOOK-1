@@ -1227,7 +1227,7 @@ test('recursive scanner refuses hidden formatting and controls in full root path
 test('recursive scanner refuses explicit dot and parent path segments', () => {
   for (const root of [
     '/root/./tests', '/root/../tests', '/./root', '/../root',
-    '/root/.', '/root/..', 'tests/./fixtures',
+    '/root/.', '/root/..', '/root/.../tests', 'tests/./fixtures',
     'tests/../secrets', 'C:\\root\\..\\tests',
     'C:\\root\\.\\tests', '.\\tests', '..\\tests',
   ]) {
@@ -1241,7 +1241,7 @@ test('recursive scanner refuses explicit dot and parent path segments', () => {
     assert.equal(inspected, 0);
   }
   for (const allowed of [
-    '/root/.../tests', '/root/.github/tests',
+    '/root/...safe/tests', '/root/.github/tests',
     '/root/dot..name', '/root/normal/tests',
     'C:\\root\\normal\\tests',
   ]) {
@@ -1513,6 +1513,40 @@ test('recursive scanner refuses nonportable directory components in full root', 
     '/root/console/tests', '/root/COM10/tests', '/root/hidden.name/tests',
     '/root/normal space/tests', 'C:\\Users\\normal\\tests',
     'D:/data/normal/tests', '//server/share/normal/tests',
+  ]) {
+    assert.equal(hasNonportableTestTreePathComponent(root), false);
+    assert.doesNotThrow(() => validateNestedFilesystemTests(root, () => []));
+  }
+});
+
+test('recursive scanner bounds every supplied parent directory component to 255 UTF-8 bytes', () => {
+  const validAscii = 'a'.repeat(255);
+  const invalidAscii = 'a'.repeat(256);
+  const validUtf8 = 'é'.repeat(127) + 'a';
+  const invalidUtf8 = 'é'.repeat(128);
+  assert.equal(Buffer.byteLength(validUtf8, 'utf8'), 255);
+  assert.equal(Buffer.byteLength(invalidUtf8, 'utf8'), 256);
+  for (const root of [
+    '/root/' + invalidAscii + '/tests',
+    '/root/' + invalidUtf8 + '/tests',
+    'C:\\Users\\' + invalidAscii + '\\tests',
+    '//server/share/' + invalidUtf8 + '/tests',
+  ]) {
+    assert.equal(hasNonportableTestTreePathComponent(root), true);
+    let reads = 0;
+    let stats = 0;
+    assert.throws(() => validateNestedFilesystemTests(root,
+      () => { reads++; return []; },
+      null, () => { stats++; return null; }),
+    /Invalid test-tree UTF-8 path encoding/);
+    assert.equal(reads, 0);
+    assert.equal(stats, 0);
+  }
+  for (const root of [
+    '/root/' + validAscii + '/tests',
+    '/root/' + validUtf8 + '/tests',
+    'C:\\Users\\' + validAscii + '\\tests',
+    '//server/share/' + validUtf8 + '/tests',
   ]) {
     assert.equal(hasNonportableTestTreePathComponent(root), false);
     assert.doesNotThrow(() => validateNestedFilesystemTests(root, () => []));
