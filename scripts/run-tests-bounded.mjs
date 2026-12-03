@@ -464,6 +464,11 @@ export function hasAmbiguousTestTreeSeparators(path) {
   if (typeof path !== 'string') return true;
   const unc = path.startsWith('\\\\') || path.startsWith('//');
   const remainder = unc ? path.slice(2) : path;
+  // A UNC prefix must identify both a server and a share, never just a host.
+  const uncSegments = unc ? remainder.split(/[\\/]/) : null;
+  if (unc && (uncSegments.length < 2 || !uncSegments[0] || !uncSegments[1])) {
+    return true;
+  }
   return (unc && (remainder.startsWith('/') || remainder.startsWith('\\'))) ||
     /[\\/]{2}/.test(remainder) ||
     path.startsWith('\\/') || path.startsWith('/\\');
