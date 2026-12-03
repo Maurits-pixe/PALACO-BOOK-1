@@ -1444,3 +1444,18 @@ of separator.
 This only validates path syntax; it does not authenticate remote
 shares or provide filesystem containment. GO-13 remains
 DRAFT / HOLD / DENY.
+
+## Phase 112: Exclude Windows device namespaces from UNC test roots
+
+CI #993 succeeded on the phase-111 HEAD. The root separator
+validator now rejects Windows extended-length and device
+namespace prefixes (including `\\?\` and `\\.\`)
+rather than interpreting them as ordinary UNC server/share paths.
+UNC server and share segments with Windows-forbidden filename
+characters are rejected before filesystem enumeration or metadata
+inspection. Valid ordinary UNC roots remain permitted.
+
+Regression tests cover special namespaces, forbidden UNC host/share
+characters, early refusal and valid network paths. This remains a
+lexical path policy, not proof of share trust or filesystem
+containment. GO-13 remains DRAFT / HOLD / DENY.
