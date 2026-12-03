@@ -1399,3 +1399,17 @@ filesystem rejection and benign names containing dots.
 This does not claim containment against operating-system aliases,
 junctions, symlinks or filesystem races. GO-13 remains
 DRAFT / HOLD / DENY; no merge or deployment.
+
+## Phase 109: Require NFC normalization across complete root paths
+
+CI #978 succeeded on the phase-108 HEAD. Full test-tree root paths
+must now already be in Unicode NFC form, not merely the child
+entry names discovered during traversal. A canonically decomposed
+parent directory segment is rejected before the first lstat or
+readdir callback, including on Windows-style paths. Regression
+tests cover decomposed root paths, early filesystem refusal and
+normal composed international names.
+
+This is lexical Unicode consistency rather than a guarantee against
+filesystem aliasing, cross-platform collation differences or races.
+GO-13 remains DRAFT / HOLD / DENY; no merge or deployment.
