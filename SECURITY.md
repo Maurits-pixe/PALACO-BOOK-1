@@ -1517,3 +1517,18 @@ Regression tests cover mixing between server and share and in
 later subdirectories, early refusal, and valid uniform UNC paths.
 This is a lexical defense, not network-share authentication or
 filesystem containment. GO-13 remains DRAFT / HOLD / DENY.
+
+## Phase 117: Reject trailing separators outside filesystem roots
+
+CI #1022 succeeded on the phase-116 HEAD. The root path
+validator now rejects a trailing slash or backslash when it
+would merely provide another spelling for an existing directory.
+This includes ordinary POSIX/Windows directories and UNC
+shares, before directory metadata inspection or enumeration.
+Genuine POSIX root, Windows root and Windows drive roots retain
+their necessary terminating separator.
+
+Regression tests cover repeated representations, early refusal,
+and permitted true volume roots. This is lexical validation,
+not an operating-system containment or race-freedom guarantee.
+GO-13 remains DRAFT / HOLD / DENY.
