@@ -1466,3 +1466,27 @@ test('recursive scanner refuses mixed separators inside UNC network roots', () =
     assert.doesNotThrow(() => validateNestedFilesystemTests(root, () => []));
   }
 });
+
+test('recursive scanner refuses trailing separators on non-volume root paths', () => {
+  for (const root of [
+    '/root/tests/', 'tests/', 'C:\\tests\\',
+    'D:/tests/', '//server/share/', '\\\\server\\share\\',
+  ]) {
+    assert.equal(hasAmbiguousTestTreeSeparators(root), true);
+    let reads = 0;
+    let inspections = 0;
+    assert.throws(() => validateNestedFilesystemTests(root,
+      () => { reads++; return []; },
+      null, () => { inspections++; return null; }),
+    /Invalid test-tree UTF-8 path encoding/);
+    assert.equal(reads, 0);
+    assert.equal(inspections, 0);
+  }
+  for (const root of [
+    '/', '\\', 'C:\\', 'D:/',
+    '/root/tests', 'C:\\tests', '//server/share',
+  ]) {
+    assert.equal(hasAmbiguousTestTreeSeparators(root), false);
+    assert.doesNotThrow(() => validateNestedFilesystemTests(root, () => []));
+  }
+});
