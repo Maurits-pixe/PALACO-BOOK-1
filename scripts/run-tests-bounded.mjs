@@ -473,7 +473,7 @@ export function hasAmbiguousTestTreeSeparators(path) {
   // Never interpret device namespaces or reserved aliases as ordinary shares.
   if (unc && uncSegments.slice(0, 2).some((segment) =>
     /[<>:"|?*]/.test(segment) || /[. ]$/.test(segment) ||
-    /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\\.|$)/i.test(segment) ||
+    /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(segment) ||
     Buffer.byteLength(segment, 'utf8') > 255)) {
     return true;
   }
