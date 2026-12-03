@@ -499,7 +499,8 @@ export function hasNonportableTestTreePathComponent(path) {
   const withoutDrive = /^[A-Za-z]:[\\/]/.test(path) ? path.slice(2) : path;
   return withoutDrive.split(/[\\/]/).filter(Boolean).some((component) =>
     /[<>:"|?*]/.test(component) || /[. ]$/.test(component) ||
-    /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(component));
+    /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(component) ||
+    Buffer.byteLength(component, 'utf8') > 255);
 }
 
 export function validateTestTreePathLength(path) {
