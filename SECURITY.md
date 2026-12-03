@@ -1473,3 +1473,18 @@ invalid endings, oversized ASCII/multibyte names and valid near-misses.
 This is lexical validation of a test-runner input, not a DNS/network
 share identity check or a filesystem containment guarantee.
 GO-13 remains DRAFT / HOLD / DENY; no merge or deployment.
+
+## Phase 114: Reject Windows drive-relative test-tree roots
+
+CI #1005 succeeded on the phase-113 HEAD. Complete test-tree paths
+now refuse drive-relative forms such as `C:tests`, `C:folder\\item`,
+or a bare `C:`. On Windows, such paths depend on the current working
+directory associated with the selected drive, creating ambiguity
+that an absolute `C:\\tests` path does not have. The validator
+rejects these forms before filesystem enumeration and metadata
+inspection, while allowing drive-absolute paths.
+
+Regression tests cover drive-relative roots, no filesystem access
+after rejection, and allowed absolute Windows and POSIX roots.
+This is lexical validation, not a filesystem sandbox or a
+time-of-check/time-of-use solution. GO-13 remains DRAFT / HOLD / DENY.
