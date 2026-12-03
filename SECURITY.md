@@ -1413,3 +1413,18 @@ normal composed international names.
 This is lexical Unicode consistency rather than a guarantee against
 filesystem aliasing, cross-platform collation differences or races.
 GO-13 remains DRAFT / HOLD / DENY; no merge or deployment.
+
+## Phase 110: Reject ambiguous repeated or mixed path separators
+
+CI #983 succeeded on the phase-109 HEAD. Complete test-tree paths
+now reject consecutive path separators within the path and mixed
+leading separators, before any filesystem metadata inspection or
+directory enumeration. A single conventional Windows UNC prefix
+(two backslashes) and the corresponding double-forward-slash
+network form remain permitted when their remaining separators
+are unambiguous. Regression tests cover repeated POSIX, Windows
+and mixed delimiters, early refusal, and ordinary or UNC roots.
+
+This is lexical consistency in test discovery, not proof of
+operating-system path containment or race-free traversal.
+GO-13 remains DRAFT / HOLD / DENY.
