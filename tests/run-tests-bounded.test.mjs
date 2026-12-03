@@ -1389,3 +1389,29 @@ test('recursive scanner refuses reserved and oversized UNC server or share names
     assert.doesNotThrow(() => validateNestedFilesystemTests(root, () => []));
   }
 });
+
+test('recursive scanner refuses Windows drive-relative roots', () => {
+  const ambiguous = [
+    'C:', 'C:tests', 'c:tests\\fixtures',
+    'D:relative/file.json', 'Z:folder',
+  ];
+  for (const root of ambiguous) {
+    assert.equal(hasAmbiguousTestTreeSeparators(root), true);
+    let enumerations = 0;
+    let inspections = 0;
+    assert.throws(() => validateNestedFilesystemTests(root,
+      () => { enumerations++; return []; },
+      null, () => { inspections++; return null; }),
+    /Invalid test-tree UTF-8 path encoding/);
+    assert.equal(enumerations, 0);
+    assert.equal(inspections, 0);
+  }
+  for (const root of [
+    'C:\\tests', 'c:/tests', 'D:\\tests\\fixtures',
+    'Z:/normal/tests', '/root/normal/tests',
+  ]) {
+    assert.equal(hasAmbiguousTestTreeSeparators(root), false);
+    assert.doesNotThrow(() => validateTestTreePathLength(root));
+    assert.doesNotThrow(() => validateNestedFilesystemTests(root, () => []));
+  }
+});
