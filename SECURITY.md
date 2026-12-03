@@ -1502,3 +1502,18 @@ Regression tests cover both mixed orders, early refusal and
 valid uniform drive-absolute and POSIX paths. This is lexical
 consistency rather than an OS-level containment guarantee.
 GO-13 remains DRAFT / HOLD / DENY.
+
+## Phase 116: Enforce uniform separators throughout UNC paths
+
+CI #1017 succeeded on the phase-115 HEAD. Complete UNC test-tree
+roots must now retain the separator style used by their leading
+network prefix. A forward-slash UNC root containing backslashes,
+or a backslash UNC root containing forward slashes, fails closed
+before enumeration and metadata inspection. Both consistently
+forward-slash and consistently backslash network paths remain
+permitted, subject to all prior UNC component validation.
+
+Regression tests cover mixing between server and share and in
+later subdirectories, early refusal, and valid uniform UNC paths.
+This is a lexical defense, not network-share authentication or
+filesystem containment. GO-13 remains DRAFT / HOLD / DENY.
