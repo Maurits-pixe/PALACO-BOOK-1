@@ -469,10 +469,12 @@ export function hasAmbiguousTestTreeSeparators(path) {
   if (unc && (uncSegments.length < 2 || !uncSegments[0] || !uncSegments[1])) {
     return true;
   }
-  // Windows device and extended-length namespaces are not ordinary UNC shares.
-  if (unc && (uncSegments[0] === '?' || uncSegments[0] === '.' ||
-      /[<>:"|?*]/.test(uncSegments[0]) ||
-      /[<>:"|?*]/.test(uncSegments[1]))) {
+  // Treat the server and share as portable path components as well.
+  // Never interpret device namespaces or reserved aliases as ordinary shares.
+  if (unc && uncSegments.slice(0, 2).some((segment) =>
+    /[<>:"|?*]/.test(segment) || /[. ]$/.test(segment) ||
+    /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\\.|$)/i.test(segment) ||
+    Buffer.byteLength(segment, 'utf8') > 255)) {
     return true;
   }
   return (unc && (remainder.startsWith('/') || remainder.startsWith('\\'))) ||
