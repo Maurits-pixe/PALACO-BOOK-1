@@ -1248,3 +1248,30 @@ test('recursive scanner refuses explicit dot and parent path segments', () => {
     assert.doesNotThrow(() => validateTestTreePathLength(allowed));
   }
 });
+
+test('recursive scanner enforces NFC normalization of the entire supplied root', () => {
+  const decomposed = [
+    '/root/cafe\u0301/tests', '/root/A\u030a/tests',
+    'C:\\Users\\cafe\u0301\\tests',
+    'relative/cafe\u0301/tests',
+  ];
+  for (const root of decomposed) {
+    assert.notEqual(root, root.normalize('NFC'));
+    let enumerations = 0;
+    let inspections = 0;
+    assert.throws(() => validateNestedFilesystemTests(root,
+      () => { enumerations++; return []; },
+      null, () => { inspections++; return null; }),
+    /Invalid test-tree UTF-8 path encoding/);
+    assert.equal(enumerations, 0);
+    assert.equal(inspections, 0);
+  }
+  for (const root of [
+    '/root/café/tests', '/root/Å/tests',
+    'C:\\Users\\café\\tests', '/root/東京/🚀',
+  ]) {
+    assert.equal(root, root.normalize('NFC'));
+    assert.doesNotThrow(() => validateTestTreePathLength(root));
+    assert.doesNotThrow(() => validateNestedFilesystemTests(root, () => []));
+  }
+});
