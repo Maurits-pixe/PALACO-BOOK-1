@@ -469,6 +469,12 @@ export function hasAmbiguousTestTreeSeparators(path) {
   if (unc && (uncSegments.length < 2 || !uncSegments[0] || !uncSegments[1])) {
     return true;
   }
+  // Windows device and extended-length namespaces are not ordinary UNC shares.
+  if (unc && (uncSegments[0] === '?' || uncSegments[0] === '.' ||
+      /[<>:"|?*]/.test(uncSegments[0]) ||
+      /[<>:"|?*]/.test(uncSegments[1]))) {
+    return true;
+  }
   return (unc && (remainder.startsWith('/') || remainder.startsWith('\\'))) ||
     /[\\/]{2}/.test(remainder) ||
     path.startsWith('\\/') || path.startsWith('/\\');
