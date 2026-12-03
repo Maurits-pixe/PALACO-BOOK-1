@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { planTestFiles, validateTestDirectory, captureTestRootIdentity, verifyTestRootIdentity, recordTestTreeDirectoryIdentity, verifyTestTreeDirectoryIdentities, recordTestTreeFileIdentity, verifyTestTreeFileIdentities, verifyUniqueTestTreeInodes, validateTestFileTypes, validateTrackedTestInventory, validateTestInventorySnapshot, validateNestedFilesystemTests, validateTestTreeEntryName, hasUnpairedUtf16Surrogate, validateTestTreePathLength, validateTestTreeEntryShape, validateTestTreeStatType, verifyCleanTestSources, verifyCheckoutHead, verifyNoUntrackedSecuritySources, validateSecuritySourceTypes, captureSecuritySourceIdentities, verifySecuritySourceIdentities, captureSecurityDirectoryIdentities, verifySecurityDirectoryIdentities, SECURITY_DIRECTORY_PATHS, validateDependencyManifestTypes, captureDependencyManifestIdentities, verifyDependencyManifestIdentities, captureMandatoryTestIdentities, verifyMandatoryTestIdentities, DEPENDENCY_MANIFEST_PATHS, TEST_INTEGRITY_PATHS, SECURITY_SOURCE_PATHS, TEST_TIMEOUT_MS } from '../scripts/run-tests-bounded.mjs';
+import { planTestFiles, validateTestDirectory, captureTestRootIdentity, verifyTestRootIdentity, recordTestTreeDirectoryIdentity, verifyTestTreeDirectoryIdentities, recordTestTreeFileIdentity, verifyTestTreeFileIdentities, verifyUniqueTestTreeInodes, validateTestFileTypes, validateTrackedTestInventory, validateTestInventorySnapshot, validateNestedFilesystemTests, validateTestTreeEntryName, hasUnpairedUtf16Surrogate, validateTestTreePathLength, hasAmbiguousTestTreeSeparators, validateTestTreeEntryShape, validateTestTreeStatType, verifyCleanTestSources, verifyCheckoutHead, verifyNoUntrackedSecuritySources, validateSecuritySourceTypes, captureSecuritySourceIdentities, verifySecuritySourceIdentities, captureSecurityDirectoryIdentities, verifySecurityDirectoryIdentities, SECURITY_DIRECTORY_PATHS, validateDependencyManifestTypes, captureDependencyManifestIdentities, verifyDependencyManifestIdentities, captureMandatoryTestIdentities, verifyMandatoryTestIdentities, DEPENDENCY_MANIFEST_PATHS, TEST_INTEGRITY_PATHS, SECURITY_SOURCE_PATHS, TEST_TIMEOUT_MS } from '../scripts/run-tests-bounded.mjs';
 
 test('discovers every JS and TS test file, sorted without filtering permitted suites', () => {
   const files = planTestFiles(['z.test.ts', 'README.md', 'b.test.mjs', 'a.test.mjs']);
@@ -1274,4 +1274,34 @@ test('recursive scanner enforces NFC normalization of the entire supplied root',
     assert.doesNotThrow(() => validateTestTreePathLength(root));
     assert.doesNotThrow(() => validateNestedFilesystemTests(root, () => []));
   }
+});
+
+test('recursive scanner refuses repeated or mixed full-path separators', () => {
+  const ambiguous = [
+    '/root//tests', '/root///tests',
+    'root\\\\tests', 'root\\/tests',
+    'root/\\tests', '/\\root/tests',
+    '\\/root/tests', 'C:\\root\\\\tests',
+    '//server///share/tests', '\\\\server\\\\share\\tests',
+  ];
+  for (const root of ambiguous) {
+    assert.equal(hasAmbiguousTestTreeSeparators(root), true);
+    let reads = 0;
+    let inspections = 0;
+    assert.throws(() => validateNestedFilesystemTests(root,
+      () => { reads++; return []; },
+      null, () => { inspections++; return null; }),
+    /Invalid test-tree UTF-8 path encoding/);
+    assert.equal(reads, 0);
+    assert.equal(inspections, 0);
+  }
+  for (const root of [
+    '/root/tests', 'root/tests', 'C:\\root\\tests',
+    '\\\\server\\share\\tests', '//server/share/tests',
+  ]) {
+    assert.equal(hasAmbiguousTestTreeSeparators(root), false);
+    assert.doesNotThrow(() => validateTestTreePathLength(root));
+    assert.doesNotThrow(() => validateNestedFilesystemTests(root, () => []));
+  }
+  assert.equal(hasAmbiguousTestTreeSeparators(null), true);
 });
