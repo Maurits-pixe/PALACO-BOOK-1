@@ -1567,3 +1567,20 @@ filesystem access and POSIX, Windows drive and UNC paths. The
 post-fix CI result is asserted until the new run completes.
 
 GO-13 remains DRAFT / HOLD / DENY; no merge or deployment.
+
+## Phase 120: Repair legacy whole-path byte-budget regression fixtures
+
+CI #1037 **FAILED** on the phase-119 HEAD: three tests used an
+overlong *single directory component* to exercise the 4095-byte
+whole-path limit. The earlier component-length security guard
+correctly rejects these before the whole-path budget is reached.
+
+Tests now construct exact 4094/4095/4096-byte paths using multiple
+components of at most 255 UTF-8 bytes. Additional multibyte paths
+cross the whole-path boundary with legal component lengths.
+Previously accepted 100-emoji single-component fixture now uses
+60 emoji (240 UTF-8 bytes). The malformed-NUL test continues to
+check encoding-error priority without a separate component error.
+
+No production security checks were loosened. GO-13 remains
+DRAFT / HOLD / DENY; no merge or deployment.
