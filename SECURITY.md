@@ -1428,3 +1428,19 @@ and mixed delimiters, early refusal, and ordinary or UNC roots.
 This is lexical consistency in test discovery, not proof of
 operating-system path containment or race-free traversal.
 GO-13 remains DRAFT / HOLD / DENY.
+
+## Phase 111: Reject incomplete UNC root prefixes
+
+CI #988 succeeded on the phase-110 HEAD. The root separator
+validator now requires a UNC path to contain a nonempty server
+and share component after its two-character network prefix.
+Incomplete forms such as `//server`, `//server/` and their
+backslash equivalents fail closed before any directory
+enumeration or metadata inspection. Ordinary POSIX and Windows
+paths and complete network roots remain permitted. Regression
+tests cover incomplete and complete UNC paths with both styles
+of separator.
+
+This only validates path syntax; it does not authenticate remote
+shares or provide filesystem containment. GO-13 remains
+DRAFT / HOLD / DENY.
