@@ -462,6 +462,8 @@ export function validateTestTreeStatType(metadata, kind) {
 // Distinguish an optional UNC prefix from repeated/mixed path separators.
 export function hasAmbiguousTestTreeSeparators(path) {
   if (typeof path !== 'string') return true;
+  // C:folder and C: depend on the drive's current directory on Windows.
+  if (/^[A-Za-z]:(?![\\\\/])/.test(path)) return true;
   const unc = path.startsWith('\\\\') || path.startsWith('//');
   const remainder = unc ? path.slice(2) : path;
   // A UNC prefix must identify both a server and a share, never just a host.
