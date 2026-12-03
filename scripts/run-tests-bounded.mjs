@@ -464,6 +464,7 @@ export function validateTestTreePathLength(path) {
   // NUL may truncate OS-level path handling even when the byte budget fits.
   if (typeof path !== 'string' || path.length === 0 ||
       path.includes('\0') || hasUnpairedUtf16Surrogate(path) ||
+      path !== path.normalize('NFC') ||
       /[\x01-\x1f\x7f-\x9f]/.test(path) ||
       /[\p{Cf}\p{Zl}\p{Zp}]/u.test(path) ||
       /(?:^|[\\/])\.{1,2}(?=$|[\\/])/.test(path)) {
