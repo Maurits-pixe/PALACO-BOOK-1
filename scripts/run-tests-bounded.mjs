@@ -468,6 +468,9 @@ export function hasAmbiguousTestTreeSeparators(path) {
     // Drive-absolute paths must consistently use one separator style.
     if (path.slice(3).includes(path[2] === '/' ? '\\' : '/')) return true;
   }
+  // A trailing separator can alias a directory; retain only true volume roots.
+  if (/[\\\\/]$/.test(path) && path !== '/' && path !== '\\' &&
+      !/^[A-Za-z]:[\\\\/]$/.test(path)) return true;
   const unc = path.startsWith('\\\\') || path.startsWith('//');
   const remainder = unc ? path.slice(2) : path;
   // Keep the entire network path in the separator convention of its prefix.
