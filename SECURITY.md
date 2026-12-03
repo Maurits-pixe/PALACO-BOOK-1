@@ -1532,3 +1532,20 @@ Regression tests cover repeated representations, early refusal,
 and permitted true volume roots. This is lexical validation,
 not an operating-system containment or race-freedom guarantee.
 GO-13 remains DRAFT / HOLD / DENY.
+
+## Phase 118: Validate parent directory components in supplied roots
+
+CI #1027 succeeded on the phase-117 HEAD. The root path
+validator now applies portable filename checks to every directory
+component of a supplied test-tree root, not only to directory
+entries discovered later by readdir. Windows device aliases,
+forbidden Windows filename characters, and trailing dots/spaces
+in intermediate directory names fail before any filesystem access.
+A leading drive-letter prefix is excluded from component checks.
+Regression tests cover POSIX, Windows drive and UNC paths, valid
+near-miss names, and zero inspection after rejection.
+
+The existing 4095-byte whole-path limit is unchanged; per-component
+byte limits are not yet imposed on supplied parent paths. This is
+lexical portability policy, not filesystem containment.
+GO-13 remains DRAFT / HOLD / DENY.
