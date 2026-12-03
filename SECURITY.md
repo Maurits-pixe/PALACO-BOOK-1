@@ -1459,3 +1459,17 @@ Regression tests cover special namespaces, forbidden UNC host/share
 characters, early refusal and valid network paths. This remains a
 lexical path policy, not proof of share trust or filesystem
 containment. GO-13 remains DRAFT / HOLD / DENY.
+
+## Phase 113: Validate UNC server/share component portability
+
+CI #998 succeeded on the phase-112 HEAD. The root path scanner now
+applies a conservative portability policy to each UNC server and
+share component: Windows reserved device basenames (with or without
+extensions), trailing spaces or periods, forbidden Windows filename
+characters, and components over 255 UTF-8 bytes fail closed.
+Regression tests cover both slash styles, reserved names, exact
+invalid endings, oversized ASCII/multibyte names and valid near-misses.
+
+This is lexical validation of a test-runner input, not a DNS/network
+share identity check or a filesystem containment guarantee.
+GO-13 remains DRAFT / HOLD / DENY; no merge or deployment.
