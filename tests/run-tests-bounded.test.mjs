@@ -1135,6 +1135,20 @@ test('recursive scanner enforces a 255-byte UTF-8 name component limit', () => {
   }
 });
 
+// Build an exact-byte UTF-8 path without violating the 255-byte component cap.
+function boundedAsciiTestRoot(byteLength) {
+  let path = '/root';
+  while (byteLength - Buffer.byteLength(path, 'utf8') > 256) {
+    path += '/' + 'a'.repeat(255);
+  }
+  const remaining = byteLength - Buffer.byteLength(path, 'utf8');
+  if (remaining > 0) {
+    if (remaining < 2) throw new Error('Cannot form exact-byte path');
+    path += '/' + 'a'.repeat(remaining - 1);
+  }
+  return path;
+}
+
 test('recursive scanner bounds complete UTF-8 path length before inspecting files', () => {
   const ordinary = (name) => ({
     name, isDirectory: () => false, isFile: () => true,
@@ -1142,10 +1156,10 @@ test('recursive scanner bounds complete UTF-8 path length before inspecting file
   });
   const stat = { isFile: () => true, isSymbolicLink: () => false,
     nlink: 1, dev: 2, ino: 11 };
-  const path = '/root/' + 'a'.repeat(4089);
+  const path = boundedAsciiTestRoot(4095);
   assert.equal(Buffer.byteLength(path, 'utf8'), 4095);
   assert.doesNotThrow(() => validateTestTreePathLength(path));
-  assert.throws(() => validateTestTreePathLength(path + 'x'),
+  assert.throws(() => validateTestTreePathLength(boundedAsciiTestRoot(4096)), 
     /UTF-8 path exceeds 4095-byte limit/);
   let inspections = 0;
   assert.throws(() => validateNestedFilesystemTests(path,
@@ -1159,7 +1173,8 @@ test('recursive scanner bounds complete UTF-8 path length before inspecting file
 test('recursive scanner rejects an oversized root before enumeration', () => {
   let reads = 0;
   assert.throws(() => validateNestedFilesystemTests(
-    '/' + 'é'.repeat(2048), () => { reads++; return []; }),
+    '/' + Array(17).fill('é'.repeat(125)).join('/'),
+    () => { reads++; return []; }),
   /UTF-8 path exceeds 4095-byte limit/);
   assert.equal(reads, 0);
   for (const invalid of ['', null]) {
@@ -1190,11 +1205,11 @@ test('recursive scanner refuses malformed root path encodings before enumeration
 });
 
 test('UTF-8 path validator retains separate encoding and length errors', () => {
-  assert.throws(() => validateTestTreePathLength('/root/' + 'a'.repeat(4090)),
+  assert.throws(() => validateTestTreePathLength(boundedAsciiTestRoot(4096)), 
     /UTF-8 path exceeds 4095-byte limit/);
-  assert.throws(() => validateTestTreePathLength('/root/\u0000' + 'a'.repeat(4090)),
+  assert.throws(() => validateTestTreePathLength('/root/\u0000' + boundedAsciiTestRoot(4096).slice(6)),
     /Invalid test-tree UTF-8 path encoding/);
-  assert.doesNotThrow(() => validateTestTreePathLength('/root/' + '🚀'.repeat(100)));
+  assert.doesNotThrow(() => validateTestTreePathLength('/root/' + '🚀'.repeat(60)));
 });
 
 test('recursive scanner refuses hidden formatting and controls in full root paths', () => {
@@ -1550,5 +1565,20 @@ test('recursive scanner bounds every supplied parent directory component to 255 
   ]) {
     assert.equal(hasNonportableTestTreePathComponent(root), false);
     assert.doesNotThrow(() => validateNestedFilesystemTests(root, () => []));
+  }
+});
+
+test('whole-path byte budget remains independent of per-component limits', () => {
+  for (const [bytes, allowed] of [[4094, true], [4095, true], [4096, false]]) {
+    const path = boundedAsciiTestRoot(bytes);
+    assert.equal(Buffer.byteLength(path, 'utf8'), bytes);
+    assert.ok(path.split('/').filter(Boolean).every((part) =>
+      Buffer.byteLength(part, 'utf8') <= 255));
+    if (allowed) {
+      assert.doesNotThrow(() => validateTestTreePathLength(path));
+    } else {
+      assert.throws(() => validateTestTreePathLength(path),
+        /UTF-8 path exceeds 4095-byte limit/);
+    }
   }
 });
