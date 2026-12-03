@@ -459,12 +459,23 @@ export function validateTestTreeStatType(metadata, kind) {
 
 // Reserve one byte for the POSIX NUL terminator at the 4096-byte limit.
 // This is a conservative CI policy, not a universal OS guarantee.
+// Distinguish an optional UNC prefix from repeated/mixed path separators.
+export function hasAmbiguousTestTreeSeparators(path) {
+  if (typeof path !== 'string') return true;
+  const unc = path.startsWith('\\\\') || path.startsWith('//');
+  const remainder = unc ? path.slice(2) : path;
+  return (unc && (remainder.startsWith('/') || remainder.startsWith('\\'))) ||
+    /[\\/]{2}/.test(remainder) ||
+    path.startsWith('\\/') || path.startsWith('/\\');
+}
+
 export function validateTestTreePathLength(path) {
   // Node's UTF-8 conversion replaces malformed UTF-16, so validate first.
   // NUL may truncate OS-level path handling even when the byte budget fits.
   if (typeof path !== 'string' || path.length === 0 ||
       path.includes('\0') || hasUnpairedUtf16Surrogate(path) ||
       path !== path.normalize('NFC') ||
+      hasAmbiguousTestTreeSeparators(path) ||
       /[\x01-\x1f\x7f-\x9f]/.test(path) ||
       /[\p{Cf}\p{Zl}\p{Zp}]/u.test(path) ||
       /(?:^|[\\/])\.{1,2}(?=$|[\\/])/.test(path)) {
