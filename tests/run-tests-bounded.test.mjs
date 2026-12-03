@@ -1331,3 +1331,30 @@ test('recursive scanner refuses incomplete UNC roots before filesystem access', 
     assert.doesNotThrow(() => validateNestedFilesystemTests(root, () => []));
   }
 });
+
+test('recursive scanner refuses Windows device namespace prefixes as UNC paths', () => {
+  const special = [
+    '\\\\?\\C:\\tests', '\\\\.\\PhysicalDrive0',
+    '\\\\?\\UNC\\server\\share', '//?/C:/tests',
+    '//./PhysicalDrive0', '//?/UNC/server/share',
+    '//server/sha?re', '\\\\ser*ver\\share',
+  ];
+  for (const root of special) {
+    assert.equal(hasAmbiguousTestTreeSeparators(root), true);
+    let reads = 0;
+    let inspections = 0;
+    assert.throws(() => validateNestedFilesystemTests(root,
+      () => { reads++; return []; },
+      null, () => { inspections++; return null; }),
+    /Invalid test-tree UTF-8 path encoding/);
+    assert.equal(reads, 0);
+    assert.equal(inspections, 0);
+  }
+  for (const root of [
+    '\\\\server\\share', '\\\\server\\share\\tests',
+    '//server/share', '//server/share/tests',
+  ]) {
+    assert.equal(hasAmbiguousTestTreeSeparators(root), false);
+    assert.doesNotThrow(() => validateNestedFilesystemTests(root, () => []));
+  }
+});
