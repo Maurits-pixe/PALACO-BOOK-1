@@ -1549,3 +1549,21 @@ The existing 4095-byte whole-path limit is unchanged; per-component
 byte limits are not yet imposed on supplied parent paths. This is
 lexical portability policy, not filesystem containment.
 GO-13 remains DRAFT / HOLD / DENY.
+
+## Phase 119: Limit supplied parent directory components to 255 UTF-8 bytes
+
+CI #1032 **FAILED** on the phase-118 HEAD: 77/78 regression tests
+passed, but an older test still allowed the directory name `...`.
+Phase 118 intentionally rejects any component ending in a period.
+The old fixture was corrected by moving `...` into the rejected
+examples and replacing its allowed example with `...safe`.
+
+The complete root validator also limits each supplied directory
+component to 255 UTF-8 bytes, matching the existing restriction on
+names discovered during readdir. Regression tests verify the 255/256
+byte boundary in ASCII and multibyte names, early rejection before
+filesystem access and POSIX, Windows drive and UNC paths. The
+4095-byte whole-path cap remains independent. No successful
+post-fix CI result is asserted until the new run completes.
+
+GO-13 remains DRAFT / HOLD / DENY; no merge or deployment.
