@@ -1358,3 +1358,34 @@ test('recursive scanner refuses Windows device namespace prefixes as UNC paths',
     assert.doesNotThrow(() => validateNestedFilesystemTests(root, () => []));
   }
 });
+
+test('recursive scanner refuses reserved and oversized UNC server or share names', () => {
+  const invalid = [
+    '//CON/share', '//server/NUL', '//aux.txt/share',
+    '//server/COM1', '//server/lpt9.log',
+    '//server./share', '//server/share.',
+    '//server /share', '//server/share ',
+    '//'+ 's'.repeat(256) + '/share',
+    '//server/' + 'é'.repeat(128),
+    '\\\\PRN\\share', '\\\\server\\AUX.txt',
+  ];
+  for (const root of invalid) {
+    assert.equal(hasAmbiguousTestTreeSeparators(root), true);
+    let reads = 0;
+    let inspections = 0;
+    assert.throws(() => validateNestedFilesystemTests(root,
+      () => { reads++; return []; },
+      null, () => { inspections++; return null; }),
+    /Invalid test-tree UTF-8 path encoding/);
+    assert.equal(reads, 0);
+    assert.equal(inspections, 0);
+  }
+  for (const root of [
+    '//console/share', '//server/com10',
+    '//server/café', '//école/share',
+    '\\\\server\\lpt10', '//server/share-name',
+  ]) {
+    assert.equal(hasAmbiguousTestTreeSeparators(root), false);
+    assert.doesNotThrow(() => validateNestedFilesystemTests(root, () => []));
+  }
+});
