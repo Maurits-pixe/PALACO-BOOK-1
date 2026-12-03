@@ -1488,3 +1488,17 @@ Regression tests cover drive-relative roots, no filesystem access
 after rejection, and allowed absolute Windows and POSIX roots.
 This is lexical validation, not a filesystem sandbox or a
 time-of-check/time-of-use solution. GO-13 remains DRAFT / HOLD / DENY.
+
+## Phase 115: Reject mixed separators in Windows drive-absolute roots
+
+CI #1012 succeeded on the phase-114 HEAD. A Windows drive-absolute
+test-tree root must now use either forward slashes or backslashes
+consistently after its drive prefix. A mixed path such as
+`C:\\tests/sub` is refused before filesystem enumeration or metadata
+inspection, while consistent `C:\\tests\\sub` and `C:/tests/sub`
+remain permitted. Drive-relative paths remain blocked.
+
+Regression tests cover both mixed orders, early refusal and
+valid uniform drive-absolute and POSIX paths. This is lexical
+consistency rather than an OS-level containment guarantee.
+GO-13 remains DRAFT / HOLD / DENY.
