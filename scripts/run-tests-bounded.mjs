@@ -493,6 +493,15 @@ export function hasAmbiguousTestTreeSeparators(path) {
     path.startsWith('\\/') || path.startsWith('/\\');
 }
 
+// Check parent path components as well as the names discovered by readdir.
+export function hasNonportableTestTreePathComponent(path) {
+  if (typeof path !== 'string') return true;
+  const withoutDrive = /^[A-Za-z]:[\\/]/.test(path) ? path.slice(2) : path;
+  return withoutDrive.split(/[\\/]/).filter(Boolean).some((component) =>
+    /[<>:"|?*]/.test(component) || /[. ]$/.test(component) ||
+    /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(component));
+}
+
 export function validateTestTreePathLength(path) {
   // Node's UTF-8 conversion replaces malformed UTF-16, so validate first.
   // NUL may truncate OS-level path handling even when the byte budget fits.
@@ -500,6 +509,7 @@ export function validateTestTreePathLength(path) {
       path.includes('\0') || hasUnpairedUtf16Surrogate(path) ||
       path !== path.normalize('NFC') ||
       hasAmbiguousTestTreeSeparators(path) ||
+      hasNonportableTestTreePathComponent(path) ||
       /[\x01-\x1f\x7f-\x9f]/.test(path) ||
       /[\p{Cf}\p{Zl}\p{Zp}]/u.test(path) ||
       /(?:^|[\\/])\.{1,2}(?=$|[\\/])/.test(path)) {
