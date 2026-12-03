@@ -1415,3 +1415,27 @@ test('recursive scanner refuses Windows drive-relative roots', () => {
     assert.doesNotThrow(() => validateNestedFilesystemTests(root, () => []));
   }
 });
+
+test('recursive scanner refuses mixed separators in drive-absolute roots', () => {
+  for (const root of [
+    'C:\\tests/sub', 'D:/tests\\sub',
+    'c:\\root/fixtures\\nested', 'Z:/root\\fixtures/sub',
+  ]) {
+    assert.equal(hasAmbiguousTestTreeSeparators(root), true);
+    let reads = 0;
+    let inspections = 0;
+    assert.throws(() => validateNestedFilesystemTests(root,
+      () => { reads++; return []; },
+      null, () => { inspections++; return null; }),
+    /Invalid test-tree UTF-8 path encoding/);
+    assert.equal(reads, 0);
+    assert.equal(inspections, 0);
+  }
+  for (const root of [
+    'C:\\tests\\sub', 'D:/tests/sub', 'c:\\root\\fixtures',
+    'Z:/root/fixtures', '/root/fixtures',
+  ]) {
+    assert.equal(hasAmbiguousTestTreeSeparators(root), false);
+    assert.doesNotThrow(() => validateNestedFilesystemTests(root, () => []));
+  }
+});
