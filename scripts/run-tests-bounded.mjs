@@ -470,6 +470,8 @@ export function hasAmbiguousTestTreeSeparators(path) {
   }
   const unc = path.startsWith('\\\\') || path.startsWith('//');
   const remainder = unc ? path.slice(2) : path;
+  // Keep the entire network path in the separator convention of its prefix.
+  if (unc && remainder.includes(path[0] === '/' ? '\\' : '/')) return true;
   // A UNC prefix must identify both a server and a share, never just a host.
   const uncSegments = unc ? remainder.split(/[\\/]/) : null;
   if (unc && (uncSegments.length < 2 || !uncSegments[0] || !uncSegments[1])) {
