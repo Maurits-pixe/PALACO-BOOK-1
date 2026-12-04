@@ -1976,3 +1976,46 @@ test('identity verification rejects matching but invalid numeric identities', ()
   assert.throws(() => verifyTestTreeFileIdentities(map(['file']), map(['file'])), /identity changed/);
   assert.throws(() => verifyTestRootIdentity(stat, invalid), /identity changed/);
 });
+
+test('legacy root and manifest validators pin symlink predicates before invoking type predicates', () => {
+  for (const kind of ['file', 'directory']) {
+    let calls = 0;
+    const metadata = {
+      nlink: 1,
+      isSymbolicLink() { calls++; return true; },
+      [kind === 'file' ? 'isFile' : 'isDirectory']() {
+        this.isSymbolicLink = () => false;
+        return true;
+      },
+    };
+    if (kind === 'file') {
+      assert.throws(() => validateDependencyManifestTypes(() => metadata), /not a singly linked regular file/);
+    } else {
+      assert.throws(() => validateTestDirectory(metadata), /not a regular directory/);
+    }
+    assert.equal(calls, 1);
+  }
+});
+
+test('legacy type validators reject nonboolean predicate results', () => {
+  for (const [ordinary, linked] of [[1, false], [true, 0], [true, undefined]]) {
+    assert.throws(() => validateTestDirectory({
+      isDirectory: () => ordinary, isSymbolicLink: () => linked,
+    }), /not a regular directory/);
+    assert.throws(() => validateDependencyManifestTypes(() => ({
+      isFile: () => ordinary, isSymbolicLink: () => linked, nlink: 1,
+    })), /not a singly linked regular file/);
+  }
+});
+
+test('legacy root and manifest predicates retain original receiver binding', () => {
+  const metadata = {
+    kind: 'file', nlink: 1,
+    isFile() { return this.kind === 'file'; },
+    isDirectory() { return this.kind === 'directory'; },
+    isSymbolicLink() { return this.kind === 'link'; },
+  };
+  assert.doesNotThrow(() => validateDependencyManifestTypes(() => metadata));
+  metadata.kind = 'directory';
+  assert.doesNotThrow(() => validateTestDirectory(metadata));
+});
