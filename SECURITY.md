@@ -1645,3 +1645,20 @@ symlink predicate and receiver-dependent predicate methods. The
 existing strict boolean and contradictory-type checks remain.
 This does not prevent filesystem replacement races. GO-13 remains
 DRAFT / HOLD / DENY; no merge or deployment.
+
+## Phase 125: Snapshot lstat filesystem-type predicate references
+
+CI #1059 succeeded on the phase-124 HEAD. The filesystem type
+validator now captures `isDirectory`, `isFile` and
+`isSymbolicLink` references exactly once from each lstat
+metadata object. It validates each captured reference and invokes
+the same function with the original receiver, preventing
+accessor-backed metadata from swapping a method between validation
+and use. An optional opposite-type predicate remains supported
+for older one-predicate test doubles.
+
+Regression tests cover swapped function getters, invalid first
+values, receiver binding and legacy compatibility. Strict boolean
+checks and contradictory type rejection remain enabled. This
+guards JavaScript metadata consistency, not filesystem TOCTOU.
+GO-13 remains DRAFT / HOLD / DENY.
