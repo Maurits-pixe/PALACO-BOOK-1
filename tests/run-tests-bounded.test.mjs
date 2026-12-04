@@ -1763,3 +1763,51 @@ test('Dirent predicate snapshots retain receiver binding', () => {
   assert.deepEqual(validateTestTreeEntryShape(entry),
     {directory: false, file: true, symbolicLink: false});
 });
+
+test('lstat predicate validation pins accessor-backed function references', () => {
+  const calls = { directory: 0, file: 0, link: 0 };
+  const stat = {
+    get isDirectory() {
+      calls.directory++;
+      return calls.directory === 1 ? () => false : () => true;
+    },
+    get isFile() {
+      calls.file++;
+      return calls.file === 1 ? () => true : () => false;
+    },
+    get isSymbolicLink() {
+      calls.link++;
+      return calls.link === 1 ? () => false : () => true;
+    },
+  };
+  assert.equal(validateTestTreeStatType(stat, 'file'), true);
+  assert.deepEqual(calls, { directory: 1, file: 1, link: 1 });
+});
+
+test('lstat predicate validator rejects invalid first accessor result', () => {
+  let reads = 0;
+  const stat = {
+    isFile: () => true,
+    get isSymbolicLink() {
+      reads++;
+      return reads === 1 ? 'false' : () => false;
+    },
+  };
+  assert.throws(() => validateTestTreeStatType(stat, 'file'),
+    /Invalid test-tree filesystem type metadata/);
+  assert.equal(reads, 1);
+});
+
+test('lstat type snapshots retain receiver and legacy one-predicate compatibility', () => {
+  const stat = {
+    kind: 'file',
+    isFile() { return this.kind === 'file'; },
+    isDirectory() { return this.kind === 'directory'; },
+    isSymbolicLink() { return this.kind === 'link'; },
+  };
+  assert.equal(validateTestTreeStatType(stat, 'file'), true);
+  assert.equal(validateTestTreeStatType(stat, 'directory'), false);
+  assert.equal(validateTestTreeStatType({
+    isFile: () => true, isSymbolicLink: () => false,
+  }, 'file'), true);
+});
