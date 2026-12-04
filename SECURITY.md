@@ -1614,3 +1614,19 @@ Regression tests cover the 128/129 boundary on POSIX, Windows drive
 and UNC paths, and an entry that crosses the limit during traversal.
 This is a defense-in-depth complexity limit, not a filesystem sandbox.
 GO-13 remains DRAFT / HOLD / DENY; no merge or deployment.
+
+## Phase 123: Pin each discovered directory-entry name once
+
+CI #1050 succeeded on the phase-122 HEAD. The scanner previously
+read `entry.name` for name validation, path construction and
+nested-test detection. A synthetic or accessor-backed Dirent could
+return different values on successive reads, breaking the binding
+between the checked name and the inspected path. The scanner now
+reads each name exactly once and reuses the validated local value
+at all subsequent decision points.
+
+Regression tests cover a mutable getter returning a different
+traversal path, bypass attempts against nested `.test.mjs` refusal,
+and an invalid first read failing before file inspection. This
+guards the scanner's in-process metadata semantics; it does not
+remove filesystem TOCTOU risks. GO-13 remains DRAFT / HOLD / DENY.
