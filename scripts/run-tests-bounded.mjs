@@ -554,11 +554,14 @@ export function validateNestedFilesystemTests(
     // Revalidate directory metadata just before enumerating each path.
     // Dirent alone cannot detect a parent replaced after its discovery.
     let entryMetadata = null;
+    let entryIdentity = null;
     if (inspectDirectory) {
       entryMetadata = inspectDirectory(directory);
       if (!validateTestTreeStatType(entryMetadata, 'directory')) {
         throw new Error('Test-tree directory became an unsafe filesystem entry');
       }
+      // Pin the original values before an observer can mutate its metadata.
+      entryIdentity = { dev: entryMetadata.dev, ino: entryMetadata.ino };
       if (onDirectory) onDirectory(directory, entryMetadata);
     }
     const seenNames = new Set();
@@ -594,12 +597,16 @@ export function validateNestedFilesystemTests(
             throw new Error('Test-tree regular file must have exactly one hard link');
           }
           if (onFile) {
+            const originalIdentity = {
+              dev: stat.dev, ino: stat.ino, nlink: stat.nlink,
+            };
             onFile(path, stat);
             // Reject a file swapped while its identity was being recorded.
             const exitStat = inspectFile(path);
             if (!validateTestTreeStatType(exitStat, 'file') ||
-                exitStat.nlink !== 1 || exitStat.dev !== stat.dev ||
-                exitStat.ino !== stat.ino) {
+                exitStat.nlink !== originalIdentity.nlink ||
+                exitStat.dev !== originalIdentity.dev ||
+                exitStat.ino !== originalIdentity.ino) {
               throw new Error('Test-tree file identity changed during inspection');
             }
           }
@@ -611,8 +618,8 @@ export function validateNestedFilesystemTests(
     if (inspectDirectory) {
       const exitMetadata = inspectDirectory(directory);
       if (!validateTestTreeStatType(exitMetadata, 'directory') ||
-          exitMetadata.dev !== entryMetadata.dev ||
-          exitMetadata.ino !== entryMetadata.ino) {
+          exitMetadata.dev !== entryIdentity.dev ||
+          exitMetadata.ino !== entryIdentity.ino) {
         throw new Error('Test-tree directory identity changed during enumeration');
       }
     }
