@@ -1662,3 +1662,18 @@ values, receiver binding and legacy compatibility. Strict boolean
 checks and contradictory type rejection remain enabled. This
 guards JavaScript metadata consistency, not filesystem TOCTOU.
 GO-13 remains DRAFT / HOLD / DENY.
+
+## Phase 126: Pin filesystem identities before observer callbacks
+
+CI #1063 succeeded on the phase-125 HEAD. In the recursive
+filesystem scanner, the initial device and inode numbers are now
+captured before invoking the directory or file observer callback.
+A callback can no longer mutate the original stat object and cause
+the exit comparison to read the replacement values as its baseline.
+The file hardlink count is captured in the same original snapshot.
+
+Regression tests exercise mutable initial directory/file metadata
+objects, an unchanged identity passing through callbacks, and the
+expected fail-closed errors when identity values change.
+This is in-process evidence integrity, not a complete defense
+against filesystem race conditions. GO-13 remains DRAFT / HOLD / DENY.
