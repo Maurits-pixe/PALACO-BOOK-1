@@ -1681,3 +1681,7 @@ against filesystem race conditions. GO-13 remains DRAFT / HOLD / DENY.
 ### Phase 127 — immutable test-tree recorder metadata snapshots
 
 The directory and file identity recorders read `dev` and `ino` once, and the file recorder also reads `nlink` once. Numeric validation and frozen identity storage use the same local values. Regression tests exercise changing getters and invalid initial inode values. This is scoped to the two recorders; other metadata readers and filesystem TOCTOU races are not eliminated. GO-13 remains HOLD / DENY; no merge or deployment.
+
+### Phase 128 — extended numeric identity snapshot integrity
+
+CI #1074 succeeded on phase 127. Five additional identity capture functions now validate and store a single local snapshot of numeric metadata (`dev`, `ino`, and `nlink` for regular files). Mandatory test identity values are frozen, consistent with the other capture functions. Two regression tests exercise all five functions with changing getters and invalid initial inode values. Earlier type and hard-link requirements remain. This is per-capture protection, not an atomic filesystem snapshot; verification-side readers and TOCTOU races remain outside the scope. New-head CI is pending verification. GO-13 HOLD / DENY; no merge or deployment.
