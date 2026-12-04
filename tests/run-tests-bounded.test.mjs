@@ -1609,3 +1609,37 @@ test('recursive scanner refuses Windows superscript device aliases in every name
     assert.doesNotThrow(() => validateTestTreePathLength('/root/' + safe + '/tests'));
   }
 });
+
+test('recursive scanner bounds complete root path components before filesystem access', () => {
+  const posix128 = '/' + Array(128).fill('a').join('/');
+  const posix129 = posix128 + '/a';
+  const drive128 = 'C:\\' + Array(128).fill('a').join('\\');
+  const drive129 = drive128 + '\\a';
+  const unc128 = '//server/share/' + Array(126).fill('a').join('/');
+  const unc129 = unc128 + '/a';
+  for (const root of [posix128, drive128, unc128]) {
+    assert.doesNotThrow(() => validateTestTreePathLength(root));
+    assert.doesNotThrow(() => validateNestedFilesystemTests(root, () => []));
+  }
+  for (const root of [posix129, drive129, unc129]) {
+    assert.ok(Buffer.byteLength(root, 'utf8') < 4095);
+    let reads = 0;
+    let stats = 0;
+    assert.throws(() => validateNestedFilesystemTests(root,
+      () => { reads++; return []; },
+      null, () => { stats++; return null; }),
+    /Test-tree path exceeds 128-component limit/);
+    assert.equal(reads, 0);
+    assert.equal(stats, 0);
+  }
+  const ordinary = (name) => ({
+    name, isDirectory: () => true, isFile: () => false,
+    isSymbolicLink: () => false,
+  });
+  let enumerations = 0;
+  assert.throws(() => validateNestedFilesystemTests(posix128,
+    () => { enumerations++; return [ordinary('a')]; }),
+  /Test-tree path exceeds 128-component limit/);
+  assert.equal(enumerations, 1);
+  assert.doesNotThrow(() => validateTestTreePathLength('/root/café/🚀'));
+});
