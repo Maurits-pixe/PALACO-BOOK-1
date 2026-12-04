@@ -1868,3 +1868,45 @@ test('recursive scanner preserves matching identities through callbacks', () => 
   assert.equal(directories, 1);
   assert.equal(files, 1);
 });
+
+test('test-tree identity recorders store exactly the validated getter values', () => {
+  for (const [record, kind] of [
+    [recordTestTreeDirectoryIdentity, 'directory'],
+    [recordTestTreeFileIdentity, 'file'],
+  ]) {
+    const reads = { dev: 0, ino: 0, nlink: 0 };
+    const metadata = {
+      isDirectory: () => kind === 'directory',
+      isFile: () => kind === 'file',
+      isSymbolicLink: () => false,
+      get dev() { return ++reads.dev === 1 ? 5 : -1; },
+      get ino() { return ++reads.ino === 1 ? 11 : 0; },
+      get nlink() { return ++reads.nlink === 1 ? 1 : 2; },
+    };
+    const identities = new Map();
+    record(identities, '/root/entry', metadata);
+    assert.deepEqual(identities.get('/root/entry'), { dev: 5, ino: 11 });
+    assert.ok(Object.isFrozen(identities.get('/root/entry')));
+    assert.deepEqual(reads, { dev: 1, ino: 1, nlink: kind === 'file' ? 1 : 0 });
+  }
+});
+
+test('test-tree identity recorders reject invalid initial getter values without recording', () => {
+  for (const [record, kind] of [
+    [recordTestTreeDirectoryIdentity, 'directory'],
+    [recordTestTreeFileIdentity, 'file'],
+  ]) {
+    let reads = 0;
+    const metadata = {
+      isDirectory: () => kind === 'directory',
+      isFile: () => kind === 'file',
+      isSymbolicLink: () => false,
+      dev: 5, nlink: 1,
+      get ino() { return ++reads === 1 ? 0 : 11; },
+    };
+    const identities = new Map();
+    assert.throws(() => record(identities, '/root/entry', metadata), /Cannot pin test-tree/);
+    assert.equal(reads, 1);
+    assert.equal(identities.size, 0);
+  }
+});
