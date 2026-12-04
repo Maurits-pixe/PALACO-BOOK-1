@@ -1955,3 +1955,24 @@ test('additional identity capture functions reject invalid first inode readings'
   assert.throws(() => captureMandatoryTestIdentities([{ name: 'a.test.mjs' }], () => make('file')), /Cannot pin/);
   assert.throws(() => captureTestRootIdentity(make('directory')), /Cannot pin/);
 });
+
+test('root identity verification never re-reads validated expected values', () => {
+  let reads = 0;
+  const expected = { dev: 5, get ino() { return ++reads === 1 ? 11 : 99; } };
+  const stat = { dev: 5, ino: 11, isDirectory: () => true, isSymbolicLink: () => false };
+  assert.doesNotThrow(() => verifyTestRootIdentity(stat, expected));
+  assert.equal(reads, 1);
+});
+
+test('identity verification rejects matching but invalid numeric identities', () => {
+  const invalid = { dev: -1, ino: 0 };
+  const stat = { ...invalid, nlink: 1, isFile: () => true, isDirectory: () => true, isSymbolicLink: () => false };
+  const map = (paths) => new Map(paths.map(path => [path, invalid]));
+  assert.throws(() => verifyDependencyManifestIdentities(() => stat, map(DEPENDENCY_MANIFEST_PATHS)), /identity changed/);
+  assert.throws(() => verifySecurityDirectoryIdentities(() => stat, map(SECURITY_DIRECTORY_PATHS)), /identity changed/);
+  assert.throws(() => verifySecuritySourceIdentities(['scripts/example.mjs'], () => stat, map(['scripts/example.mjs'])), /identity changed/);
+  assert.throws(() => verifyMandatoryTestIdentities([{ name: 'a.test.mjs' }], () => stat, map(['a.test.mjs'])), /identity changed/);
+  assert.throws(() => verifyTestTreeDirectoryIdentities(map(['root']), map(['root'])), /identity changed/);
+  assert.throws(() => verifyTestTreeFileIdentities(map(['file']), map(['file'])), /identity changed/);
+  assert.throws(() => verifyTestRootIdentity(stat, invalid), /identity changed/);
+});
