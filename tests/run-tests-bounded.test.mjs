@@ -1706,3 +1706,60 @@ test('recursive scanner refuses a malformed first accessor name before inspectio
   assert.equal(nameReads, 1);
   assert.equal(inspections, 0);
 });
+
+test('recursive scanner snapshots accessor-backed Dirent type predicate functions', () => {
+  const calls = { directory: 0, file: 0, symbolic: 0 };
+  const entry = {
+    name: 'safe.json',
+    get isDirectory() {
+      calls.directory++;
+      return calls.directory === 1 ? () => false : () => true;
+    },
+    get isFile() {
+      calls.file++;
+      return calls.file === 1 ? () => true : () => false;
+    },
+    get isSymbolicLink() {
+      calls.symbolic++;
+      return calls.symbolic === 1 ? () => false : () => true;
+    },
+  };
+  let inspected = 0;
+  const stat = { isFile: () => true, isSymbolicLink: () => false,
+    nlink: 1, dev: 2, ino: 11 };
+  assert.doesNotThrow(() => validateNestedFilesystemTests('/root',
+    () => [entry], () => { inspected++; return stat; }));
+  assert.deepEqual(calls, { directory: 1, file: 1, symbolic: 1 });
+  assert.equal(inspected, 1);
+});
+
+test('recursive scanner refuses accessor-supplied invalid predicate on first read', () => {
+  let reads = 0;
+  let inspected = 0;
+  const entry = {
+    name: 'safe.json',
+    isDirectory: () => false,
+    isFile: () => true,
+    get isSymbolicLink() {
+      reads++;
+      return reads === 1 ? true : () => false;
+    },
+  };
+  assert.throws(() => validateNestedFilesystemTests('/root', () => [entry],
+    () => { inspected++; return null; }),
+  /Invalid test-tree directory entry type metadata/);
+  assert.equal(reads, 1);
+  assert.equal(inspected, 0);
+});
+
+test('Dirent predicate snapshots retain receiver binding', () => {
+  const entry = {
+    name: 'safe.json',
+    fileTag: 'regular',
+    isDirectory() { return this.fileTag === 'directory'; },
+    isFile() { return this.fileTag === 'regular'; },
+    isSymbolicLink() { return this.fileTag === 'symlink'; },
+  };
+  assert.deepEqual(validateTestTreeEntryShape(entry),
+    {directory: false, file: true, symbolicLink: false});
+});
