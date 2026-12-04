@@ -554,8 +554,10 @@ export function validateNestedFilesystemTests(
     for (const entry of readEntries(directory)) {
       inspected += 1;
       if (inspected > 10000) throw new Error('Nested tests scan exceeded entry limit');
-      validateTestTreeEntryName(entry?.name, seenNames);
-      const childPath = join(directory, entry.name);
+      // Read the potentially accessor-backed name once; use that validated value.
+      const name = entry?.name;
+      validateTestTreeEntryName(name, seenNames);
+      const childPath = join(directory, name);
       validateTestTreePathLength(childPath);
       const entryType = validateTestTreeEntryShape(entry);
       // Links can conceal test sources outside the examined tree.
@@ -569,7 +571,7 @@ export function validateNestedFilesystemTests(
         throw new Error('Special filesystem entries under tests are not approved');
       } else {
         if (depth > 0 &&
-            (entry.name.endsWith('.test.mjs') || entry.name.endsWith('.test.ts'))) {
+            (name.endsWith('.test.mjs') || name.endsWith('.test.ts'))) {
           throw new Error('Nested filesystem test files are not approved');
         }
         if (inspectFile) {
