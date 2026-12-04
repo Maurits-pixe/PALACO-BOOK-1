@@ -1584,3 +1584,18 @@ check encoding-error priority without a separate component error.
 
 No production security checks were loosened. GO-13 remains
 DRAFT / HOLD / DENY; no merge or deployment.
+
+## Phase 121: Recognize Windows superscript device aliases
+
+CI #1040 succeeded on the phase-120 HEAD. Reserved Windows device
+names include the superscript digits ¹, ² and ³ for COM and LPT
+aliases, not only ASCII digits 1 through 9. The scanner now blocks
+these spellings (including names with extensions) consistently
+in discovered directory entries, supplied parent directories, and
+UNC server/share components. Regression tests verify refusal
+before metadata inspection or enumeration, and preserve harmless
+names such as COM10 and COM⁴.
+
+The policy is conservative cross-platform filename validation,
+not a filesystem sandbox or a claim that every OS resolves
+these aliases identically. GO-13 remains DRAFT / HOLD / DENY.
