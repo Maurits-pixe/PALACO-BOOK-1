@@ -519,6 +519,13 @@ export function validateTestTreePathLength(path) {
   if (Buffer.byteLength(path, 'utf8') > 4095) {
     throw new Error('Test-tree UTF-8 path exceeds 4095-byte limit');
   }
+  // The scan's depth limit starts at the supplied root, not its ancestors.
+  // Bound those ancestors as well to avoid unbounded path nesting.
+  const pathWithoutDrive = /^[A-Za-z]:[\\/]/.test(path) ? path.slice(2) : path;
+  const components = pathWithoutDrive.split(/[\\/]/).filter(Boolean);
+  if (components.length > 128) {
+    throw new Error('Test-tree path exceeds 128-component limit');
+  }
 }
 
 // Recursively inspect real subdirectories; never traverse symlink targets.
