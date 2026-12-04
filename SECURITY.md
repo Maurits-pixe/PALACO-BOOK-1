@@ -1685,3 +1685,7 @@ The directory and file identity recorders read `dev` and `ino` once, and the fil
 ### Phase 128 — extended numeric identity snapshot integrity
 
 CI #1074 succeeded on phase 127. Five additional identity capture functions now validate and store a single local snapshot of numeric metadata (`dev`, `ino`, and `nlink` for regular files). Mandatory test identity values are frozen, consistent with the other capture functions. Two regression tests exercise all five functions with changing getters and invalid initial inode values. Earlier type and hard-link requirements remain. This is per-capture protection, not an atomic filesystem snapshot; verification-side readers and TOCTOU races remain outside the scope. New-head CI is pending verification. GO-13 HOLD / DENY; no merge or deployment.
+
+### Phase 129 — verification-side numeric identity snapshots
+
+Seven identity verifiers now compare fixed local numeric values and reject invalid expected device/inode pairs even when observed values match. Root verification no longer rereads expected accessors after validation. Two regressions cover changing expected getters and matching invalid identities. This does not establish atomic filesystem snapshots or eliminate TOCTOU races. Phase 128 CI #1080 was pending at the start of this phase; no new-head CI success is asserted. GO-13 HOLD / DENY; no merge or deployment.
