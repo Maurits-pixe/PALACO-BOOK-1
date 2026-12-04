@@ -406,23 +406,30 @@ export function validateTestTreeEntryName(name, seenNames) {
 
 // Guard against incomplete or contradictory directory-entry metadata.
 export function validateTestTreeEntryShape(entry) {
-  if (!entry || typeof entry !== 'object' ||
-      typeof entry.isDirectory !== 'function' ||
-      typeof entry.isFile !== 'function' ||
-      (entry.isSymbolicLink !== undefined &&
-       typeof entry.isSymbolicLink !== 'function')) {
+  if (!entry || typeof entry !== 'object') {
     throw new Error('Invalid test-tree directory entry type metadata');
   }
-  const directory = entry.isDirectory();
-  const file = entry.isFile();
+  // Snapshot accessor-backed predicate references before checking or invoking.
+  // Never validate one function only to invoke a different getter result.
+  const isDirectory = entry.isDirectory;
+  const isFile = entry.isFile;
+  const isSymbolicLink = entry.isSymbolicLink;
+  if (typeof isDirectory !== 'function' ||
+      typeof isFile !== 'function' ||
+      (isSymbolicLink !== undefined &&
+       typeof isSymbolicLink !== 'function')) {
+    throw new Error('Invalid test-tree directory entry type metadata');
+  }
+  const directory = isDirectory.call(entry);
+  const file = isFile.call(entry);
   if (typeof directory !== 'boolean' || typeof file !== 'boolean' ||
       (directory && file)) {
     throw new Error('Contradictory test-tree directory entry type metadata');
   }
   // An absent symlink method is permitted for legacy synthetic entries;
   // if it exists, its result must be a strict boolean, never a truthy alias.
-  const symbolicLink = typeof entry.isSymbolicLink === 'function'
-    ? entry.isSymbolicLink() : false;
+  const symbolicLink = isSymbolicLink === undefined
+    ? false : isSymbolicLink.call(entry);
   if (typeof symbolicLink !== 'boolean') {
     throw new Error('Invalid test-tree symbolic-link type metadata');
   }
