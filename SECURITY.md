@@ -1677,3 +1677,7 @@ objects, an unchanged identity passing through callbacks, and the
 expected fail-closed errors when identity values change.
 This is in-process evidence integrity, not a complete defense
 against filesystem race conditions. GO-13 remains DRAFT / HOLD / DENY.
+
+### Phase 127 — immutable test-tree recorder metadata snapshots
+
+The directory and file identity recorders read `dev` and `ino` once, and the file recorder also reads `nlink` once. Numeric validation and frozen identity storage use the same local values. Regression tests exercise changing getters and invalid initial inode values. This is scoped to the two recorders; other metadata readers and filesystem TOCTOU races are not eliminated. GO-13 remains HOLD / DENY; no merge or deployment.
