@@ -1643,3 +1643,66 @@ test('recursive scanner bounds complete root path components before filesystem a
   assert.equal(enumerations, 1);
   assert.doesNotThrow(() => validateTestTreePathLength('/root/café/🚀'));
 });
+
+test('recursive scanner snapshots accessor-backed entry names exactly once', () => {
+  let nameReads = 0;
+  let observedPath = null;
+  const entry = {
+    get name() {
+      nameReads++;
+      return nameReads === 1 ? 'safe.json' : '../unsafe.test.mjs';
+    },
+    isDirectory: () => false,
+    isFile: () => true,
+    isSymbolicLink: () => false,
+  };
+  const stat = { isFile: () => true, isSymbolicLink: () => false,
+    nlink: 1, dev: 2, ino: 11 };
+  assert.doesNotThrow(() => validateNestedFilesystemTests('/root',
+    () => [entry],
+    (path) => { observedPath = path; return stat; }));
+  assert.equal(nameReads, 1);
+  assert.equal(observedPath, '/root/safe.json');
+});
+
+test('recursive scanner cannot bypass nested test detection through mutable name getter', () => {
+  let nameReads = 0;
+  let inspections = 0;
+  const entry = {
+    get name() {
+      nameReads++;
+      return nameReads === 1 ? 'hidden.test.mjs' : 'safe.json';
+    },
+    isDirectory: () => false,
+    isFile: () => true,
+    isSymbolicLink: () => false,
+  };
+  assert.throws(() => validateNestedFilesystemTests('/root',
+    (directory) => directory === '/root'
+      ? [{name: 'nested', isDirectory: () => true, isFile: () => false,
+          isSymbolicLink: () => false}]
+      : [entry],
+    () => { inspections++; return null; }),
+  /Nested filesystem test files are not approved/);
+  assert.equal(nameReads, 1);
+  assert.equal(inspections, 0);
+});
+
+test('recursive scanner refuses a malformed first accessor name before inspection', () => {
+  let nameReads = 0;
+  let inspections = 0;
+  const entry = {
+    get name() {
+      nameReads++;
+      return nameReads === 1 ? '../bad' : 'safe.json';
+    },
+    isDirectory: () => false,
+    isFile: () => true,
+    isSymbolicLink: () => false,
+  };
+  assert.throws(() => validateNestedFilesystemTests('/root',
+    () => [entry], () => { inspections++; return null; }),
+  /Invalid or duplicate test-tree directory entry/);
+  assert.equal(nameReads, 1);
+  assert.equal(inspections, 0);
+});
