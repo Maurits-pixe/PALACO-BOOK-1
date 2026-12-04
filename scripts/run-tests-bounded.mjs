@@ -38,11 +38,19 @@ export const DEPENDENCY_MANIFEST_PATHS = Object.freeze([
   'package-lock.json',
 ]);
 
+// Capture required type predicates before invoking either one.
+function validatePinnedStatPredicates(metadata, kind) {
+  if (!metadata) return false;
+  const predicate = kind === 'file' ? metadata.isFile : metadata.isDirectory;
+  const symbolic = metadata.isSymbolicLink;
+  if (typeof predicate !== 'function' || typeof symbolic !== 'function') return false;
+  return predicate.call(metadata) === true && symbolic.call(metadata) === false;
+}
+
 export function validateDependencyManifestTypes(inspect) {
   for (const path of DEPENDENCY_MANIFEST_PATHS) {
     const metadata = inspect(path);
-    if (!metadata || !metadata.isFile() ||
-        metadata.isSymbolicLink() || metadata.nlink !== 1) {
+    if (!validatePinnedStatPredicates(metadata, 'file') || metadata.nlink !== 1) {
       throw new Error('Dependency manifest is not a singly linked regular file: ' + path);
     }
   }
@@ -53,7 +61,7 @@ export function captureDependencyManifestIdentities(inspect) {
   const identities = new Map();
   for (const path of DEPENDENCY_MANIFEST_PATHS) {
     const stat = inspect(path);
-    if (!stat || !stat.isFile() || stat.isSymbolicLink()) {
+    if (!validatePinnedStatPredicates(stat, 'file')) {
       throw new Error('Cannot pin dependency manifest identity: ' + path);
     }
     const { dev, ino, nlink } = stat;
@@ -74,7 +82,7 @@ export function verifyDependencyManifestIdentities(inspect, identities) {
   for (const path of DEPENDENCY_MANIFEST_PATHS) {
     const expected = identities.get(path);
     const stat = inspect(path);
-    if (!expected || !stat || !stat.isFile() || stat.isSymbolicLink()) {
+    if (!expected || !validatePinnedStatPredicates(stat, 'file')) {
       throw new Error('Dependency manifest identity changed: ' + path);
     }
     const { dev, ino, nlink } = stat;
@@ -102,12 +110,12 @@ export function validateSecuritySourceTypes(paths, inspect) {
     const parts = path.split('/');
     for (let i = 1; i < parts.length; i++) {
       const parent = inspect(parts.slice(0, i).join('/'));
-      if (!parent || !parent.isDirectory() || parent.isSymbolicLink()) {
+      if (!validatePinnedStatPredicates(parent, 'directory')) {
         throw new Error('Security source parent is not a regular directory');
       }
     }
     const file = inspect(path);
-    if (!file || !file.isFile() || file.isSymbolicLink() || file.nlink !== 1) {
+    if (!validatePinnedStatPredicates(file, 'file') || file.nlink !== 1) {
       throw new Error('Tracked security source is not a singly linked regular file');
     }
   }
@@ -124,7 +132,7 @@ export function captureSecurityDirectoryIdentities(inspect) {
   const identities = new Map();
   for (const path of SECURITY_DIRECTORY_PATHS) {
     const stat = inspect(path);
-    if (!stat || !stat.isDirectory() || stat.isSymbolicLink()) {
+    if (!validatePinnedStatPredicates(stat, 'directory')) {
       throw new Error('Cannot pin security directory identity: ' + path);
     }
     const { dev, ino } = stat;
@@ -145,7 +153,7 @@ export function verifySecurityDirectoryIdentities(inspect, identities) {
   for (const path of SECURITY_DIRECTORY_PATHS) {
     const expected = identities.get(path);
     const stat = inspect(path);
-    if (!expected || !stat || !stat.isDirectory() || stat.isSymbolicLink()) {
+    if (!expected || !validatePinnedStatPredicates(stat, 'directory')) {
       throw new Error('Security directory identity changed: ' + path);
     }
     const { dev, ino } = stat;
@@ -167,7 +175,7 @@ export function captureSecuritySourceIdentities(paths, inspect) {
   const identities = new Map();
   for (const path of paths) {
     const stat = inspect(path);
-    if (!stat || !stat.isFile() || stat.isSymbolicLink()) {
+    if (!validatePinnedStatPredicates(stat, 'file')) {
       throw new Error('Cannot pin tracked security source identity: ' + path);
     }
     const { dev, ino, nlink } = stat;
@@ -189,7 +197,7 @@ export function verifySecuritySourceIdentities(paths, inspect, identities) {
   for (const path of paths) {
     const original = identities.get(path);
     const stat = inspect(path);
-    if (!original || !stat || !stat.isFile() || stat.isSymbolicLink()) {
+    if (!original || !validatePinnedStatPredicates(stat, 'file')) {
       throw new Error('Tracked security source identity changed: ' + path);
     }
     const { dev, ino, nlink } = stat;
@@ -290,7 +298,7 @@ function readTrackedTestPaths() {
 // Pin the real device and inode of every scanned test directory.
 export function recordTestTreeDirectoryIdentity(identities, path, metadata) {
   if (!(identities instanceof Map) || typeof path !== 'string' ||
-      !metadata || !metadata.isDirectory() || metadata.isSymbolicLink() || identities.has(path)) {
+      !validatePinnedStatPredicates(metadata, 'directory') || identities.has(path)) {
     throw new Error('Cannot pin test-tree directory identity: ' + path);
   }
   const { dev, ino } = metadata;
@@ -323,7 +331,7 @@ export function verifyTestTreeDirectoryIdentities(expected, observed) {
 // Keep ordinary fixture files anchored to the initial test-tree inventory.
 export function recordTestTreeFileIdentity(identities, path, metadata) {
   if (!(identities instanceof Map) || typeof path !== 'string' ||
-      !metadata || !metadata.isFile() || metadata.isSymbolicLink() || identities.has(path)) {
+      !validatePinnedStatPredicates(metadata, 'file') || identities.has(path)) {
     throw new Error('Cannot pin test-tree file identity: ' + path);
   }
   const { dev, ino, nlink } = metadata;
@@ -675,7 +683,7 @@ export function validateNestedFilesystemTests(
 export function validateTestFileTypes(planned, inspect) {
   for (const { name } of planned) {
     const metadata = inspect(name);
-    if (!metadata || !metadata.isFile() || metadata.isSymbolicLink()) {
+    if (!validatePinnedStatPredicates(metadata, 'file')) {
       throw new Error('Test entry is not a regular file: ' + name);
     }
     if (metadata.nlink !== 1) {
@@ -690,7 +698,7 @@ export function captureMandatoryTestIdentities(planned, inspect) {
   const identities = new Map();
   for (const { name } of planned) {
     const stat = inspect(name);
-    if (!stat || !stat.isFile() || stat.isSymbolicLink()) {
+    if (!validatePinnedStatPredicates(stat, 'file')) {
       throw new Error('Cannot pin mandatory test file identity: ' + name);
     }
     const { dev, ino, nlink } = stat;
@@ -713,7 +721,7 @@ export function verifyMandatoryTestIdentities(planned, inspect, identities) {
   for (const { name } of planned) {
     const expected = identities.get(name);
     const stat = inspect(name);
-    if (!expected || !stat || !stat.isFile() || stat.isSymbolicLink()) {
+    if (!expected || !validatePinnedStatPredicates(stat, 'file')) {
       throw new Error('Mandatory test file identity changed: ' + name);
     }
     const { dev, ino, nlink } = stat;
@@ -728,7 +736,7 @@ export function verifyMandatoryTestIdentities(planned, inspect, identities) {
 
 // The tests directory itself must not redirect discovery through a symlink.
 export function validateTestDirectory(metadata) {
-  if (!metadata || !metadata.isDirectory() || metadata.isSymbolicLink()) {
+  if (!validatePinnedStatPredicates(metadata, 'directory')) {
     throw new Error('Tests root is not a regular directory');
   }
 }
