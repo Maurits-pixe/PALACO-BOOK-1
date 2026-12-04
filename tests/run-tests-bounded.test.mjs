@@ -1582,3 +1582,30 @@ test('whole-path byte budget remains independent of per-component limits', () =>
     }
   }
 });
+
+test('recursive scanner refuses Windows superscript device aliases in every name context', () => {
+  const aliases = ['COM¹', 'COM²', 'COM³', 'LPT¹', 'LPT²', 'LPT³',
+    'com¹.txt', 'lpt³.log'];
+  for (const name of aliases) {
+    assert.throws(() => validateTestTreeEntryName(name, new Set()),
+      /Invalid or duplicate test-tree directory entry/);
+    const roots = ['/root/' + name + '/tests',
+      'C:\\Users\\' + name + '\\tests',
+      '//server/' + name + '/tests',
+      '//' + name + '/share/tests'];
+    for (const root of roots) {
+      let reads = 0;
+      let stats = 0;
+      assert.throws(() => validateNestedFilesystemTests(root,
+        () => { reads++; return []; },
+        null, () => { stats++; return null; }),
+      /Invalid test-tree UTF-8 path encoding/);
+      assert.equal(reads, 0);
+      assert.equal(stats, 0);
+    }
+  }
+  for (const safe of ['COM⁴', 'LPT⁴', 'COM10', 'LPT10', 'COMx']) {
+    assert.doesNotThrow(() => validateTestTreeEntryName(safe, new Set()));
+    assert.doesNotThrow(() => validateTestTreePathLength('/root/' + safe + '/tests'));
+  }
+});
