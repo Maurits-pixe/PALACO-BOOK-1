@@ -1910,3 +1910,48 @@ test('test-tree identity recorders reject invalid initial getter values without 
     assert.equal(identities.size, 0);
   }
 });
+
+test('all additional identity capture functions pin validated numeric getter values', () => {
+  const cases = [
+    ['dependency', (make) => [...captureDependencyManifestIdentities(() => make('file')).values()], 'file'],
+    ['security directory', (make) => [...captureSecurityDirectoryIdentities(() => make('directory')).values()], 'directory'],
+    ['security source', (make) => [...captureSecuritySourceIdentities(['scripts/example.mjs'], (path) => make(path === 'scripts' ? 'directory' : 'file')).values()], 'file'],
+    ['mandatory test', (make) => [...captureMandatoryTestIdentities([{ name: 'a.test.mjs' }], () => make('file')).values()], 'file'],
+    ['test root', (make) => [captureTestRootIdentity(make('directory'))], 'directory'],
+  ];
+  for (const [label, capture] of cases) {
+    const make = (kind) => {
+      let devReads = 0, inoReads = 0, linkReads = 0;
+      return {
+        isFile: () => kind === 'file',
+        isDirectory: () => kind === 'directory',
+        isSymbolicLink: () => false,
+        get dev() { return ++devReads === 1 ? 5 : -1; },
+        get ino() { return ++inoReads === 1 ? 11 : 0; },
+        get nlink() { return ++linkReads === 1 ? 1 : 2; },
+      };
+    };
+    for (const identity of capture(make)) {
+      assert.deepEqual(identity, { dev: 5, ino: 11 }, label);
+      assert.ok(Object.isFrozen(identity), label);
+    }
+  }
+});
+
+test('additional identity capture functions reject invalid first inode readings', () => {
+  const make = (kind) => {
+    let reads = 0;
+    return {
+      isFile: () => kind === 'file',
+      isDirectory: () => kind === 'directory',
+      isSymbolicLink: () => false,
+      dev: 5, nlink: 1,
+      get ino() { return ++reads === 1 ? 0 : 11; },
+    };
+  };
+  assert.throws(() => captureDependencyManifestIdentities(() => make('file')), /Cannot pin/);
+  assert.throws(() => captureSecurityDirectoryIdentities(() => make('directory')), /Cannot pin/);
+  assert.throws(() => captureSecuritySourceIdentities(['scripts/example.mjs'], (path) => make(path === 'scripts' ? 'directory' : 'file')), /Cannot pin/);
+  assert.throws(() => captureMandatoryTestIdentities([{ name: 'a.test.mjs' }], () => make('file')), /Cannot pin/);
+  assert.throws(() => captureTestRootIdentity(make('directory')), /Cannot pin/);
+});
