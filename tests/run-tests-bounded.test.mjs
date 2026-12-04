@@ -1811,3 +1811,60 @@ test('lstat type snapshots retain receiver and legacy one-predicate compatibilit
     isFile: () => true, isSymbolicLink: () => false,
   }, 'file'), true);
 });
+
+test('recursive scanner pins directory identity before mutating observer callback', () => {
+  const stat = {
+    dev: 5, ino: 11,
+    isDirectory: () => true, isFile: () => false,
+    isSymbolicLink: () => false,
+  };
+  let inspections = 0;
+  assert.throws(() => validateNestedFilesystemTests('/root',
+    () => [],
+    null, () => { inspections++; return stat; },
+    (_path, metadata) => { metadata.ino = 99; }),
+  /Test-tree directory identity changed during enumeration/);
+  assert.equal(inspections, 2);
+});
+
+test('recursive scanner pins file identity before mutating observer callback', () => {
+  const stat = {
+    dev: 5, ino: 11, nlink: 1,
+    isFile: () => true, isDirectory: () => false,
+    isSymbolicLink: () => false,
+  };
+  const entry = {
+    name: 'safe.json',
+    isDirectory: () => false, isFile: () => true,
+    isSymbolicLink: () => false,
+  };
+  let inspections = 0;
+  assert.throws(() => validateNestedFilesystemTests('/root',
+    () => [entry],
+    () => { inspections++; return stat; },
+    null, null, (_path, metadata) => { metadata.ino = 99; }),
+  /Test-tree file identity changed during inspection/);
+  assert.equal(inspections, 2);
+});
+
+test('recursive scanner preserves matching identities through callbacks', () => {
+  const entry = {
+    name: 'safe.json', isDirectory: () => false,
+    isFile: () => true, isSymbolicLink: () => false,
+  };
+  const dir = {
+    dev: 5, ino: 10, isDirectory: () => true,
+    isFile: () => false, isSymbolicLink: () => false,
+  };
+  const file = {
+    dev: 5, ino: 11, nlink: 1, isDirectory: () => false,
+    isFile: () => true, isSymbolicLink: () => false,
+  };
+  let directories = 0;
+  let files = 0;
+  assert.doesNotThrow(() => validateNestedFilesystemTests('/root',
+    () => [entry], () => file, () => dir,
+    () => { directories++; }, () => { files++; }));
+  assert.equal(directories, 1);
+  assert.equal(files, 1);
+});
