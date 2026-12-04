@@ -1630,3 +1630,18 @@ traversal path, bypass attempts against nested `.test.mjs` refusal,
 and an invalid first read failing before file inspection. This
 guards the scanner's in-process metadata semantics; it does not
 remove filesystem TOCTOU risks. GO-13 remains DRAFT / HOLD / DENY.
+
+## Phase 124: Snapshot Dirent type predicate references once
+
+CI #1054 succeeded on the phase-123 HEAD. The scanner now reads each
+Dirent type predicate (`isDirectory`, `isFile` and optional
+`isSymbolicLink`) once, validates the captured function reference,
+and invokes that same reference with the original receiver.
+This prevents accessor-backed metadata from returning a safe
+predicate during validation and a different predicate during use.
+
+Regression tests cover mutable getters, a first-read invalid
+symlink predicate and receiver-dependent predicate methods. The
+existing strict boolean and contradictory-type checks remain.
+This does not prevent filesystem replacement races. GO-13 remains
+DRAFT / HOLD / DENY; no merge or deployment.
