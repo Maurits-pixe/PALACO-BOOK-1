@@ -263,12 +263,15 @@ function readTrackedTestPaths() {
 // Pin the real device and inode of every scanned test directory.
 export function recordTestTreeDirectoryIdentity(identities, path, metadata) {
   if (!(identities instanceof Map) || typeof path !== 'string' ||
-      !metadata || !metadata.isDirectory() || metadata.isSymbolicLink() ||
-      !Number.isSafeInteger(metadata.dev) || !Number.isSafeInteger(metadata.ino) ||
-      metadata.dev < 0 || metadata.ino <= 0 || identities.has(path)) {
+      !metadata || !metadata.isDirectory() || metadata.isSymbolicLink() || identities.has(path)) {
     throw new Error('Cannot pin test-tree directory identity: ' + path);
   }
-  identities.set(path, Object.freeze({ dev: metadata.dev, ino: metadata.ino }));
+  const { dev, ino } = metadata;
+  if (!Number.isSafeInteger(dev) || !Number.isSafeInteger(ino) ||
+      dev < 0 || ino <= 0) {
+    throw new Error('Cannot pin test-tree directory identity: ' + path);
+  }
+  identities.set(path, Object.freeze({ dev, ino }));
 }
 
 export function verifyTestTreeDirectoryIdentities(expected, observed) {
@@ -287,13 +290,15 @@ export function verifyTestTreeDirectoryIdentities(expected, observed) {
 // Keep ordinary fixture files anchored to the initial test-tree inventory.
 export function recordTestTreeFileIdentity(identities, path, metadata) {
   if (!(identities instanceof Map) || typeof path !== 'string' ||
-      !metadata || !metadata.isFile() || metadata.isSymbolicLink() ||
-      metadata.nlink !== 1 || !Number.isSafeInteger(metadata.dev) ||
-      !Number.isSafeInteger(metadata.ino) || metadata.dev < 0 ||
-      metadata.ino <= 0 || identities.has(path)) {
+      !metadata || !metadata.isFile() || metadata.isSymbolicLink() || identities.has(path)) {
     throw new Error('Cannot pin test-tree file identity: ' + path);
   }
-  identities.set(path, Object.freeze({ dev: metadata.dev, ino: metadata.ino }));
+  const { dev, ino, nlink } = metadata;
+  if (nlink !== 1 || !Number.isSafeInteger(dev) || !Number.isSafeInteger(ino) ||
+      dev < 0 || ino <= 0) {
+    throw new Error('Cannot pin test-tree file identity: ' + path);
+  }
+  identities.set(path, Object.freeze({ dev, ino }));
 }
 
 export function verifyTestTreeFileIdentities(expected, observed) {
