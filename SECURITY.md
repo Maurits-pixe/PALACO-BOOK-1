@@ -1689,3 +1689,7 @@ CI #1074 succeeded on phase 127. Five additional identity capture functions now 
 ### Phase 129 — verification-side numeric identity snapshots
 
 Seven identity verifiers now compare fixed local numeric values and reject invalid expected device/inode pairs even when observed values match. Root verification no longer rereads expected accessors after validation. Two regressions cover changing expected getters and matching invalid identities. This does not establish atomic filesystem snapshots or eliminate TOCTOU races. Phase 128 CI #1080 was pending at the start of this phase; no new-head CI success is asserted. GO-13 HOLD / DENY; no merge or deployment.
+
+### Phase 130 — required stat predicate reference integrity
+
+CI #1086 succeeded on phase 129. Fifteen legacy stat type checks now use a shared validator that captures both required predicate references before invocation, preserves the original receiver and accepts only literal true for the required type and literal false for symlink status. Three regression tests cover callback replacement, nonboolean results and receiver binding. Existing legacy single-type compatibility is retained; the stricter recursive scanner continues to check contradictory opposite-type predicates separately. This does not prevent arbitrary callback side effects or filesystem TOCTOU races. GO-13 HOLD / DENY; no merge or deployment.
