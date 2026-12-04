@@ -438,25 +438,29 @@ export function validateTestTreeEntryShape(entry) {
 
 // Require unambiguous lstat file-kind checks before accepting tree entries.
 export function validateTestTreeStatType(metadata, kind) {
-  const predicate = kind === 'directory' ? 'isDirectory' : 'isFile';
-  if ((kind !== 'directory' && kind !== 'file') || !metadata ||
-      typeof metadata[predicate] !== 'function' ||
-      typeof metadata.isSymbolicLink !== 'function') {
+  if ((kind !== 'directory' && kind !== 'file') || !metadata) {
     throw new Error('Invalid test-tree filesystem type metadata');
   }
-  const ordinary = metadata[predicate]();
-  const linked = metadata.isSymbolicLink();
+  // Pin references from accessor-backed stat objects before validating them.
+  const isDirectory = metadata.isDirectory;
+  const isFile = metadata.isFile;
+  const isSymbolicLink = metadata.isSymbolicLink;
+  const predicate = kind === 'directory' ? isDirectory : isFile;
+  const opposite = kind === 'directory' ? isFile : isDirectory;
+  if (typeof predicate !== 'function' ||
+      typeof isSymbolicLink !== 'function' ||
+      (opposite !== undefined && typeof opposite !== 'function')) {
+    throw new Error('Invalid test-tree filesystem type metadata');
+  }
+  const ordinary = predicate.call(metadata);
+  const linked = isSymbolicLink.call(metadata);
   if (typeof ordinary !== 'boolean' || typeof linked !== 'boolean') {
     throw new Error('Invalid test-tree filesystem type metadata');
   }
   // Real fs.Stats exposes both predicates. Reject contradictory identities;
   // retain compatibility with older single-predicate test doubles.
-  const opposite = kind === 'directory' ? 'isFile' : 'isDirectory';
-  if (metadata[opposite] !== undefined) {
-    if (typeof metadata[opposite] !== 'function') {
-      throw new Error('Invalid test-tree filesystem type metadata');
-    }
-    const otherKind = metadata[opposite]();
+  if (opposite !== undefined) {
+    const otherKind = opposite.call(metadata);
     if (typeof otherKind !== 'boolean' || (ordinary && otherKind)) {
       throw new Error('Contradictory test-tree filesystem type metadata');
     }
