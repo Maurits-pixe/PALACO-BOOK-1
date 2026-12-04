@@ -53,12 +53,15 @@ export function captureDependencyManifestIdentities(inspect) {
   const identities = new Map();
   for (const path of DEPENDENCY_MANIFEST_PATHS) {
     const stat = inspect(path);
-    if (!stat || !stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 ||
-        !Number.isSafeInteger(stat.dev) || !Number.isSafeInteger(stat.ino) ||
-        stat.dev < 0 || stat.ino <= 0) {
+    if (!stat || !stat.isFile() || stat.isSymbolicLink()) {
       throw new Error('Cannot pin dependency manifest identity: ' + path);
     }
-    identities.set(path, Object.freeze({ dev: stat.dev, ino: stat.ino }));
+    const { dev, ino, nlink } = stat;
+    if (nlink !== 1 || !Number.isSafeInteger(dev) || !Number.isSafeInteger(ino) ||
+        dev < 0 || ino <= 0) {
+      throw new Error('Cannot pin dependency manifest identity: ' + path);
+    }
+    identities.set(path, Object.freeze({ dev, ino }));
   }
   return identities;
 }
@@ -115,12 +118,15 @@ export function captureSecurityDirectoryIdentities(inspect) {
   const identities = new Map();
   for (const path of SECURITY_DIRECTORY_PATHS) {
     const stat = inspect(path);
-    if (!stat || !stat.isDirectory() || stat.isSymbolicLink() ||
-        !Number.isSafeInteger(stat.dev) || !Number.isSafeInteger(stat.ino) ||
-        stat.dev < 0 || stat.ino <= 0) {
+    if (!stat || !stat.isDirectory() || stat.isSymbolicLink()) {
       throw new Error('Cannot pin security directory identity: ' + path);
     }
-    identities.set(path, Object.freeze({ dev: stat.dev, ino: stat.ino }));
+    const { dev, ino } = stat;
+    if (!Number.isSafeInteger(dev) || !Number.isSafeInteger(ino) ||
+        dev < 0 || ino <= 0) {
+      throw new Error('Cannot pin security directory identity: ' + path);
+    }
+    identities.set(path, Object.freeze({ dev, ino }));
   }
   return identities;
 }
@@ -149,12 +155,15 @@ export function captureSecuritySourceIdentities(paths, inspect) {
   const identities = new Map();
   for (const path of paths) {
     const stat = inspect(path);
-    if (!stat || !stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 ||
-        !Number.isSafeInteger(stat.dev) || !Number.isSafeInteger(stat.ino) ||
-        stat.dev < 0 || stat.ino <= 0) {
+    if (!stat || !stat.isFile() || stat.isSymbolicLink()) {
       throw new Error('Cannot pin tracked security source identity: ' + path);
     }
-    identities.set(path, Object.freeze({ dev: stat.dev, ino: stat.ino }));
+    const { dev, ino, nlink } = stat;
+    if (nlink !== 1 || !Number.isSafeInteger(dev) || !Number.isSafeInteger(ino) ||
+        dev < 0 || ino <= 0) {
+      throw new Error('Cannot pin tracked security source identity: ' + path);
+    }
+    identities.set(path, Object.freeze({ dev, ino }));
   }
   return identities;
 }
@@ -651,12 +660,15 @@ export function captureMandatoryTestIdentities(planned, inspect) {
   const identities = new Map();
   for (const { name } of planned) {
     const stat = inspect(name);
-    if (!stat || !stat.isFile() || stat.isSymbolicLink() ||
-        stat.nlink !== 1 || !Number.isSafeInteger(stat.dev) ||
-        !Number.isSafeInteger(stat.ino) || stat.dev < 0 || stat.ino <= 0) {
+    if (!stat || !stat.isFile() || stat.isSymbolicLink()) {
       throw new Error('Cannot pin mandatory test file identity: ' + name);
     }
-    identities.set(name, { dev: stat.dev, ino: stat.ino });
+    const { dev, ino, nlink } = stat;
+    if (nlink !== 1 || !Number.isSafeInteger(dev) || !Number.isSafeInteger(ino) ||
+        dev < 0 || ino <= 0) {
+      throw new Error('Cannot pin mandatory test file identity: ' + name);
+    }
+    identities.set(name, Object.freeze({ dev, ino }));
   }
   if (identities.size === 0 || identities.size !== planned.length) {
     throw new Error('Mandatory test file identity inventory is invalid');
@@ -688,11 +700,12 @@ export function validateTestDirectory(metadata) {
 // Detect replacement of the entire tests root with another directory inode.
 export function captureTestRootIdentity(metadata) {
   validateTestDirectory(metadata);
-  if (!Number.isSafeInteger(metadata.dev) || !Number.isSafeInteger(metadata.ino) ||
-      metadata.dev < 0 || metadata.ino <= 0) {
+  const { dev, ino } = metadata;
+  if (!Number.isSafeInteger(dev) || !Number.isSafeInteger(ino) ||
+      dev < 0 || ino <= 0) {
     throw new Error('Cannot pin tests root identity');
   }
-  return Object.freeze({ dev: metadata.dev, ino: metadata.ino });
+  return Object.freeze({ dev, ino });
 }
 
 export function verifyTestRootIdentity(metadata, expected) {
