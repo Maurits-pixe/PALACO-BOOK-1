@@ -390,7 +390,7 @@ export function validateTestTreeEntryName(name, seenNames) {
       name.includes('\\') || /[<>:"|?*]/.test(name) ||
       /[\x00-\x1f\x7f-\x9f]/.test(name) ||
       /[\p{Cf}\p{Zl}\p{Zp}]/u.test(name) || /[. ]$/.test(name) ||
-      /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(name) ||
+      /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i.test(name) ||
       !(seenNames instanceof Set) || name !== name.normalize('NFC') ||
       hasUnpairedUtf16Surrogate(name) ||
       Buffer.byteLength(name, 'utf8') > 255) {
@@ -484,7 +484,7 @@ export function hasAmbiguousTestTreeSeparators(path) {
   // Never interpret device namespaces or reserved aliases as ordinary shares.
   if (unc && uncSegments.slice(0, 2).some((segment) =>
     /[<>:"|?*]/.test(segment) || /[. ]$/.test(segment) ||
-    /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(segment) ||
+    /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i.test(segment) ||
     Buffer.byteLength(segment, 'utf8') > 255)) {
     return true;
   }
@@ -499,7 +499,7 @@ export function hasNonportableTestTreePathComponent(path) {
   const withoutDrive = /^[A-Za-z]:[\\/]/.test(path) ? path.slice(2) : path;
   return withoutDrive.split(/[\\/]/).filter(Boolean).some((component) =>
     /[<>:"|?*]/.test(component) || /[. ]$/.test(component) ||
-    /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(component) ||
+    /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i.test(component) ||
     Buffer.byteLength(component, 'utf8') > 255);
 }
 
