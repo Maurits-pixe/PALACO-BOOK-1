@@ -1599,3 +1599,18 @@ names such as COM10 and COM⁴.
 The policy is conservative cross-platform filename validation,
 not a filesystem sandbox or a claim that every OS resolves
 these aliases identically. GO-13 remains DRAFT / HOLD / DENY.
+
+## Phase 122: Bound complete test-tree path component counts
+
+CI #1045 succeeded on the phase-121 HEAD. In addition to the 20-level
+recursive scan bound, 255-byte component cap and 4095-byte whole-path
+cap, the runner now refuses a full test-tree path with more than 128
+directory components. This includes ancestors supplied in the root
+and components added by traversal; the drive prefix is not counted.
+The check runs before directory enumeration and metadata inspection
+for the offending path.
+
+Regression tests cover the 128/129 boundary on POSIX, Windows drive
+and UNC paths, and an entry that crosses the limit during traversal.
+This is a defense-in-depth complexity limit, not a filesystem sandbox.
+GO-13 remains DRAFT / HOLD / DENY; no merge or deployment.
