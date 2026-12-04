@@ -74,8 +74,14 @@ export function verifyDependencyManifestIdentities(inspect, identities) {
   for (const path of DEPENDENCY_MANIFEST_PATHS) {
     const expected = identities.get(path);
     const stat = inspect(path);
-    if (!expected || !stat || !stat.isFile() || stat.isSymbolicLink() ||
-        stat.nlink !== 1 || stat.dev !== expected.dev || stat.ino !== expected.ino) {
+    if (!expected || !stat || !stat.isFile() || stat.isSymbolicLink()) {
+      throw new Error('Dependency manifest identity changed: ' + path);
+    }
+    const { dev, ino, nlink } = stat;
+    const { dev: expectedDev, ino: expectedIno } = expected;
+    if (nlink !== 1 || !Number.isSafeInteger(expectedDev) || !Number.isSafeInteger(expectedIno) ||
+        expectedDev < 0 || expectedIno <= 0 ||
+        dev !== expectedDev || ino !== expectedIno) {
       throw new Error('Dependency manifest identity changed: ' + path);
     }
   }
@@ -139,8 +145,14 @@ export function verifySecurityDirectoryIdentities(inspect, identities) {
   for (const path of SECURITY_DIRECTORY_PATHS) {
     const expected = identities.get(path);
     const stat = inspect(path);
-    if (!expected || !stat || !stat.isDirectory() || stat.isSymbolicLink() ||
-        stat.dev !== expected.dev || stat.ino !== expected.ino) {
+    if (!expected || !stat || !stat.isDirectory() || stat.isSymbolicLink()) {
+      throw new Error('Security directory identity changed: ' + path);
+    }
+    const { dev, ino } = stat;
+    const { dev: expectedDev, ino: expectedIno } = expected;
+    if (!Number.isSafeInteger(expectedDev) || !Number.isSafeInteger(expectedIno) ||
+        expectedDev < 0 || expectedIno <= 0 ||
+        dev !== expectedDev || ino !== expectedIno) {
       throw new Error('Security directory identity changed: ' + path);
     }
   }
@@ -177,8 +189,14 @@ export function verifySecuritySourceIdentities(paths, inspect, identities) {
   for (const path of paths) {
     const original = identities.get(path);
     const stat = inspect(path);
-    if (!original || !stat || !stat.isFile() || stat.isSymbolicLink() ||
-        stat.nlink !== 1 || stat.dev !== original.dev || stat.ino !== original.ino) {
+    if (!original || !stat || !stat.isFile() || stat.isSymbolicLink()) {
+      throw new Error('Tracked security source identity changed: ' + path);
+    }
+    const { dev, ino, nlink } = stat;
+    const { dev: expectedDev, ino: expectedIno } = original;
+    if (nlink !== 1 || !Number.isSafeInteger(expectedDev) || !Number.isSafeInteger(expectedIno) ||
+        expectedDev < 0 || expectedIno <= 0 ||
+        dev !== expectedDev || ino !== expectedIno) {
       throw new Error('Tracked security source identity changed: ' + path);
     }
   }
@@ -290,7 +308,13 @@ export function verifyTestTreeDirectoryIdentities(expected, observed) {
   }
   for (const [path, original] of expected) {
     const current = observed.get(path);
-    if (!current || current.dev !== original.dev || current.ino !== original.ino) {
+    if (!current || !original) {
+      throw new Error('Test-tree directory identity changed: ' + path);
+    }
+    const { dev, ino } = current;
+    const { dev: expectedDev, ino: expectedIno } = original;
+    if (!Number.isSafeInteger(expectedDev) || !Number.isSafeInteger(expectedIno) ||
+        expectedDev < 0 || expectedIno <= 0 || dev !== expectedDev || ino !== expectedIno) {
       throw new Error('Test-tree directory identity changed: ' + path);
     }
   }
@@ -317,7 +341,13 @@ export function verifyTestTreeFileIdentities(expected, observed) {
   }
   for (const [path, original] of expected) {
     const current = observed.get(path);
-    if (!current || current.dev !== original.dev || current.ino !== original.ino) {
+    if (!current || !original) {
+      throw new Error('Test-tree file identity changed: ' + path);
+    }
+    const { dev, ino } = current;
+    const { dev: expectedDev, ino: expectedIno } = original;
+    if (!Number.isSafeInteger(expectedDev) || !Number.isSafeInteger(expectedIno) ||
+        expectedDev < 0 || expectedIno <= 0 || dev !== expectedDev || ino !== expectedIno) {
       throw new Error('Test-tree file identity changed: ' + path);
     }
   }
@@ -683,8 +713,14 @@ export function verifyMandatoryTestIdentities(planned, inspect, identities) {
   for (const { name } of planned) {
     const expected = identities.get(name);
     const stat = inspect(name);
-    if (!expected || !stat || !stat.isFile() || stat.isSymbolicLink() ||
-        stat.nlink !== 1 || stat.dev !== expected.dev || stat.ino !== expected.ino) {
+    if (!expected || !stat || !stat.isFile() || stat.isSymbolicLink()) {
+      throw new Error('Mandatory test file identity changed: ' + name);
+    }
+    const { dev, ino, nlink } = stat;
+    const { dev: expectedDev, ino: expectedIno } = expected;
+    if (nlink !== 1 || !Number.isSafeInteger(expectedDev) || !Number.isSafeInteger(expectedIno) ||
+        expectedDev < 0 || expectedIno <= 0 ||
+        dev !== expectedDev || ino !== expectedIno) {
       throw new Error('Mandatory test file identity changed: ' + name);
     }
   }
@@ -710,10 +746,12 @@ export function captureTestRootIdentity(metadata) {
 
 export function verifyTestRootIdentity(metadata, expected) {
   validateTestDirectory(metadata);
-  if (!expected || !Number.isSafeInteger(expected.dev) ||
-      !Number.isSafeInteger(expected.ino) || expected.dev < 0 ||
-      expected.ino <= 0 || metadata.dev !== expected.dev ||
-      metadata.ino !== expected.ino) {
+  if (!expected) throw new Error('Tests root identity changed');
+  const { dev: expectedDev, ino: expectedIno } = expected;
+  const { dev, ino } = metadata;
+  if (!Number.isSafeInteger(expectedDev) || !Number.isSafeInteger(expectedIno) ||
+      expectedDev < 0 || expectedIno <= 0 || dev !== expectedDev ||
+      ino !== expectedIno) {
     throw new Error('Tests root identity changed');
   }
 }
