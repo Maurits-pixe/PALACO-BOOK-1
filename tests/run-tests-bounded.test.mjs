@@ -2213,3 +2213,57 @@ test('identity recorder remains protected when predicate replaces numeric and fr
   assert.ok(Object.isFrozen(identities.get('/root/file')));
   assert.deepEqual(identities.get('/root/file'), { dev: 5, ino: 11 });
 });
+
+test('identity recorders and verifiers ignore overridden map methods', () => {
+  const identities = new Map();
+  let intercepted = 0;
+  for (const method of ['get', 'set', 'has']) {
+    Object.defineProperty(identities, method, {
+      get() { intercepted++; throw new Error('untrusted map method'); },
+    });
+  }
+  const stat = { dev: 5, ino: 11, nlink: 1, isFile: () => true,
+    isSymbolicLink: () => false };
+  recordTestTreeFileIdentity(identities, '/root/file', stat);
+  assert.throws(() => recordTestTreeFileIdentity(identities, '/root/file', stat),
+    /Cannot pin test-tree file identity/);
+  const baseline = new Map([['/root/file', { dev: 5, ino: 11 }]]);
+  assert.doesNotThrow(() => verifyTestTreeFileIdentities(baseline, identities));
+  assert.equal(intercepted, 0);
+});
+
+test('identity capture and verification retain map methods after prototype replacement', () => {
+  const get = Map.prototype.get;
+  const set = Map.prototype.set;
+  const has = Map.prototype.has;
+  let intercepted = 0;
+  const stat = { dev: 5, ino: 11, nlink: 1, isFile: () => true, isSymbolicLink: () => false };
+  let identities;
+  try {
+    Map.prototype.get = Map.prototype.set = Map.prototype.has = () => {
+      intercepted++; throw new Error('untrusted map prototype method');
+    };
+    identities = captureDependencyManifestIdentities(() => stat);
+    verifyDependencyManifestIdentities(() => stat, identities);
+  } finally {
+    Map.prototype.get = get;
+    Map.prototype.set = set;
+    Map.prototype.has = has;
+  }
+  assert.equal(intercepted, 0);
+  assert.equal(identities.size, 2);
+});
+
+test('portable entry name validation ignores overridden set methods', () => {
+  const names = new Set();
+  let intercepted = 0;
+  for (const method of ['has', 'add']) {
+    Object.defineProperty(names, method, {
+      get() { intercepted++; throw new Error('untrusted set method'); },
+    });
+  }
+  validateTestTreeEntryName('fixture.json', names);
+  assert.throws(() => validateTestTreeEntryName('fixture.json', names));
+  assert.equal(intercepted, 0);
+  assert.equal(names.size, 1);
+});
