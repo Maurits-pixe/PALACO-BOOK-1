@@ -2878,3 +2878,50 @@ test('descriptor reconciliation does not invoke stable getters a second time', (
   assert.doesNotThrow(() => verifyTestTreeFileIdentities(expected, observed));
   assert.equal(reads, 4);
 });
+
+test('prototype lineage reconciliation detects intermediate replacement with unchanged descriptor owners', () => {
+  for (const verify of [verifyTestTreeFileIdentities, verifyTestTreeDirectoryIdentities]) {
+    const owner = { dev: 5, ino: 11 };
+    const identity = Object.create(Object.create(owner));
+    const expected = new Map([['/root/a', identity]]);
+    const observed = new Map([['/root/a', {
+      get dev() { Object.setPrototypeOf(identity, Object.create(owner)); return 5; },
+      ino: 11,
+    }]]);
+    assert.throws(() => verify(expected, observed), /prototype lineage/);
+  }
+});
+
+test('prototype lineage reconciliation detects terminal prototype changes despite own identity values', () => {
+  const identity = { dev: 5, ino: 11 };
+  const directories = new Map([['/root', identity]]);
+  const files = new Map([['/root/file', {
+    get dev() { Object.setPrototypeOf(identity, null); return 5; },
+    ino: 12,
+  }]]);
+  assert.throws(() => verifyUniqueTestTreeInodes(directories, files), /prototype lineage/);
+});
+
+test('prototype lineage reconciliation rejects a late proxy without executing its traps', () => {
+  let traps = 0;
+  const identity = { dev: 5, ino: 11 };
+  const proxy = new Proxy({}, {
+    get() { traps++; throw new Error('unexpected get'); },
+    getPrototypeOf() { traps++; throw new Error('unexpected prototype'); },
+  });
+  const expected = new Map([['/root/a', identity]]);
+  const observed = new Map([['/root/a', {
+    get dev() { Object.setPrototypeOf(identity, proxy); return 5; },
+    ino: 11,
+  }]]);
+  assert.throws(() => verifyTestTreeFileIdentities(expected, observed), /prototype lineage/);
+  assert.equal(traps, 0);
+});
+
+test('prototype lineage reconciliation accepts stable inherited and null-prototype identities', () => {
+  const owner = Object.assign(Object.create(null), { dev: 5, ino: 11 });
+  const expected = new Map([['/root/a', Object.create(Object.create(owner))]]);
+  const observed = new Map([['/root/a', Object.assign(Object.create(null), { dev: 5, ino: 11 })]]);
+  assert.doesNotThrow(() => verifyTestTreeDirectoryIdentities(expected, observed));
+  assert.doesNotThrow(() => verifyTestTreeFileIdentities(expected, observed));
+});
