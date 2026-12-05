@@ -88,8 +88,28 @@ function snapshotIdentityInventory(inventory) {
 
 // Keep numeric values independent of caller-owned identity objects.
 // Accessors remain supported; each field is resolved once per snapshot.
-function snapshotIdentityValues(inventory, kind) {
-  const values = new IdentityMap();
+// Resolve all identity descriptors before any getter is invoked.
+function captureIdentityDescriptor(identity, key) {
+  if (!hasSafeMetadataPrototypeChain(identity)) {
+    throw new Error('Unsafe metadata prototype chain');
+  }
+  for (let current = identity; current !== null; current = getMetadataPrototype(current)) {
+    const descriptor = ownDescriptor(current, key);
+    if (!descriptor) continue;
+    if (hasOwnInventoryProperty(descriptor, 'value')) {
+      return freezeSnapshot({ accessor: false, value: descriptor.value });
+    }
+    const getter = descriptor.get;
+    if (getter !== undefined && !isDirectTypePredicate(getter)) {
+      throw new Error('Unsafe metadata accessor');
+    }
+    return freezeSnapshot({ accessor: true, getter });
+  }
+  return freezeSnapshot({ accessor: false, value: undefined });
+}
+
+function snapshotIdentityDescriptors(inventory, kind) {
+  const descriptors = new IdentityMap();
   for (const iterator = openIdentityIterator(inventory);;) {
     const step = nextIdentityEntry(iterator);
     if (step.done) break;
@@ -103,10 +123,36 @@ function snapshotIdentityValues(inventory, kind) {
         !hasSafeMetadataPrototypeChain(identity)) {
       throw new Error(diagnostic);
     }
-    const dev = readCheckedMetadataProperty(identity, 'dev');
-    const ino = readCheckedMetadataProperty(identity, 'ino');
+    applyPredicate(mapSet, descriptors, [path, freezeSnapshot({
+      identity, diagnostic,
+      dev: captureIdentityDescriptor(identity, 'dev'),
+      ino: captureIdentityDescriptor(identity, 'ino'),
+    })]);
+  }
+  return descriptors;
+}
+
+function readIdentityDescriptor(identity, descriptor) {
+  if (!hasSafeMetadataPrototypeChain(identity)) throw new Error('Unsafe metadata prototype chain');
+  if (!descriptor.accessor) return descriptor.value;
+  if (descriptor.getter === undefined) return undefined;
+  if (!isDirectTypePredicate(descriptor.getter)) throw new Error('Unsafe metadata accessor');
+  const value = applyPredicate(descriptor.getter, identity, []);
+  if (!hasSafeMetadataPrototypeChain(identity)) throw new Error('Unsafe metadata prototype chain');
+  return value;
+}
+
+function snapshotIdentityValues(descriptors) {
+  const values = new IdentityMap();
+  for (const iterator = openIdentityIterator(descriptors);;) {
+    const step = nextIdentityEntry(iterator);
+    if (step.done) break;
+    const path = step.value[0];
+    const record = step.value[1];
+    const dev = readIdentityDescriptor(record.identity, record.dev);
+    const ino = readIdentityDescriptor(record.identity, record.ino);
     if (!isSafeIdentityInteger(dev) || !isSafeIdentityInteger(ino) ||
-        dev < 0 || ino <= 0) throw new Error(diagnostic);
+        dev < 0 || ino <= 0) throw new Error(record.diagnostic);
     applyPredicate(mapSet, values, [path, freezeSnapshot({ dev, ino })]);
   }
   return values;
@@ -566,8 +612,10 @@ export function verifyTestTreeDirectoryIdentities(expected, observed) {
   }
   const expectedSnapshot = snapshotIdentityInventory(expected);
   const observedSnapshot = snapshotIdentityInventory(observed);
-  const expectedValues = snapshotIdentityValues(expectedSnapshot, 'directory');
-  const observedValues = snapshotIdentityValues(observedSnapshot, 'directory');
+  const expectedDescriptors = snapshotIdentityDescriptors(expectedSnapshot, 'directory');
+  const observedDescriptors = snapshotIdentityDescriptors(observedSnapshot, 'directory');
+  const expectedValues = snapshotIdentityValues(expectedDescriptors);
+  const observedValues = snapshotIdentityValues(observedDescriptors);
   for (const iterator = openIdentityIterator(expectedValues);;) {
     const step = nextIdentityEntry(iterator);
     if (step.done) break;
@@ -608,8 +656,10 @@ export function verifyTestTreeFileIdentities(expected, observed) {
   }
   const expectedSnapshot = snapshotIdentityInventory(expected);
   const observedSnapshot = snapshotIdentityInventory(observed);
-  const expectedValues = snapshotIdentityValues(expectedSnapshot, 'file');
-  const observedValues = snapshotIdentityValues(observedSnapshot, 'file');
+  const expectedDescriptors = snapshotIdentityDescriptors(expectedSnapshot, 'file');
+  const observedDescriptors = snapshotIdentityDescriptors(observedSnapshot, 'file');
+  const expectedValues = snapshotIdentityValues(expectedDescriptors);
+  const observedValues = snapshotIdentityValues(observedDescriptors);
   for (const iterator = openIdentityIterator(expectedValues);;) {
     const step = nextIdentityEntry(iterator);
     if (step.done) break;
@@ -635,8 +685,10 @@ export function verifyUniqueTestTreeInodes(directories, files) {
   }
   const directorySnapshot = snapshotIdentityInventory(directories);
   const fileSnapshot = snapshotIdentityInventory(files);
-  const directoryValues = snapshotIdentityValues(directorySnapshot, 'inode');
-  const fileValues = snapshotIdentityValues(fileSnapshot, 'inode');
+  const directoryDescriptors = snapshotIdentityDescriptors(directorySnapshot, 'inode');
+  const fileDescriptors = snapshotIdentityDescriptors(fileSnapshot, 'inode');
+  const directoryValues = snapshotIdentityValues(directoryDescriptors);
+  const fileValues = snapshotIdentityValues(fileDescriptors);
   const seen = new IdentityMap();
   for (let inventoryIndex = 0; inventoryIndex < 2; inventoryIndex++) {
     const kind = inventoryIndex === 0 ? 'directory' : 'file';
