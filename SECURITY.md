@@ -1741,3 +1741,7 @@ CI #1152 succeeded on phase 140. The security-path snapshot rejects proxy inputs
 ### Phase 142 — metadata proxy authenticity guard
 
 CI #1158 succeeded on phase 141. Stat and Dirent validators refuse direct proxy objects and callable proxy predicates before relevant property reads or invocation. Recursive scanning also refuses proxy Dirent entries before reading their names. Three regressions cover get/apply trap avoidance, revoked proxies and ordinary metadata compatibility. This intentionally rejects proxy-wrapped metadata and callable proxy predicates, but does not authenticate ordinary objects as genuine OS metadata, detect proxies elsewhere in prototype chains, or prevent accessor side effects and filesystem TOCTOU races. GO-13 HOLD / DENY; no merge or deployment.
+
+### Phase 143 — bounded metadata prototype chain integrity
+
+CI #1164 succeeded on phase 142. Stat and Dirent objects and captured predicates are checked for direct and indirect proxies using captured getPrototypeOf and isProxy references. Recursive directory scanning checks the entry chain before name access. Traversal is limited to 64 objects, including the input object. Three regressions cover indirect proxies, bounded traversal and replacement of getPrototypeOf. Ordinary accessors and callbacks can still mutate chains after inspection; this is not proof of OS provenance or protection against all filesystem TOCTOU races. GO-13 HOLD / DENY; no merge or deployment.
