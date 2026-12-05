@@ -2052,3 +2052,42 @@ test('legacy stat validators accept unambiguous dual and single predicate metada
     }));
   }
 });
+
+test('unified stat classification agrees across legacy and recursive validation', () => {
+  for (const kind of ['file', 'directory']) {
+    const make = (ordinary, linked, opposite) => ({
+      nlink: 1,
+      [kind === 'file' ? 'isFile' : 'isDirectory']: () => ordinary,
+      [kind === 'file' ? 'isDirectory' : 'isFile']: opposite,
+      isSymbolicLink: () => linked,
+    });
+    const legacy = stat => kind === 'file'
+      ? validateDependencyManifestTypes(() => stat) : validateTestDirectory(stat);
+    for (const [ordinary, linked, opposite] of [
+      [true, false, undefined], [true, false, () => false],
+    ]) {
+      assert.equal(validateTestTreeStatType(make(ordinary, linked, opposite), kind), true);
+      assert.doesNotThrow(() => legacy(make(ordinary, linked, opposite)));
+    }
+    for (const [ordinary, linked, opposite] of [
+      [false, false, () => true], [true, true, () => false],
+      [true, false, () => true], [true, false, () => 0],
+      [1, false, undefined], [true, undefined, undefined],
+      [true, false, null],
+    ]) {
+      let accepted = false;
+      try { accepted = validateTestTreeStatType(make(ordinary, linked, opposite), kind); } catch {}
+      assert.equal(accepted, false);
+      assert.throws(() => legacy(make(ordinary, linked, opposite)));
+    }
+  }
+});
+
+test('unified stat classification retains recursive diagnostic distinctions', () => {
+  const stat = { isFile: () => true, isSymbolicLink: () => false };
+  assert.throws(() => validateTestTreeStatType({ ...stat, isDirectory: null }, 'file'),
+    /Invalid test-tree filesystem type metadata/);
+  assert.throws(() => validateTestTreeStatType({ ...stat, isDirectory: () => true }, 'file'),
+    /Contradictory test-tree filesystem type metadata/);
+  assert.equal(validateTestTreeStatType({ ...stat, isSymbolicLink: () => true }, 'file'), false);
+});
