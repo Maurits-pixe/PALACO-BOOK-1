@@ -2393,3 +2393,41 @@ test('security source path validation refuses sparse arrays and forged some meth
     assert.equal(inspected, 0);
   }
 });
+
+test('security path snapshots reject inherited entries and accessor indices before inspection', () => {
+  const inherited = Array(1);
+  Object.setPrototypeOf(inherited, Object.assign(Object.create(Array.prototype), { 0: 'scripts/a.mjs' }));
+  const accessor = ['scripts/a.mjs'];
+  let reads = 0;
+  Object.defineProperty(accessor, '0', { get() { reads++; return 'scripts/a.mjs'; } });
+  let inspected = 0;
+  for (const paths of [inherited, accessor]) {
+    assert.throws(() => validateSecuritySourceTypes(paths, () => { inspected++; }),
+      /inventory unavailable/);
+  }
+  assert.equal(reads, 0);
+  assert.equal(inspected, 0);
+});
+
+test('security path capture and verification retain the original inventory during callbacks', () => {
+  const paths = ['scripts/a.mjs', 'scripts/b.mjs'];
+  const inspect = path => {
+    paths[1] = 'scripts/replacement.mjs';
+    return path === 'scripts'
+      ? { isDirectory: () => true, isSymbolicLink: () => false }
+      : { dev: 5, ino: path.endsWith('a.mjs') ? 11 : 12, nlink: 1,
+          isFile: () => true, isSymbolicLink: () => false };
+  };
+  const identities = captureSecuritySourceIdentities(paths, inspect);
+  assert.deepEqual([...identities.keys()], ['scripts/a.mjs', 'scripts/b.mjs']);
+  paths[1] = 'scripts/b.mjs';
+  assert.doesNotThrow(() => verifySecuritySourceIdentities(paths, inspect, identities));
+});
+
+test('security path inventory length is bounded before any inspection', () => {
+  const paths = new Array(100001);
+  let inspected = 0;
+  assert.throws(() => validateSecuritySourceTypes(paths, () => { inspected++; }),
+    /inventory unavailable/);
+  assert.equal(inspected, 0);
+});
