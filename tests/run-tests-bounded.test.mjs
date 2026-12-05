@@ -3113,3 +3113,47 @@ test('predicate reconciliation does not repeat stable accessor reads', () => {
   assert.equal(validateTestTreeStatType(stat, 'file'), true);
   assert.equal(reads, 2);
 });
+
+test('receiver lineage detects intermediate replacement during predicate getter extraction', () => {
+  for (const validate of [
+    metadata => validateTestTreeStatType(metadata, 'file'),
+    metadata => validateTestTreeEntryShape(metadata),
+  ]) {
+    let calls = 0;
+    const owner = { isFile() { calls++; return true; }, isSymbolicLink: () => false };
+    const metadata = Object.create(Object.create(owner));
+    Object.defineProperty(metadata, 'isDirectory', {
+      get() { Object.setPrototypeOf(this, Object.create(owner)); return () => false; },
+    });
+    assert.throws(() => validate(metadata), /receiver prototype lineage/);
+    assert.equal(calls, 0);
+  }
+});
+
+test('receiver lineage detects intermediate replacement during stat predicate invocation', () => {
+  let calls = 0;
+  const owner = { isSymbolicLink() { calls++; return false; } };
+  const stat = Object.create(Object.create(owner));
+  stat.isFile = function () { Object.setPrototypeOf(this, Object.create(owner)); return true; };
+  assert.throws(() => validateTestTreeStatType(stat, 'file'), /receiver prototype lineage/);
+  assert.equal(calls, 0);
+});
+
+test('receiver lineage detects terminal changes during the final Dirent predicate', () => {
+  const entry = {
+    isDirectory: () => false,
+    isFile: () => true,
+    isSymbolicLink() { Object.setPrototypeOf(this, null); return false; },
+  };
+  assert.throws(() => validateTestTreeEntryShape(entry), /receiver prototype lineage/);
+});
+
+test('receiver lineage retains compatibility with stable inherited and null-prototype metadata', () => {
+  const owner = Object.assign(Object.create(null), {
+    isDirectory: () => false, isFile: () => true, isSymbolicLink: () => false,
+  });
+  const stat = Object.create(Object.create(owner));
+  assert.equal(validateTestTreeStatType(stat, 'file'), true);
+  assert.deepEqual(validateTestTreeEntryShape(owner),
+    { directory: false, file: true, symbolicLink: false });
+});
