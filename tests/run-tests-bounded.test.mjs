@@ -2822,3 +2822,59 @@ test('identity descriptor preparation refuses later proxy accessors before any g
   assert.equal(reads, 0);
   assert.equal(traps, 0);
 });
+
+test('identity descriptor reconciliation rejects data changes after matching values are captured', () => {
+  for (const verify of [verifyTestTreeFileIdentities, verifyTestTreeDirectoryIdentities]) {
+    const baseline = { dev: 5, ino: 11 };
+    const expected = new Map([['/root/a', baseline]]);
+    const observed = new Map([['/root/a', {
+      get dev() { baseline.ino = 99; return 5; },
+      ino: 11,
+    }]]);
+    assert.throws(() => verify(expected, observed), /identity descriptor changed/);
+  }
+});
+
+test('identity descriptor reconciliation detects changed attributes without value changes', () => {
+  const identity = { dev: 5, ino: 11 };
+  const expected = new Map([['/root/a', identity]]);
+  const observed = new Map([['/root/a', {
+    get dev() { Object.defineProperty(identity, 'ino', { enumerable: false }); return 5; },
+    ino: 11,
+  }]]);
+  assert.throws(() => verifyTestTreeFileIdentities(expected, observed), /identity descriptor changed/);
+});
+
+test('identity descriptor reconciliation detects replacement getters and setters', () => {
+  for (const key of ['get', 'set']) {
+    const identity = { dev: 5, get ino() { return 11; }, set ino(value) {} };
+    const expected = new Map([['/root/a', identity]]);
+    const observed = new Map([['/root/a', {
+      get dev() { Object.defineProperty(identity, 'ino', { [key]: () => 11 }); return 5; },
+      ino: 11,
+    }]]);
+    assert.throws(() => verifyTestTreeDirectoryIdentities(expected, observed), /identity descriptor changed/);
+  }
+});
+
+test('inode reconciliation detects a change of descriptor owner with identical values', () => {
+  const identity = Object.create({ dev: 5, ino: 11 });
+  const directories = new Map([['/root', identity]]);
+  const files = new Map([['/root/file', {
+    get dev() { Object.setPrototypeOf(identity, { dev: 5, ino: 11 }); return 5; },
+    ino: 12,
+  }]]);
+  assert.throws(() => verifyUniqueTestTreeInodes(directories, files), /identity descriptor changed/);
+});
+
+test('descriptor reconciliation does not invoke stable getters a second time', () => {
+  let reads = 0;
+  const makeIdentity = () => ({
+    get dev() { reads++; return 5; },
+    get ino() { reads++; return 11; },
+  });
+  const expected = new Map([['/root/a', makeIdentity()]]);
+  const observed = new Map([['/root/a', makeIdentity()]]);
+  assert.doesNotThrow(() => verifyTestTreeFileIdentities(expected, observed));
+  assert.equal(reads, 4);
+});
