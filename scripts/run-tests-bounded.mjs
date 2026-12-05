@@ -505,23 +505,30 @@ export function verifyDependencyManifestIdentities(inspect, identities) {
       mapSize(identities) !== DEPENDENCY_MANIFEST_PATHS.length) {
     throw new Error('Dependency manifest identity inventory changed');
   }
+  const baseline = snapshotIdentityInventory(identities);
+  const descriptors = snapshotIdentityDescriptors(baseline, 'reference');
+  const values = snapshotIdentityValues(descriptors);
+  verifyIdentityDescriptors(descriptors);
+  verifyIdentityInventoryMembership(identities, baseline);
   for (let index = 0, length = DEPENDENCY_MANIFEST_PATHS.length; index < length; index++) {
     const path = DEPENDENCY_MANIFEST_PATHS[index];
-    const expected = applyPredicate(mapGet, identities, [path]);
+    const expected = applyPredicate(mapGet, values, [path]);
     const stat = inspect(path);
     const identity = captureStatIdentity(stat, 'file');
     if (!expected || identity === null) {
       throw new Error('Dependency manifest identity changed: ' + path);
     }
     const { dev, ino, nlink } = identity;
-    const expectedDev = readCheckedMetadataProperty(expected, 'dev');
-    const expectedIno = readCheckedMetadataProperty(expected, 'ino');
+    const expectedDev = expected.dev;
+    const expectedIno = expected.ino;
     if (nlink !== 1 || !isSafeIdentityInteger(expectedDev) || !isSafeIdentityInteger(expectedIno) ||
         expectedDev < 0 || expectedIno <= 0 ||
         dev !== expectedDev || ino !== expectedIno) {
       throw new Error('Dependency manifest identity changed: ' + path);
     }
   }
+  verifyIdentityDescriptors(descriptors);
+  verifyIdentityInventoryMembership(identities, baseline);
 }
 
 // Ensure tracked executable/policy files are ordinary, singly linked files.
@@ -605,23 +612,30 @@ export function verifySecurityDirectoryIdentities(inspect, identities) {
       mapSize(identities) !== SECURITY_DIRECTORY_PATHS.length) {
     throw new Error('Security directory identity inventory changed');
   }
+  const baseline = snapshotIdentityInventory(identities);
+  const descriptors = snapshotIdentityDescriptors(baseline, 'reference');
+  const values = snapshotIdentityValues(descriptors);
+  verifyIdentityDescriptors(descriptors);
+  verifyIdentityInventoryMembership(identities, baseline);
   for (let index = 0, length = SECURITY_DIRECTORY_PATHS.length; index < length; index++) {
     const path = SECURITY_DIRECTORY_PATHS[index];
-    const expected = applyPredicate(mapGet, identities, [path]);
+    const expected = applyPredicate(mapGet, values, [path]);
     const stat = inspect(path);
     const identity = captureStatIdentity(stat, 'directory');
     if (!expected || identity === null) {
       throw new Error('Security directory identity changed: ' + path);
     }
     const { dev, ino } = identity;
-    const expectedDev = readCheckedMetadataProperty(expected, 'dev');
-    const expectedIno = readCheckedMetadataProperty(expected, 'ino');
+    const expectedDev = expected.dev;
+    const expectedIno = expected.ino;
     if (!isSafeIdentityInteger(expectedDev) || !isSafeIdentityInteger(expectedIno) ||
         expectedDev < 0 || expectedIno <= 0 ||
         dev !== expectedDev || ino !== expectedIno) {
       throw new Error('Security directory identity changed: ' + path);
     }
   }
+  verifyIdentityDescriptors(descriptors);
+  verifyIdentityInventoryMembership(identities, baseline);
 }
 
 // Device/inode pins detect same-content replacements of tracked policy files.
@@ -651,28 +665,35 @@ export function captureSecuritySourceIdentities(paths, inspect) {
 
 export function verifySecuritySourceIdentities(paths, inspect, identities) {
   paths = snapshotSecurityPaths(paths);
-  validateSecuritySourceSnapshot(paths, inspect);
   if (!(isIdentityMap(identities)) || mapSize(identities) !== paths.length ||
       countDistinctSecurityPaths(paths) !== paths.length) {
     throw new Error('Tracked security source identity inventory changed');
   }
+  const baseline = snapshotIdentityInventory(identities);
+  const descriptors = snapshotIdentityDescriptors(baseline, 'reference');
+  const values = snapshotIdentityValues(descriptors);
+  verifyIdentityDescriptors(descriptors);
+  verifyIdentityInventoryMembership(identities, baseline);
+  validateSecuritySourceSnapshot(paths, inspect);
   for (let index = 0, length = paths.length; index < length; index++) {
     const path = paths[index];
-    const original = applyPredicate(mapGet, identities, [path]);
+    const original = applyPredicate(mapGet, values, [path]);
     const stat = inspect(path);
     const identity = captureStatIdentity(stat, 'file');
     if (!original || identity === null) {
       throw new Error('Tracked security source identity changed: ' + path);
     }
     const { dev, ino, nlink } = identity;
-    const expectedDev = readCheckedMetadataProperty(original, 'dev');
-    const expectedIno = readCheckedMetadataProperty(original, 'ino');
+    const expectedDev = original.dev;
+    const expectedIno = original.ino;
     if (nlink !== 1 || !isSafeIdentityInteger(expectedDev) || !isSafeIdentityInteger(expectedIno) ||
         expectedDev < 0 || expectedIno <= 0 ||
         dev !== expectedDev || ino !== expectedIno) {
       throw new Error('Tracked security source identity changed: ' + path);
     }
   }
+  verifyIdentityDescriptors(descriptors);
+  verifyIdentityInventoryMembership(identities, baseline);
 }
 
 function readTrackedSecurityPaths() {
@@ -1205,22 +1226,29 @@ export function verifyMandatoryTestIdentities(planned, inspect, identities) {
   if (!(isIdentityMap(identities)) || mapSize(identities) !== planned.length) {
     throw new Error('Mandatory test file identity inventory changed');
   }
+  const baseline = snapshotIdentityInventory(identities);
+  const descriptors = snapshotIdentityDescriptors(baseline, 'reference');
+  const values = snapshotIdentityValues(descriptors);
+  verifyIdentityDescriptors(descriptors);
+  verifyIdentityInventoryMembership(identities, baseline);
   for (const { name } of planned) {
-    const expected = applyPredicate(mapGet, identities, [name]);
+    const expected = applyPredicate(mapGet, values, [name]);
     const stat = inspect(name);
     const identity = captureStatIdentity(stat, 'file');
     if (!expected || identity === null) {
       throw new Error('Mandatory test file identity changed: ' + name);
     }
     const { dev, ino, nlink } = identity;
-    const expectedDev = readCheckedMetadataProperty(expected, 'dev');
-    const expectedIno = readCheckedMetadataProperty(expected, 'ino');
+    const expectedDev = expected.dev;
+    const expectedIno = expected.ino;
     if (nlink !== 1 || !isSafeIdentityInteger(expectedDev) || !isSafeIdentityInteger(expectedIno) ||
         expectedDev < 0 || expectedIno <= 0 ||
         dev !== expectedDev || ino !== expectedIno) {
       throw new Error('Mandatory test file identity changed: ' + name);
     }
   }
+  verifyIdentityDescriptors(descriptors);
+  verifyIdentityInventoryMembership(identities, baseline);
 }
 
 // The tests directory itself must not redirect discovery through a symlink.
@@ -1243,17 +1271,26 @@ export function captureTestRootIdentity(metadata) {
 }
 
 export function verifyTestRootIdentity(metadata, expected) {
+  if (!expected || typeof expected !== 'object' || !hasSafeMetadataPrototypeChain(expected)) {
+    throw new Error('Tests root identity changed');
+  }
+  const baseline = new IdentityMap();
+  applyPredicate(mapSet, baseline, ['root', expected]);
+  const descriptors = snapshotIdentityDescriptors(baseline, 'reference');
+  const values = snapshotIdentityValues(descriptors);
+  verifyIdentityDescriptors(descriptors);
+  const reference = applyPredicate(mapGet, values, ['root']);
   const identity = captureStatIdentity(metadata, 'directory');
   if (identity === null) throw new Error('Tests root is not a regular directory');
-  if (!expected) throw new Error('Tests root identity changed');
-  const expectedDev = readCheckedMetadataProperty(expected, 'dev');
-    const expectedIno = readCheckedMetadataProperty(expected, 'ino');
+  const expectedDev = reference.dev;
+    const expectedIno = reference.ino;
   const { dev, ino } = identity;
   if (!isSafeIdentityInteger(expectedDev) || !isSafeIdentityInteger(expectedIno) ||
       expectedDev < 0 || expectedIno <= 0 || dev !== expectedDev ||
       ino !== expectedIno) {
     throw new Error('Tests root identity changed');
   }
+  verifyIdentityDescriptors(descriptors);
 }
 
 // Compare working test sources with the checked-out commit, including staged
