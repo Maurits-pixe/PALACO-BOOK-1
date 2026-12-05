@@ -509,12 +509,11 @@ export function verifyDependencyManifestIdentities(inspect, identities) {
     const path = DEPENDENCY_MANIFEST_PATHS[index];
     const expected = applyPredicate(mapGet, identities, [path]);
     const stat = inspect(path);
-    if (!expected || !validatePinnedStatPredicates(stat, 'file')) {
+    const identity = captureStatIdentity(stat, 'file');
+    if (!expected || identity === null) {
       throw new Error('Dependency manifest identity changed: ' + path);
     }
-    const dev = readCheckedMetadataProperty(stat, 'dev');
-    const ino = readCheckedMetadataProperty(stat, 'ino');
-    const nlink = readCheckedMetadataProperty(stat, 'nlink');
+    const { dev, ino, nlink } = identity;
     const expectedDev = readCheckedMetadataProperty(expected, 'dev');
     const expectedIno = readCheckedMetadataProperty(expected, 'ino');
     if (nlink !== 1 || !isSafeIdentityInteger(expectedDev) || !isSafeIdentityInteger(expectedIno) ||
@@ -610,11 +609,11 @@ export function verifySecurityDirectoryIdentities(inspect, identities) {
     const path = SECURITY_DIRECTORY_PATHS[index];
     const expected = applyPredicate(mapGet, identities, [path]);
     const stat = inspect(path);
-    if (!expected || !validatePinnedStatPredicates(stat, 'directory')) {
+    const identity = captureStatIdentity(stat, 'directory');
+    if (!expected || identity === null) {
       throw new Error('Security directory identity changed: ' + path);
     }
-    const dev = readCheckedMetadataProperty(stat, 'dev');
-    const ino = readCheckedMetadataProperty(stat, 'ino');
+    const { dev, ino } = identity;
     const expectedDev = readCheckedMetadataProperty(expected, 'dev');
     const expectedIno = readCheckedMetadataProperty(expected, 'ino');
     if (!isSafeIdentityInteger(expectedDev) || !isSafeIdentityInteger(expectedIno) ||
@@ -661,12 +660,11 @@ export function verifySecuritySourceIdentities(paths, inspect, identities) {
     const path = paths[index];
     const original = applyPredicate(mapGet, identities, [path]);
     const stat = inspect(path);
-    if (!original || !validatePinnedStatPredicates(stat, 'file')) {
+    const identity = captureStatIdentity(stat, 'file');
+    if (!original || identity === null) {
       throw new Error('Tracked security source identity changed: ' + path);
     }
-    const dev = readCheckedMetadataProperty(stat, 'dev');
-    const ino = readCheckedMetadataProperty(stat, 'ino');
-    const nlink = readCheckedMetadataProperty(stat, 'nlink');
+    const { dev, ino, nlink } = identity;
     const expectedDev = readCheckedMetadataProperty(original, 'dev');
     const expectedIno = readCheckedMetadataProperty(original, 'ino');
     if (nlink !== 1 || !isSafeIdentityInteger(expectedDev) || !isSafeIdentityInteger(expectedIno) ||
@@ -1210,12 +1208,11 @@ export function verifyMandatoryTestIdentities(planned, inspect, identities) {
   for (const { name } of planned) {
     const expected = applyPredicate(mapGet, identities, [name]);
     const stat = inspect(name);
-    if (!expected || !validatePinnedStatPredicates(stat, 'file')) {
+    const identity = captureStatIdentity(stat, 'file');
+    if (!expected || identity === null) {
       throw new Error('Mandatory test file identity changed: ' + name);
     }
-    const dev = readCheckedMetadataProperty(stat, 'dev');
-    const ino = readCheckedMetadataProperty(stat, 'ino');
-    const nlink = readCheckedMetadataProperty(stat, 'nlink');
+    const { dev, ino, nlink } = identity;
     const expectedDev = readCheckedMetadataProperty(expected, 'dev');
     const expectedIno = readCheckedMetadataProperty(expected, 'ino');
     if (nlink !== 1 || !isSafeIdentityInteger(expectedDev) || !isSafeIdentityInteger(expectedIno) ||
@@ -1246,12 +1243,12 @@ export function captureTestRootIdentity(metadata) {
 }
 
 export function verifyTestRootIdentity(metadata, expected) {
-  validateTestDirectory(metadata);
+  const identity = captureStatIdentity(metadata, 'directory');
+  if (identity === null) throw new Error('Tests root is not a regular directory');
   if (!expected) throw new Error('Tests root identity changed');
   const expectedDev = readCheckedMetadataProperty(expected, 'dev');
     const expectedIno = readCheckedMetadataProperty(expected, 'ino');
-  const dev = readCheckedMetadataProperty(metadata, 'dev');
-  const ino = readCheckedMetadataProperty(metadata, 'ino');
+  const { dev, ino } = identity;
   if (!isSafeIdentityInteger(expectedDev) || !isSafeIdentityInteger(expectedIno) ||
       expectedDev < 0 || expectedIno <= 0 || dev !== expectedDev ||
       ino !== expectedIno) {
