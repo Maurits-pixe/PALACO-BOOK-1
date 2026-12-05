@@ -3351,3 +3351,44 @@ test('unified security directory capture leaves unused link count untouched', ()
   assert.equal(identities.size, SECURITY_DIRECTORY_PATHS.length);
   assert.equal(reads, 0);
 });
+
+test('unified verification rejects observed numeric descriptor mutation across primary routes', () => {
+  const cases = [
+    ['file', inspect => verifyDependencyManifestIdentities(inspect,
+      new Map(DEPENDENCY_MANIFEST_PATHS.map(path => [path, { dev: 5, ino: 11 }])) )],
+    ['directory', inspect => verifySecurityDirectoryIdentities(inspect,
+      new Map(SECURITY_DIRECTORY_PATHS.map(path => [path, { dev: 5, ino: 11 }])) )],
+    ['file', inspect => verifyMandatoryTestIdentities([{ name: 'case.test.mjs' }], inspect,
+      new Map([['case.test.mjs', { dev: 5, ino: 11 }]]))],
+    ['directory', inspect => verifyTestRootIdentity(inspect(), { dev: 5, ino: 11 })],
+  ];
+  for (const [kind, verify] of cases) {
+    assert.throws(() => verify(() => ({
+      dev: 5, ino: 99, nlink: 1,
+      isDirectory() { if (kind === 'directory') this.ino = 11; return kind === 'directory'; },
+      isFile() { if (kind === 'file') this.ino = 11; return kind === 'file'; },
+      isSymbolicLink: () => false,
+    })), /numeric metadata descriptor changed/);
+  }
+});
+
+test('unified tracked source verification rejects mutation in the identity inspection', () => {
+  let inspections = 0;
+  assert.throws(() => verifySecuritySourceIdentities(['scripts/example.mjs'], path => {
+    if (path === 'scripts') return { isDirectory: () => true, isSymbolicLink: () => false };
+    inspections++;
+    return {
+      dev: 5, ino: 99, nlink: 1,
+      isFile() { if (inspections === 2) this.ino = 11; return true; },
+      isSymbolicLink: () => false,
+    };
+  }, new Map([['scripts/example.mjs', { dev: 5, ino: 11 }]])), /numeric metadata descriptor changed/);
+  assert.equal(inspections, 2);
+});
+
+test('unified root verification detects predicate substitution during numeric extraction', () => {
+  assert.throws(() => verifyTestRootIdentity({
+    get dev() { this.isDirectory = () => false; return 5; },
+    ino: 11, isDirectory: () => true, isSymbolicLink: () => false,
+  }, { dev: 5, ino: 11 }), /predicate descriptor changed/);
+});
