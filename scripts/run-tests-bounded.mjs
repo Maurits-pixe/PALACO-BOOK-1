@@ -311,6 +311,22 @@ function readCheckedMetadataProperty(metadata, key) {
   return undefined;
 }
 
+function capturePredicateLineages(directory, file, symbolic) {
+  return freezeSnapshot({
+    directory: directory === undefined ? null : captureMetadataLineage(directory),
+    file: file === undefined ? null : captureMetadataLineage(file),
+    symbolic: symbolic === undefined ? null : captureMetadataLineage(symbolic),
+  });
+}
+
+function verifyPredicateLineages(directory, file, symbolic, lineages) {
+  if ((directory !== undefined && !sameMetadataLineage(directory, lineages.directory)) ||
+      (file !== undefined && !sameMetadataLineage(file, lineages.file)) ||
+      (symbolic !== undefined && !sameMetadataLineage(symbolic, lineages.symbolic))) {
+    throw new Error('Test-tree predicate prototype lineage changed');
+  }
+}
+
 function invokeCheckedTypePredicate(predicate, metadata) {
   if (!hasSafeMetadataPrototypeChain(metadata) || !isDirectTypePredicate(predicate)) {
     throw new Error('Unsafe metadata prototype chain');
@@ -346,11 +362,15 @@ function classifyStatPredicates(metadata, kind) {
   const opposite = kind === 'file' ? isDirectory : isFile;
   if (!isDirectTypePredicate(predicate) || !isDirectTypePredicate(symbolic) ||
       !isOptionalTypePredicate(opposite)) return 'invalid';
+  const lineages = capturePredicateLineages(isDirectory, isFile, symbolic);
   const ordinary = invokeCheckedTypePredicate(predicate, metadata);
+  verifyPredicateLineages(isDirectory, isFile, symbolic, lineages);
   const linked = invokeCheckedTypePredicate(symbolic, metadata);
+  verifyPredicateLineages(isDirectory, isFile, symbolic, lineages);
   if (typeof ordinary !== 'boolean' || typeof linked !== 'boolean') return 'invalid';
   if (opposite !== undefined) {
     const otherKind = invokeCheckedTypePredicate(opposite, metadata);
+    verifyPredicateLineages(isDirectory, isFile, symbolic, lineages);
     if (typeof otherKind !== 'boolean' || (ordinary && otherKind)) return 'contradictory';
   }
   return ordinary && !linked ? 'accepted' : 'rejected';
@@ -863,8 +883,11 @@ export function validateTestTreeEntryShape(entry) {
       !isOptionalTypePredicate(isSymbolicLink)) {
     throw new Error('Invalid test-tree directory entry type metadata');
   }
+  const lineages = capturePredicateLineages(isDirectory, isFile, isSymbolicLink);
   const directory = invokeCheckedTypePredicate(isDirectory, entry);
+  verifyPredicateLineages(isDirectory, isFile, isSymbolicLink, lineages);
   const file = invokeCheckedTypePredicate(isFile, entry);
+  verifyPredicateLineages(isDirectory, isFile, isSymbolicLink, lineages);
   if (typeof directory !== 'boolean' || typeof file !== 'boolean' ||
       (directory && file)) {
     throw new Error('Contradictory test-tree directory entry type metadata');
@@ -873,6 +896,7 @@ export function validateTestTreeEntryShape(entry) {
   // if it exists, its result must be a strict boolean, never a truthy alias.
   const symbolicLink = isSymbolicLink === undefined
     ? false : invokeCheckedTypePredicate(isSymbolicLink, entry);
+  verifyPredicateLineages(isDirectory, isFile, isSymbolicLink, lineages);
   if (typeof symbolicLink !== 'boolean') {
     throw new Error('Invalid test-tree symbolic-link type metadata');
   }
