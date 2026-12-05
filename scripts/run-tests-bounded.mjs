@@ -13,6 +13,22 @@ const isSafeIdentityInteger = Number.isSafeInteger;
 const freezeSnapshot = Object.freeze;
 const isInventoryArray = Array.isArray;
 const isInventoryProxy = utilTypes.isProxy;
+const getMetadataPrototype = Object.getPrototypeOf;
+const MAX_METADATA_PROTOTYPE_DEPTH = 64;
+
+// Check each object before asking for its prototype, so a proxy trap is never
+// used to establish the safety of the chain itself.
+function hasSafeMetadataPrototypeChain(value) {
+  if (value === null || (typeof value !== 'object' && typeof value !== 'function')) return false;
+  let current = value;
+  for (let depth = 0; depth < MAX_METADATA_PROTOTYPE_DEPTH; depth++) {
+    if (isInventoryProxy(current)) return false;
+    current = getMetadataPrototype(current);
+    if (current === null) return true;
+  }
+  return false;
+}
+
 const ownDescriptor = Object.getOwnPropertyDescriptor;
 const defineInventoryProperty = Object.defineProperty;
 const hasOwnInventoryProperty = Object.hasOwn;
@@ -105,7 +121,7 @@ function snapshotTypePredicates(metadata) {
 }
 
 function isDirectTypePredicate(predicate) {
-  return typeof predicate === 'function' && !isInventoryProxy(predicate);
+  return typeof predicate === 'function' && hasSafeMetadataPrototypeChain(predicate);
 }
 
 function isOptionalTypePredicate(predicate) {
@@ -113,7 +129,7 @@ function isOptionalTypePredicate(predicate) {
 }
 
 function classifyStatPredicates(metadata, kind) {
-  if (!metadata || typeof metadata !== 'object' || isInventoryProxy(metadata) ||
+  if (!metadata || typeof metadata !== 'object' || !hasSafeMetadataPrototypeChain(metadata) ||
       (kind !== 'file' && kind !== 'directory')) return 'invalid';
   const { isDirectory, isFile, isSymbolicLink: symbolic } = snapshotTypePredicates(metadata);
   const predicate = kind === 'file' ? isFile : isDirectory;
@@ -590,7 +606,7 @@ export function validateTestTreeEntryName(name, seenNames) {
 
 // Guard against incomplete or contradictory directory-entry metadata.
 export function validateTestTreeEntryShape(entry) {
-  if (!entry || typeof entry !== 'object' || isInventoryProxy(entry)) {
+  if (!entry || typeof entry !== 'object' || !hasSafeMetadataPrototypeChain(entry)) {
     throw new Error('Invalid test-tree directory entry type metadata');
   }
   // Snapshot accessor-backed predicate references before checking or invoking.
@@ -730,7 +746,7 @@ export function validateNestedFilesystemTests(
       inspected += 1;
       if (inspected > 10000) throw new Error('Nested tests scan exceeded entry limit');
       // Read the potentially accessor-backed name once; use that validated value.
-      if (isInventoryProxy(entry)) {
+      if (!entry || typeof entry !== 'object' || !hasSafeMetadataPrototypeChain(entry)) {
         throw new Error('Invalid test-tree directory entry type metadata');
       }
       const name = entry?.name;
