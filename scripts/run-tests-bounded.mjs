@@ -338,16 +338,27 @@ function invokeCheckedTypePredicate(predicate, metadata) {
   return value;
 }
 
+function verifyTypePredicateDescriptors(metadata, descriptors) {
+  if (!sameIdentityDescriptor(descriptors.directory, captureIdentityDescriptor(metadata, 'isDirectory')) ||
+      !sameIdentityDescriptor(descriptors.file, captureIdentityDescriptor(metadata, 'isFile')) ||
+      !sameIdentityDescriptor(descriptors.symbolic, captureIdentityDescriptor(metadata, 'isSymbolicLink'))) {
+    throw new Error('Test-tree predicate descriptor changed');
+  }
+}
+
 function snapshotTypePredicates(metadata) {
-  // Prepare all descriptors before any accessor can change another property.
-  const directory = captureIdentityDescriptor(metadata, 'isDirectory');
-  const file = captureIdentityDescriptor(metadata, 'isFile');
-  const symbolic = captureIdentityDescriptor(metadata, 'isSymbolicLink');
-  return {
-    isDirectory: readIdentityDescriptor(metadata, directory),
-    isFile: readIdentityDescriptor(metadata, file),
-    isSymbolicLink: readIdentityDescriptor(metadata, symbolic),
-  };
+  const descriptors = freezeSnapshot({
+    directory: captureIdentityDescriptor(metadata, 'isDirectory'),
+    file: captureIdentityDescriptor(metadata, 'isFile'),
+    symbolic: captureIdentityDescriptor(metadata, 'isSymbolicLink'),
+  });
+  const isDirectory = readIdentityDescriptor(metadata, descriptors.directory);
+  verifyTypePredicateDescriptors(metadata, descriptors);
+  const isFile = readIdentityDescriptor(metadata, descriptors.file);
+  verifyTypePredicateDescriptors(metadata, descriptors);
+  const isSymbolicLink = readIdentityDescriptor(metadata, descriptors.symbolic);
+  verifyTypePredicateDescriptors(metadata, descriptors);
+  return { isDirectory, isFile, isSymbolicLink, descriptors };
 }
 
 function isDirectTypePredicate(predicate) {
@@ -361,7 +372,7 @@ function isOptionalTypePredicate(predicate) {
 function classifyStatPredicates(metadata, kind) {
   if (!metadata || typeof metadata !== 'object' || !hasSafeMetadataPrototypeChain(metadata) ||
       (kind !== 'file' && kind !== 'directory')) return 'invalid';
-  const { isDirectory, isFile, isSymbolicLink: symbolic } = snapshotTypePredicates(metadata);
+  const { isDirectory, isFile, isSymbolicLink: symbolic, descriptors } = snapshotTypePredicates(metadata);
   const predicate = kind === 'file' ? isFile : isDirectory;
   const opposite = kind === 'file' ? isDirectory : isFile;
   if (!isDirectTypePredicate(predicate) || !isDirectTypePredicate(symbolic) ||
@@ -369,12 +380,15 @@ function classifyStatPredicates(metadata, kind) {
   const lineages = capturePredicateLineages(isDirectory, isFile, symbolic);
   const ordinary = invokeCheckedTypePredicate(predicate, metadata);
   verifyPredicateLineages(isDirectory, isFile, symbolic, lineages);
+  verifyTypePredicateDescriptors(metadata, descriptors);
   const linked = invokeCheckedTypePredicate(symbolic, metadata);
   verifyPredicateLineages(isDirectory, isFile, symbolic, lineages);
+  verifyTypePredicateDescriptors(metadata, descriptors);
   if (typeof ordinary !== 'boolean' || typeof linked !== 'boolean') return 'invalid';
   if (opposite !== undefined) {
     const otherKind = invokeCheckedTypePredicate(opposite, metadata);
     verifyPredicateLineages(isDirectory, isFile, symbolic, lineages);
+    verifyTypePredicateDescriptors(metadata, descriptors);
     if (typeof otherKind !== 'boolean' || (ordinary && otherKind)) return 'contradictory';
   }
   return ordinary && !linked ? 'accepted' : 'rejected';
@@ -881,7 +895,7 @@ export function validateTestTreeEntryShape(entry) {
   }
   // Snapshot accessor-backed predicate references before checking or invoking.
   // Never validate one function only to invoke a different getter result.
-  const { isDirectory, isFile, isSymbolicLink } = snapshotTypePredicates(entry);
+  const { isDirectory, isFile, isSymbolicLink, descriptors } = snapshotTypePredicates(entry);
   if (!isDirectTypePredicate(isDirectory) ||
       !isDirectTypePredicate(isFile) ||
       !isOptionalTypePredicate(isSymbolicLink)) {
@@ -890,8 +904,10 @@ export function validateTestTreeEntryShape(entry) {
   const lineages = capturePredicateLineages(isDirectory, isFile, isSymbolicLink);
   const directory = invokeCheckedTypePredicate(isDirectory, entry);
   verifyPredicateLineages(isDirectory, isFile, isSymbolicLink, lineages);
+  verifyTypePredicateDescriptors(entry, descriptors);
   const file = invokeCheckedTypePredicate(isFile, entry);
   verifyPredicateLineages(isDirectory, isFile, isSymbolicLink, lineages);
+  verifyTypePredicateDescriptors(entry, descriptors);
   if (typeof directory !== 'boolean' || typeof file !== 'boolean' ||
       (directory && file)) {
     throw new Error('Contradictory test-tree directory entry type metadata');
@@ -901,6 +917,7 @@ export function validateTestTreeEntryShape(entry) {
   const symbolicLink = isSymbolicLink === undefined
     ? false : invokeCheckedTypePredicate(isSymbolicLink, entry);
   verifyPredicateLineages(isDirectory, isFile, isSymbolicLink, lineages);
+  verifyTypePredicateDescriptors(entry, descriptors);
   if (typeof symbolicLink !== 'boolean') {
     throw new Error('Invalid test-tree symbolic-link type metadata');
   }
