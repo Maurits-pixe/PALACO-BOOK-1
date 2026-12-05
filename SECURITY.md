@@ -1745,3 +1745,7 @@ CI #1158 succeeded on phase 141. Stat and Dirent validators refuse direct proxy 
 ### Phase 143 — bounded metadata prototype chain integrity
 
 CI #1164 succeeded on phase 142. Stat and Dirent objects and captured predicates are checked for direct and indirect proxies using captured getPrototypeOf and isProxy references. Recursive directory scanning checks the entry chain before name access. Traversal is limited to 64 objects, including the input object. Three regressions cover indirect proxies, bounded traversal and replacement of getPrototypeOf. Ordinary accessors and callbacks can still mutate chains after inspection; this is not proof of OS provenance or protection against all filesystem TOCTOU races. GO-13 HOLD / DENY; no merge or deployment.
+
+### Phase 144 — checked metadata descriptor resolution
+
+CI #1170 succeeded on phase 143. Predicate and Dirent name reads now resolve own descriptors along checked prototype chains, preserve the original getter receiver, reject proxy getters and recheck chain safety after getter invocation. Four regressions cover getter-introduced proxy chains, callable proxy accessors, inherited getter compatibility and name getter mutation. Safe-to-safe prototype changes, arbitrary getter effects, predicate-time mutation and direct numeric metadata reads remain outside this phase; filesystem TOCTOU and trusted initialization boundaries remain. GO-13 HOLD / DENY; no merge or deployment.
