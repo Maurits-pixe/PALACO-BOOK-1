@@ -570,19 +570,26 @@ export function verifyUniqueTestTreeInodes(directories, files) {
     throw new Error('Invalid test-tree identity inventory');
   }
   const seen = new IdentityMap();
-  for (const [kind, inventory] of [['directory', directories], ['file', files]]) {
+  for (let inventoryIndex = 0; inventoryIndex < 2; inventoryIndex++) {
+    const kind = inventoryIndex === 0 ? 'directory' : 'file';
+    const inventory = inventoryIndex === 0 ? directories : files;
     for (const iterator = openIdentityIterator(inventory);;) {
       const step = nextIdentityEntry(iterator);
       if (step.done) break;
       const path = step.value[0];
       const identity = step.value[1];
       if (typeof path !== 'string' || path.length === 0 ||
-          !identity || !isSafeIdentityInteger(identity.dev) ||
-          !isSafeIdentityInteger(identity.ino) ||
-          identity.dev < 0 || identity.ino <= 0) {
+          !identity || typeof identity !== 'object' ||
+          !hasSafeMetadataPrototypeChain(identity)) {
         throw new Error('Invalid test-tree inode identity');
       }
-      const key = identity.dev + ':' + identity.ino;
+      const dev = readCheckedMetadataProperty(identity, 'dev');
+      const ino = readCheckedMetadataProperty(identity, 'ino');
+      if (!isSafeIdentityInteger(dev) || !isSafeIdentityInteger(ino) ||
+          dev < 0 || ino <= 0) {
+        throw new Error('Invalid test-tree inode identity');
+      }
+      const key = dev + ':' + ino;
       const previous = applyPredicate(mapGet, seen, [key]);
       if (previous) {
         throw new Error('Test-tree inode alias: ' + previous + ' and ' + kind + ':' + path);
