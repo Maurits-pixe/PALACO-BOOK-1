@@ -2431,3 +2431,48 @@ test('security path inventory length is bounded before any inspection', () => {
     /inventory unavailable/);
   assert.equal(inspected, 0);
 });
+
+test('security inventory rejects proxy arrays before executing traps', () => {
+  let traps = 0;
+  const paths = new Proxy(['scripts/a.mjs'], {
+    get() { traps++; throw new Error('untrusted get'); },
+    getOwnPropertyDescriptor() { traps++; throw new Error('untrusted descriptor'); },
+  });
+  let inspections = 0;
+  const inspect = () => { inspections++; throw new Error('unexpected inspection'); };
+  assert.throws(() => validateSecuritySourceTypes(paths, inspect), /inventory unavailable/);
+  assert.throws(() => captureSecuritySourceIdentities(paths, inspect), /inventory unavailable/);
+  assert.throws(() => verifySecuritySourceIdentities(paths, inspect, new Map()), /inventory unavailable/);
+  assert.equal(traps, 0);
+  assert.equal(inspections, 0);
+});
+
+test('security inventory rejects revoked proxies with controlled diagnostics', () => {
+  const { proxy, revoke } = Proxy.revocable(['scripts/a.mjs'], {});
+  revoke();
+  let inspections = 0;
+  assert.throws(() => validateSecuritySourceTypes(proxy, () => { inspections++; }),
+    /inventory unavailable/);
+  assert.equal(inspections, 0);
+});
+
+test('security inventory output descriptors ignore inherited descriptor accessors', () => {
+  const original = Object.getOwnPropertyDescriptor(Object.prototype, 'get');
+  let reads = 0;
+  let identities;
+  const inspect = path => path === 'scripts'
+    ? { isDirectory: () => true, isSymbolicLink: () => false }
+    : { dev: 5, ino: 11, nlink: 1, isFile: () => true, isSymbolicLink: () => false };
+  try {
+    Object.defineProperty(Object.prototype, 'get', {
+      __proto__: null, configurable: true,
+      get() { reads++; throw new Error('inherited descriptor accessor'); },
+    });
+    identities = captureSecuritySourceIdentities(['scripts/a.mjs'], inspect);
+  } finally {
+    if (original) Object.defineProperty(Object.prototype, 'get', original);
+    else delete Object.prototype.get;
+  }
+  assert.equal(reads, 0);
+  assert.deepEqual(identities.get('scripts/a.mjs'), { dev: 5, ino: 11 });
+});
