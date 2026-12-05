@@ -30,6 +30,7 @@ function hasSafeMetadataPrototypeChain(value) {
 }
 
 const ownDescriptor = Object.getOwnPropertyDescriptor;
+const sameDescriptorValue = Object.is;
 const defineInventoryProperty = Object.defineProperty;
 const hasOwnInventoryProperty = Object.hasOwn;
 const MAX_SECURITY_PATHS = 100_000;
@@ -97,15 +98,18 @@ function captureIdentityDescriptor(identity, key) {
     const descriptor = ownDescriptor(current, key);
     if (!descriptor) continue;
     if (hasOwnInventoryProperty(descriptor, 'value')) {
-      return freezeSnapshot({ accessor: false, value: descriptor.value });
+      return freezeSnapshot({ owner: current, accessor: false, value: descriptor.value,
+        writable: descriptor.writable, enumerable: descriptor.enumerable,
+        configurable: descriptor.configurable });
     }
     const getter = descriptor.get;
     if (getter !== undefined && !isDirectTypePredicate(getter)) {
       throw new Error('Unsafe metadata accessor');
     }
-    return freezeSnapshot({ accessor: true, getter });
+    return freezeSnapshot({ owner: current, accessor: true, getter, setter: descriptor.set,
+      enumerable: descriptor.enumerable, configurable: descriptor.configurable });
   }
-  return freezeSnapshot({ accessor: false, value: undefined });
+  return freezeSnapshot({ owner: null, accessor: false, value: undefined });
 }
 
 function snapshotIdentityDescriptors(inventory, kind) {
@@ -140,6 +144,28 @@ function readIdentityDescriptor(identity, descriptor) {
   const value = applyPredicate(descriptor.getter, identity, []);
   if (!hasSafeMetadataPrototypeChain(identity)) throw new Error('Unsafe metadata prototype chain');
   return value;
+}
+
+// Reconcile descriptors without invoking their getters again.
+function sameIdentityDescriptor(before, after) {
+  if (before.owner !== after.owner || before.accessor !== after.accessor) return false;
+  if (before.owner === null) return true;
+  if (before.enumerable !== after.enumerable || before.configurable !== after.configurable) return false;
+  return before.accessor
+    ? before.getter === after.getter && before.setter === after.setter
+    : before.writable === after.writable && sameDescriptorValue(before.value, after.value);
+}
+
+function verifyIdentityDescriptors(descriptors) {
+  for (const iterator = openIdentityIterator(descriptors);;) {
+    const step = nextIdentityEntry(iterator);
+    if (step.done) break;
+    const record = step.value[1];
+    if (!sameIdentityDescriptor(record.dev, captureIdentityDescriptor(record.identity, 'dev')) ||
+        !sameIdentityDescriptor(record.ino, captureIdentityDescriptor(record.identity, 'ino'))) {
+      throw new Error('Test-tree identity descriptor changed: ' + step.value[0]);
+    }
+  }
 }
 
 function snapshotIdentityValues(descriptors) {
@@ -631,6 +657,8 @@ export function verifyTestTreeDirectoryIdentities(expected, observed) {
   }
   verifyIdentityInventoryMembership(expected, expectedSnapshot);
   verifyIdentityInventoryMembership(observed, observedSnapshot);
+  verifyIdentityDescriptors(expectedDescriptors);
+  verifyIdentityDescriptors(observedDescriptors);
 }
 
 // Keep ordinary fixture files anchored to the initial test-tree inventory.
@@ -675,6 +703,8 @@ export function verifyTestTreeFileIdentities(expected, observed) {
   }
   verifyIdentityInventoryMembership(expected, expectedSnapshot);
   verifyIdentityInventoryMembership(observed, observedSnapshot);
+  verifyIdentityDescriptors(expectedDescriptors);
+  verifyIdentityDescriptors(observedDescriptors);
 }
 
 // Refuse filesystem identity aliases between distinct test-tree paths.
@@ -708,6 +738,8 @@ export function verifyUniqueTestTreeInodes(directories, files) {
   }
   verifyIdentityInventoryMembership(directories, directorySnapshot);
   verifyIdentityInventoryMembership(files, fileSnapshot);
+  verifyIdentityDescriptors(directoryDescriptors);
+  verifyIdentityDescriptors(fileDescriptors);
 }
 
 function checkTestInventory(
