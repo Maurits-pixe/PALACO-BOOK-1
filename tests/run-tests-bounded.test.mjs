@@ -2735,3 +2735,37 @@ test('identity inventory size is bounded before metadata reads', () => {
   assert.throws(() => verifyUniqueTestTreeInodes(directories, new Map()), /inventory exceeds limit/);
   assert.equal(reads, 0);
 });
+
+test('identity comparisons preserve baseline values before observed getters execute', () => {
+  for (const verify of [verifyTestTreeFileIdentities, verifyTestTreeDirectoryIdentities]) {
+    const baseline = { dev: 5, ino: 11 };
+    const expected = new Map([['/root/a', baseline]]);
+    const observed = new Map([['/root/a', {
+      get dev() { baseline.ino = 99; return 5; },
+      ino: 99,
+    }]]);
+    assert.throws(() => verify(expected, observed), /identity changed/);
+  }
+});
+
+test('inode alias snapshots preserve earlier values against later object mutation', () => {
+  const identity = { dev: 5, ino: 11 };
+  const directories = new Map([['/root', identity]]);
+  const files = new Map([['/root/file', {
+    get dev() { identity.ino = 99; return 5; },
+    ino: 11,
+  }]]);
+  assert.throws(() => verifyUniqueTestTreeInodes(directories, files), /inode alias/);
+});
+
+test('numeric identity snapshots read each field once per register', () => {
+  let reads = 0;
+  const makeIdentity = () => ({
+    get dev() { reads++; return 5; },
+    get ino() { reads++; return 11; },
+  });
+  const expected = new Map([['/root/a', makeIdentity()]]);
+  const observed = new Map([['/root/a', makeIdentity()]]);
+  assert.doesNotThrow(() => verifyTestTreeFileIdentities(expected, observed));
+  assert.equal(reads, 4);
+});
