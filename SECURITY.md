@@ -1733,3 +1733,7 @@ CI #1140 succeeded on phase 138. Two duplicate-path checks now build sets using 
 ### Phase 140 — immutable array inventory integrity
 
 CI #1146 succeeded on phase 139. Security-source validation, capture and verification now use one frozen inventory snapshot per invocation, accepting only own string-valued data properties at each index, with a 100,000-entry cap. Captured descriptor and define-property intrinsics avoid ordinary inherited index setters and accessor invocation. Three regressions cover inherited and accessor indices, caller mutation during inspection and the inventory bound. The cap is a policy choice; array proxies may still execute descriptor or length traps, and other runtime references and filesystem TOCTOU races remain outside the guarantee. GO-13 HOLD / DENY; no merge or deployment.
+
+### Phase 141 — proxy and descriptor integrity
+
+CI #1152 succeeded on phase 140. The security-path snapshot rejects proxy inputs (including revoked proxies) using the captured Node.js util.types.isProxy reference before Array.isArray, length or descriptor reads. Output property descriptors use a null prototype to avoid inherited descriptor accessors. Three regression tests cover proxy trap avoidance, revoked proxies and descriptor pollution. This policy intentionally excludes proxy-wrapped arrays; other proxy-capable inputs, arbitrary runtime changes and filesystem TOCTOU remain outside this phase. GO-13 HOLD / DENY; no merge or deployment.
