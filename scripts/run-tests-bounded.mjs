@@ -139,6 +139,17 @@ function readCheckedMetadataProperty(metadata, key) {
   return undefined;
 }
 
+function invokeCheckedTypePredicate(predicate, metadata) {
+  if (!hasSafeMetadataPrototypeChain(metadata) || !isDirectTypePredicate(predicate)) {
+    throw new Error('Unsafe metadata prototype chain');
+  }
+  const value = applyPredicate(predicate, metadata, []);
+  if (!hasSafeMetadataPrototypeChain(metadata)) {
+    throw new Error('Unsafe metadata prototype chain');
+  }
+  return value;
+}
+
 function snapshotTypePredicates(metadata) {
   return {
     isDirectory: readCheckedMetadataProperty(metadata, 'isDirectory'),
@@ -163,11 +174,11 @@ function classifyStatPredicates(metadata, kind) {
   const opposite = kind === 'file' ? isDirectory : isFile;
   if (!isDirectTypePredicate(predicate) || !isDirectTypePredicate(symbolic) ||
       !isOptionalTypePredicate(opposite)) return 'invalid';
-  const ordinary = applyPredicate(predicate, metadata, []);
-  const linked = applyPredicate(symbolic, metadata, []);
+  const ordinary = invokeCheckedTypePredicate(predicate, metadata);
+  const linked = invokeCheckedTypePredicate(symbolic, metadata);
   if (typeof ordinary !== 'boolean' || typeof linked !== 'boolean') return 'invalid';
   if (opposite !== undefined) {
-    const otherKind = applyPredicate(opposite, metadata, []);
+    const otherKind = invokeCheckedTypePredicate(opposite, metadata);
     if (typeof otherKind !== 'boolean' || (ordinary && otherKind)) return 'contradictory';
   }
   return ordinary && !linked ? 'accepted' : 'rejected';
@@ -181,7 +192,7 @@ export function validateDependencyManifestTypes(inspect) {
   for (let index = 0, length = DEPENDENCY_MANIFEST_PATHS.length; index < length; index++) {
     const path = DEPENDENCY_MANIFEST_PATHS[index];
     const metadata = inspect(path);
-    if (!validatePinnedStatPredicates(metadata, 'file') || metadata.nlink !== 1) {
+    if (!validatePinnedStatPredicates(metadata, 'file') || readCheckedMetadataProperty(metadata, 'nlink') !== 1) {
       throw new Error('Dependency manifest is not a singly linked regular file: ' + path);
     }
   }
@@ -196,7 +207,9 @@ export function captureDependencyManifestIdentities(inspect) {
     if (!validatePinnedStatPredicates(stat, 'file')) {
       throw new Error('Cannot pin dependency manifest identity: ' + path);
     }
-    const { dev, ino, nlink } = stat;
+    const dev = readCheckedMetadataProperty(stat, 'dev');
+    const ino = readCheckedMetadataProperty(stat, 'ino');
+    const nlink = readCheckedMetadataProperty(stat, 'nlink');
     if (nlink !== 1 || !isSafeIdentityInteger(dev) || !isSafeIdentityInteger(ino) ||
         dev < 0 || ino <= 0) {
       throw new Error('Cannot pin dependency manifest identity: ' + path);
@@ -218,8 +231,11 @@ export function verifyDependencyManifestIdentities(inspect, identities) {
     if (!expected || !validatePinnedStatPredicates(stat, 'file')) {
       throw new Error('Dependency manifest identity changed: ' + path);
     }
-    const { dev, ino, nlink } = stat;
-    const { dev: expectedDev, ino: expectedIno } = expected;
+    const dev = readCheckedMetadataProperty(stat, 'dev');
+    const ino = readCheckedMetadataProperty(stat, 'ino');
+    const nlink = readCheckedMetadataProperty(stat, 'nlink');
+    const expectedDev = readCheckedMetadataProperty(expected, 'dev');
+    const expectedIno = readCheckedMetadataProperty(expected, 'ino');
     if (nlink !== 1 || !isSafeIdentityInteger(expectedDev) || !isSafeIdentityInteger(expectedIno) ||
         expectedDev < 0 || expectedIno <= 0 ||
         dev !== expectedDev || ino !== expectedIno) {
@@ -272,7 +288,7 @@ function validateSecuritySourceSnapshot(paths, inspect) {
       }
     }
     const file = inspect(path);
-    if (!validatePinnedStatPredicates(file, 'file') || file.nlink !== 1) {
+    if (!validatePinnedStatPredicates(file, 'file') || readCheckedMetadataProperty(file, 'nlink') !== 1) {
       throw new Error('Tracked security source is not a singly linked regular file');
     }
   }
@@ -293,7 +309,8 @@ export function captureSecurityDirectoryIdentities(inspect) {
     if (!validatePinnedStatPredicates(stat, 'directory')) {
       throw new Error('Cannot pin security directory identity: ' + path);
     }
-    const { dev, ino } = stat;
+    const dev = readCheckedMetadataProperty(stat, 'dev');
+    const ino = readCheckedMetadataProperty(stat, 'ino');
     if (!isSafeIdentityInteger(dev) || !isSafeIdentityInteger(ino) ||
         dev < 0 || ino <= 0) {
       throw new Error('Cannot pin security directory identity: ' + path);
@@ -315,8 +332,10 @@ export function verifySecurityDirectoryIdentities(inspect, identities) {
     if (!expected || !validatePinnedStatPredicates(stat, 'directory')) {
       throw new Error('Security directory identity changed: ' + path);
     }
-    const { dev, ino } = stat;
-    const { dev: expectedDev, ino: expectedIno } = expected;
+    const dev = readCheckedMetadataProperty(stat, 'dev');
+    const ino = readCheckedMetadataProperty(stat, 'ino');
+    const expectedDev = readCheckedMetadataProperty(expected, 'dev');
+    const expectedIno = readCheckedMetadataProperty(expected, 'ino');
     if (!isSafeIdentityInteger(expectedDev) || !isSafeIdentityInteger(expectedIno) ||
         expectedDev < 0 || expectedIno <= 0 ||
         dev !== expectedDev || ino !== expectedIno) {
@@ -339,7 +358,9 @@ export function captureSecuritySourceIdentities(paths, inspect) {
     if (!validatePinnedStatPredicates(stat, 'file')) {
       throw new Error('Cannot pin tracked security source identity: ' + path);
     }
-    const { dev, ino, nlink } = stat;
+    const dev = readCheckedMetadataProperty(stat, 'dev');
+    const ino = readCheckedMetadataProperty(stat, 'ino');
+    const nlink = readCheckedMetadataProperty(stat, 'nlink');
     if (nlink !== 1 || !isSafeIdentityInteger(dev) || !isSafeIdentityInteger(ino) ||
         dev < 0 || ino <= 0) {
       throw new Error('Cannot pin tracked security source identity: ' + path);
@@ -363,8 +384,11 @@ export function verifySecuritySourceIdentities(paths, inspect, identities) {
     if (!original || !validatePinnedStatPredicates(stat, 'file')) {
       throw new Error('Tracked security source identity changed: ' + path);
     }
-    const { dev, ino, nlink } = stat;
-    const { dev: expectedDev, ino: expectedIno } = original;
+    const dev = readCheckedMetadataProperty(stat, 'dev');
+    const ino = readCheckedMetadataProperty(stat, 'ino');
+    const nlink = readCheckedMetadataProperty(stat, 'nlink');
+    const expectedDev = readCheckedMetadataProperty(original, 'dev');
+    const expectedIno = readCheckedMetadataProperty(original, 'ino');
     if (nlink !== 1 || !isSafeIdentityInteger(expectedDev) || !isSafeIdentityInteger(expectedIno) ||
         expectedDev < 0 || expectedIno <= 0 ||
         dev !== expectedDev || ino !== expectedIno) {
@@ -464,7 +488,8 @@ export function recordTestTreeDirectoryIdentity(identities, path, metadata) {
       !validatePinnedStatPredicates(metadata, 'directory') || applyPredicate(mapHas, identities, [path])) {
     throw new Error('Cannot pin test-tree directory identity: ' + path);
   }
-  const { dev, ino } = metadata;
+  const dev = readCheckedMetadataProperty(metadata, 'dev');
+  const ino = readCheckedMetadataProperty(metadata, 'ino');
   if (!isSafeIdentityInteger(dev) || !isSafeIdentityInteger(ino) ||
       dev < 0 || ino <= 0) {
     throw new Error('Cannot pin test-tree directory identity: ' + path);
@@ -486,8 +511,10 @@ export function verifyTestTreeDirectoryIdentities(expected, observed) {
     if (!current || !original) {
       throw new Error('Test-tree directory identity changed: ' + path);
     }
-    const { dev, ino } = current;
-    const { dev: expectedDev, ino: expectedIno } = original;
+    const dev = readCheckedMetadataProperty(current, 'dev');
+    const ino = readCheckedMetadataProperty(current, 'ino');
+    const expectedDev = readCheckedMetadataProperty(original, 'dev');
+    const expectedIno = readCheckedMetadataProperty(original, 'ino');
     if (!isSafeIdentityInteger(expectedDev) || !isSafeIdentityInteger(expectedIno) ||
         expectedDev < 0 || expectedIno <= 0 || dev !== expectedDev || ino !== expectedIno) {
       throw new Error('Test-tree directory identity changed: ' + path);
@@ -501,7 +528,9 @@ export function recordTestTreeFileIdentity(identities, path, metadata) {
       !validatePinnedStatPredicates(metadata, 'file') || applyPredicate(mapHas, identities, [path])) {
     throw new Error('Cannot pin test-tree file identity: ' + path);
   }
-  const { dev, ino, nlink } = metadata;
+  const dev = readCheckedMetadataProperty(metadata, 'dev');
+  const ino = readCheckedMetadataProperty(metadata, 'ino');
+  const nlink = readCheckedMetadataProperty(metadata, 'nlink');
   if (nlink !== 1 || !isSafeIdentityInteger(dev) || !isSafeIdentityInteger(ino) ||
       dev < 0 || ino <= 0) {
     throw new Error('Cannot pin test-tree file identity: ' + path);
@@ -523,8 +552,10 @@ export function verifyTestTreeFileIdentities(expected, observed) {
     if (!current || !original) {
       throw new Error('Test-tree file identity changed: ' + path);
     }
-    const { dev, ino } = current;
-    const { dev: expectedDev, ino: expectedIno } = original;
+    const dev = readCheckedMetadataProperty(current, 'dev');
+    const ino = readCheckedMetadataProperty(current, 'ino');
+    const expectedDev = readCheckedMetadataProperty(original, 'dev');
+    const expectedIno = readCheckedMetadataProperty(original, 'ino');
     if (!isSafeIdentityInteger(expectedDev) || !isSafeIdentityInteger(expectedIno) ||
         expectedDev < 0 || expectedIno <= 0 || dev !== expectedDev || ino !== expectedIno) {
       throw new Error('Test-tree file identity changed: ' + path);
@@ -644,8 +675,8 @@ export function validateTestTreeEntryShape(entry) {
       !isOptionalTypePredicate(isSymbolicLink)) {
     throw new Error('Invalid test-tree directory entry type metadata');
   }
-  const directory = applyPredicate(isDirectory, entry, []);
-  const file = applyPredicate(isFile, entry, []);
+  const directory = invokeCheckedTypePredicate(isDirectory, entry);
+  const file = invokeCheckedTypePredicate(isFile, entry);
   if (typeof directory !== 'boolean' || typeof file !== 'boolean' ||
       (directory && file)) {
     throw new Error('Contradictory test-tree directory entry type metadata');
@@ -653,7 +684,7 @@ export function validateTestTreeEntryShape(entry) {
   // An absent symlink method is permitted for legacy synthetic entries;
   // if it exists, its result must be a strict boolean, never a truthy alias.
   const symbolicLink = isSymbolicLink === undefined
-    ? false : applyPredicate(isSymbolicLink, entry, []);
+    ? false : invokeCheckedTypePredicate(isSymbolicLink, entry);
   if (typeof symbolicLink !== 'boolean') {
     throw new Error('Invalid test-tree symbolic-link type metadata');
   }
@@ -765,7 +796,7 @@ export function validateNestedFilesystemTests(
         throw new Error('Test-tree directory became an unsafe filesystem entry');
       }
       // Pin the original values before an observer can mutate its metadata.
-      entryIdentity = { dev: entryMetadata.dev, ino: entryMetadata.ino };
+      entryIdentity = { dev: readCheckedMetadataProperty(entryMetadata, 'dev'), ino: readCheckedMetadataProperty(entryMetadata, 'ino') };
       if (onDirectory) onDirectory(directory, entryMetadata);
     }
     const seenNames = new IdentitySet();
@@ -800,20 +831,20 @@ export function validateNestedFilesystemTests(
           // to the same inode, including otherwise innocuous fixture names.
           const path = childPath;
           const stat = inspectFile(path);
-          if (!validateTestTreeStatType(stat, 'file') || stat.nlink !== 1) {
+          if (!validateTestTreeStatType(stat, 'file') || readCheckedMetadataProperty(stat, 'nlink') !== 1) {
             throw new Error('Test-tree regular file must have exactly one hard link');
           }
           if (onFile) {
             const originalIdentity = {
-              dev: stat.dev, ino: stat.ino, nlink: stat.nlink,
+              dev: readCheckedMetadataProperty(stat, 'dev'), ino: readCheckedMetadataProperty(stat, 'ino'), nlink: readCheckedMetadataProperty(stat, 'nlink'),
             };
             onFile(path, stat);
             // Reject a file swapped while its identity was being recorded.
             const exitStat = inspectFile(path);
             if (!validateTestTreeStatType(exitStat, 'file') ||
-                exitStat.nlink !== originalIdentity.nlink ||
-                exitStat.dev !== originalIdentity.dev ||
-                exitStat.ino !== originalIdentity.ino) {
+                readCheckedMetadataProperty(exitStat, 'nlink') !== originalIdentity.nlink ||
+                readCheckedMetadataProperty(exitStat, 'dev') !== originalIdentity.dev ||
+                readCheckedMetadataProperty(exitStat, 'ino') !== originalIdentity.ino) {
               throw new Error('Test-tree file identity changed during inspection');
             }
           }
@@ -825,8 +856,8 @@ export function validateNestedFilesystemTests(
     if (inspectDirectory) {
       const exitMetadata = inspectDirectory(directory);
       if (!validateTestTreeStatType(exitMetadata, 'directory') ||
-          exitMetadata.dev !== entryIdentity.dev ||
-          exitMetadata.ino !== entryIdentity.ino) {
+          readCheckedMetadataProperty(exitMetadata, 'dev') !== entryIdentity.dev ||
+          readCheckedMetadataProperty(exitMetadata, 'ino') !== entryIdentity.ino) {
         throw new Error('Test-tree directory identity changed during enumeration');
       }
     }
@@ -841,7 +872,7 @@ export function validateTestFileTypes(planned, inspect) {
     if (!validatePinnedStatPredicates(metadata, 'file')) {
       throw new Error('Test entry is not a regular file: ' + name);
     }
-    if (metadata.nlink !== 1) {
+    if (readCheckedMetadataProperty(metadata, 'nlink') !== 1) {
       throw new Error('Mandatory test file must have exactly one hard link: ' + name);
     }
   }
@@ -856,7 +887,9 @@ export function captureMandatoryTestIdentities(planned, inspect) {
     if (!validatePinnedStatPredicates(stat, 'file')) {
       throw new Error('Cannot pin mandatory test file identity: ' + name);
     }
-    const { dev, ino, nlink } = stat;
+    const dev = readCheckedMetadataProperty(stat, 'dev');
+    const ino = readCheckedMetadataProperty(stat, 'ino');
+    const nlink = readCheckedMetadataProperty(stat, 'nlink');
     if (nlink !== 1 || !isSafeIdentityInteger(dev) || !isSafeIdentityInteger(ino) ||
         dev < 0 || ino <= 0) {
       throw new Error('Cannot pin mandatory test file identity: ' + name);
@@ -879,8 +912,11 @@ export function verifyMandatoryTestIdentities(planned, inspect, identities) {
     if (!expected || !validatePinnedStatPredicates(stat, 'file')) {
       throw new Error('Mandatory test file identity changed: ' + name);
     }
-    const { dev, ino, nlink } = stat;
-    const { dev: expectedDev, ino: expectedIno } = expected;
+    const dev = readCheckedMetadataProperty(stat, 'dev');
+    const ino = readCheckedMetadataProperty(stat, 'ino');
+    const nlink = readCheckedMetadataProperty(stat, 'nlink');
+    const expectedDev = readCheckedMetadataProperty(expected, 'dev');
+    const expectedIno = readCheckedMetadataProperty(expected, 'ino');
     if (nlink !== 1 || !isSafeIdentityInteger(expectedDev) || !isSafeIdentityInteger(expectedIno) ||
         expectedDev < 0 || expectedIno <= 0 ||
         dev !== expectedDev || ino !== expectedIno) {
@@ -899,7 +935,8 @@ export function validateTestDirectory(metadata) {
 // Detect replacement of the entire tests root with another directory inode.
 export function captureTestRootIdentity(metadata) {
   validateTestDirectory(metadata);
-  const { dev, ino } = metadata;
+  const dev = readCheckedMetadataProperty(metadata, 'dev');
+  const ino = readCheckedMetadataProperty(metadata, 'ino');
   if (!isSafeIdentityInteger(dev) || !isSafeIdentityInteger(ino) ||
       dev < 0 || ino <= 0) {
     throw new Error('Cannot pin tests root identity');
@@ -910,8 +947,10 @@ export function captureTestRootIdentity(metadata) {
 export function verifyTestRootIdentity(metadata, expected) {
   validateTestDirectory(metadata);
   if (!expected) throw new Error('Tests root identity changed');
-  const { dev: expectedDev, ino: expectedIno } = expected;
-  const { dev, ino } = metadata;
+  const expectedDev = readCheckedMetadataProperty(expected, 'dev');
+    const expectedIno = readCheckedMetadataProperty(expected, 'ino');
+  const dev = readCheckedMetadataProperty(metadata, 'dev');
+  const ino = readCheckedMetadataProperty(metadata, 'ino');
   if (!isSafeIdentityInteger(expectedDev) || !isSafeIdentityInteger(expectedIno) ||
       expectedDev < 0 || expectedIno <= 0 || dev !== expectedDev ||
       ino !== expectedIno) {
