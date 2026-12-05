@@ -1697,3 +1697,7 @@ CI #1086 succeeded on phase 129. Fifteen legacy stat type checks now use a share
 ### Phase 131 — cross-predicate consistency guard
 
 CI #1092 succeeded on phase 130. The shared legacy stat validator now captures all three type predicate references before invocation, rejects malformed opposite predicates, and requires a present opposite predicate to return literal false. Single-predicate metadata remains supported. Three regressions cover contradictions, replacement and compatibility. The phase 129 invalid numeric identity fixture now uses separate unambiguous directory and file objects so that its numeric assertions remain meaningful. This does not eliminate arbitrary callback side effects or filesystem TOCTOU races. GO-13 HOLD / DENY; no merge or deployment.
+
+### Phase 132 — unified filesystem stat classification
+
+CI #1098 succeeded on phase 131. Legacy and recursive stat validators now share one classifier for pinned predicate references, strict boolean results and contradictory types, retaining caller-specific diagnostic behavior. Two regression tests cover acceptance parity and diagnostic distinctions. Legacy rejected inputs may now invoke additional captured predicates before rejection; arbitrary callback side effects remain outside the guarantee. Dirent validation remains separate because its predicate requirements differ. Filesystem TOCTOU races remain. GO-13 HOLD / DENY; no merge or deployment.
