@@ -1737,3 +1737,7 @@ CI #1146 succeeded on phase 139. Security-source validation, capture and verific
 ### Phase 141 — proxy and descriptor integrity
 
 CI #1152 succeeded on phase 140. The security-path snapshot rejects proxy inputs (including revoked proxies) using the captured Node.js util.types.isProxy reference before Array.isArray, length or descriptor reads. Output property descriptors use a null prototype to avoid inherited descriptor accessors. Three regression tests cover proxy trap avoidance, revoked proxies and descriptor pollution. This policy intentionally excludes proxy-wrapped arrays; other proxy-capable inputs, arbitrary runtime changes and filesystem TOCTOU remain outside this phase. GO-13 HOLD / DENY; no merge or deployment.
+
+### Phase 142 — metadata proxy authenticity guard
+
+CI #1158 succeeded on phase 141. Stat and Dirent validators refuse direct proxy objects and callable proxy predicates before relevant property reads or invocation. Recursive scanning also refuses proxy Dirent entries before reading their names. Three regressions cover get/apply trap avoidance, revoked proxies and ordinary metadata compatibility. This intentionally rejects proxy-wrapped metadata and callable proxy predicates, but does not authenticate ordinary objects as genuine OS metadata, detect proxies elsewhere in prototype chains, or prevent accessor side effects and filesystem TOCTOU races. GO-13 HOLD / DENY; no merge or deployment.
