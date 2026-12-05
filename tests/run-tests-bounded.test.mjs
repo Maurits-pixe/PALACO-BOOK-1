@@ -2476,3 +2476,39 @@ test('security inventory output descriptors ignore inherited descriptor accessor
   assert.equal(reads, 0);
   assert.deepEqual(identities.get('scripts/a.mjs'), { dev: 5, ino: 11 });
 });
+
+test('metadata validators reject proxy objects without invoking get traps', () => {
+  let traps = 0;
+  const metadata = new Proxy({}, {
+    get() { traps++; throw new Error('untrusted metadata access'); },
+  });
+  assert.throws(() => validateTestTreeStatType(metadata, 'file'), /Invalid test-tree filesystem type metadata/);
+  assert.throws(() => validateTestTreeEntryShape(metadata), /Invalid test-tree directory entry type metadata/);
+  assert.throws(() => validateDependencyManifestTypes(() => metadata), /not a singly linked regular file/);
+  assert.throws(() => validateNestedFilesystemTests('/root', () => [metadata]), /Invalid test-tree directory entry type metadata/);
+  assert.equal(traps, 0);
+});
+
+test('metadata validators reject callable proxy predicates before invocation', () => {
+  let traps = 0;
+  let calls = 0;
+  const proxy = new Proxy(() => false, {
+    apply() { traps++; return false; },
+  });
+  const stat = { isFile() { calls++; return true; }, isDirectory: () => false, isSymbolicLink: proxy };
+  assert.throws(() => validateTestTreeStatType(stat, 'file'), /Invalid test-tree filesystem type metadata/);
+  assert.throws(() => validateTestTreeEntryShape(stat), /Invalid test-tree directory entry type metadata/);
+  assert.throws(() => validateDependencyManifestTypes(() => stat), /not a singly linked regular file/);
+  assert.equal(traps, 0);
+  assert.equal(calls, 0);
+});
+
+test('metadata validators reject revoked proxies while accepting ordinary metadata', () => {
+  const { proxy, revoke } = Proxy.revocable({}, {});
+  revoke();
+  assert.throws(() => validateTestTreeStatType(proxy, 'file'), /Invalid test-tree filesystem type metadata/);
+  assert.throws(() => validateTestTreeEntryShape(proxy), /Invalid test-tree directory entry type metadata/);
+  const stat = { isFile: () => true, isDirectory: () => false, isSymbolicLink: () => false };
+  assert.equal(validateTestTreeStatType(stat, 'file'), true);
+  assert.deepEqual(validateTestTreeEntryShape(stat), { directory: false, file: true, symbolicLink: false });
+});
