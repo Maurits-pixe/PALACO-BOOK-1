@@ -2558,3 +2558,66 @@ test('metadata prototype traversal is bounded and retains its captured intrinsic
   assert.equal(result, true);
   assert.equal(intercepted, 0);
 });
+
+test('metadata getter cannot introduce a proxy prototype before subsequent reads', () => {
+  let traps = 0;
+  let reads = 0;
+  const proxy = new Proxy({}, {
+    get() { traps++; throw new Error('untrusted proxy read'); },
+    getPrototypeOf() { traps++; throw new Error('untrusted proxy prototype'); },
+  });
+  const metadata = {
+    get isDirectory() {
+      reads++;
+      Object.setPrototypeOf(this, proxy);
+      return () => false;
+    },
+  };
+  assert.throws(() => validateTestTreeStatType(metadata, 'file'), /Unsafe metadata prototype chain/);
+  assert.equal(reads, 1);
+  assert.equal(traps, 0);
+});
+
+test('metadata descriptor resolution refuses callable proxy getters', () => {
+  let traps = 0;
+  const getter = new Proxy(() => () => true, {
+    apply() { traps++; throw new Error('untrusted getter'); },
+  });
+  const metadata = { isDirectory: () => false, isSymbolicLink: () => false };
+  Object.defineProperty(metadata, 'isFile', { get: getter });
+  assert.throws(() => validateTestTreeEntryShape(metadata), /Unsafe metadata accessor/);
+  assert.throws(() => validateTestTreeStatType(metadata, 'file'), /Unsafe metadata accessor/);
+  assert.equal(traps, 0);
+});
+
+test('metadata descriptor resolution preserves inherited getter receiver and single reads', () => {
+  let reads = 0;
+  const prototype = {
+    get isFile() {
+      reads++;
+      assert.equal(this.marker, 'receiver');
+      return function () { return this.marker === 'receiver'; };
+    },
+    isDirectory: () => false,
+    isSymbolicLink: () => false,
+  };
+  const metadata = Object.assign(Object.create(prototype), { marker: 'receiver' });
+  assert.equal(validateTestTreeStatType(metadata, 'file'), true);
+  assert.deepEqual(validateTestTreeEntryShape(metadata), { directory: false, file: true, symbolicLink: false });
+  assert.equal(reads, 2);
+});
+
+test('recursive scan rejects a name getter that introduces a proxy chain', () => {
+  let traps = 0;
+  const proxy = new Proxy({}, {
+    get() { traps++; throw new Error('untrusted name chain'); },
+  });
+  const entry = {
+    get name() { Object.setPrototypeOf(this, proxy); return 'fixture.json'; },
+    isFile: () => true,
+    isDirectory: () => false,
+    isSymbolicLink: () => false,
+  };
+  assert.throws(() => validateNestedFilesystemTests('/root', () => [entry]), /Unsafe metadata prototype chain/);
+  assert.equal(traps, 0);
+});
