@@ -1701,3 +1701,7 @@ CI #1092 succeeded on phase 130. The shared legacy stat validator now captures a
 ### Phase 132 — unified filesystem stat classification
 
 CI #1098 succeeded on phase 131. Legacy and recursive stat validators now share one classifier for pinned predicate references, strict boolean results and contradictory types, retaining caller-specific diagnostic behavior. Two regression tests cover acceptance parity and diagnostic distinctions. Legacy rejected inputs may now invoke additional captured predicates before rejection; arbitrary callback side effects remain outside the guarantee. Dirent validation remains separate because its predicate requirements differ. Filesystem TOCTOU races remain. GO-13 HOLD / DENY; no merge or deployment.
+
+### Phase 133 — Dirent and stat predicate harmonization
+
+CI #1104 succeeded on phase 132. Dirent and stat validators now share a single reference snapshot and optional-predicate shape check. Each retains its original required predicates, invocation order, strict boolean checks and diagnostics. Two regressions cover exactly-once property reads and distinct metadata contracts. Callback side effects and filesystem TOCTOU races remain outside the guarantee. New-head CI not yet verified. GO-13 HOLD / DENY; no merge or deployment.
