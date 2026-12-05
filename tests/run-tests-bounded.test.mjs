@@ -2161,3 +2161,55 @@ test('predicate invocation retains the intrinsic after Reflect.apply replacement
   }
   assert.equal(intercepted, 0);
 });
+
+test('identity validation retains captured safe integer intrinsic after replacement', () => {
+  const original = Number.isSafeInteger;
+  const stat = { dev: 1.5, ino: 11, isDirectory: () => true, isSymbolicLink: () => false };
+  let intercepted = 0;
+  let error;
+  try {
+    Number.isSafeInteger = () => { intercepted++; return true; };
+    try { captureTestRootIdentity(stat); } catch (caught) { error = caught; }
+  } finally { Number.isSafeInteger = original; }
+  assert.match(error?.message ?? '', /Cannot pin tests root identity/);
+  assert.equal(intercepted, 0);
+});
+
+test('identity snapshots retain captured freeze intrinsic after replacement', () => {
+  const original = Object.freeze;
+  const stat = { dev: 5, ino: 11, isDirectory: () => true, isSymbolicLink: () => false };
+  let intercepted = 0;
+  let identity;
+  try {
+    Object.freeze = value => { intercepted++; return value; };
+    identity = captureTestRootIdentity(stat);
+  } finally { Object.freeze = original; }
+  assert.equal(intercepted, 0);
+  assert.deepEqual(identity, { dev: 5, ino: 11 });
+  assert.ok(Object.isFrozen(identity));
+  assert.throws(() => { identity.ino = 99; }, TypeError);
+});
+
+test('identity recorder remains protected when predicate replaces numeric and freeze intrinsics', () => {
+  const originalInteger = Number.isSafeInteger;
+  const originalFreeze = Object.freeze;
+  const identities = new Map();
+  let intercepted = 0;
+  try {
+    recordTestTreeFileIdentity(identities, '/root/file', {
+      dev: 5, ino: 11, nlink: 1,
+      isFile() {
+        Number.isSafeInteger = () => { intercepted++; return false; };
+        Object.freeze = value => { intercepted++; return value; };
+        return true;
+      },
+      isSymbolicLink: () => false,
+    });
+  } finally {
+    Number.isSafeInteger = originalInteger;
+    Object.freeze = originalFreeze;
+  }
+  assert.equal(intercepted, 0);
+  assert.ok(Object.isFrozen(identities.get('/root/file')));
+  assert.deepEqual(identities.get('/root/file'), { dev: 5, ino: 11 });
+});
