@@ -39,15 +39,26 @@ export const DEPENDENCY_MANIFEST_PATHS = Object.freeze([
 ]);
 
 // Capture required type predicates before invoking either one.
+// Shared reference snapshot; each caller retains its own required predicates.
+function snapshotTypePredicates(metadata) {
+  return {
+    isDirectory: metadata.isDirectory,
+    isFile: metadata.isFile,
+    isSymbolicLink: metadata.isSymbolicLink,
+  };
+}
+
+function isOptionalTypePredicate(predicate) {
+  return predicate === undefined || typeof predicate === 'function';
+}
+
 function classifyStatPredicates(metadata, kind) {
   if (!metadata || (kind !== 'file' && kind !== 'directory')) return 'invalid';
-  const isDirectory = metadata.isDirectory;
-  const isFile = metadata.isFile;
-  const symbolic = metadata.isSymbolicLink;
+  const { isDirectory, isFile, isSymbolicLink: symbolic } = snapshotTypePredicates(metadata);
   const predicate = kind === 'file' ? isFile : isDirectory;
   const opposite = kind === 'file' ? isDirectory : isFile;
   if (typeof predicate !== 'function' || typeof symbolic !== 'function' ||
-      (opposite !== undefined && typeof opposite !== 'function')) return 'invalid';
+      !isOptionalTypePredicate(opposite)) return 'invalid';
   const ordinary = predicate.call(metadata);
   const linked = symbolic.call(metadata);
   if (typeof ordinary !== 'boolean' || typeof linked !== 'boolean') return 'invalid';
@@ -478,13 +489,10 @@ export function validateTestTreeEntryShape(entry) {
   }
   // Snapshot accessor-backed predicate references before checking or invoking.
   // Never validate one function only to invoke a different getter result.
-  const isDirectory = entry.isDirectory;
-  const isFile = entry.isFile;
-  const isSymbolicLink = entry.isSymbolicLink;
+  const { isDirectory, isFile, isSymbolicLink } = snapshotTypePredicates(entry);
   if (typeof isDirectory !== 'function' ||
       typeof isFile !== 'function' ||
-      (isSymbolicLink !== undefined &&
-       typeof isSymbolicLink !== 'function')) {
+      !isOptionalTypePredicate(isSymbolicLink)) {
     throw new Error('Invalid test-tree directory entry type metadata');
   }
   const directory = isDirectory.call(entry);
