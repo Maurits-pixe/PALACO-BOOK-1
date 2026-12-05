@@ -32,6 +32,16 @@ function nextIdentityEntry(iterator) {
 }
 
 
+// Build duplicate-detection sets without consulting array iterators or Set.add.
+function countDistinctSecurityPaths(paths) {
+  const seen = new IdentitySet();
+  const length = paths.length;
+  for (let index = 0; index < length; index++) {
+    applyPredicate(setAdd, seen, [paths[index]]);
+  }
+  return applyPredicate(setSizeGetter, seen, []);
+}
+
 function mapSize(value) {
   return applyPredicate(mapSizeGetter, value, []);
 }
@@ -113,7 +123,8 @@ function validatePinnedStatPredicates(metadata, kind) {
 }
 
 export function validateDependencyManifestTypes(inspect) {
-  for (const path of DEPENDENCY_MANIFEST_PATHS) {
+  for (let index = 0, length = DEPENDENCY_MANIFEST_PATHS.length; index < length; index++) {
+    const path = DEPENDENCY_MANIFEST_PATHS[index];
     const metadata = inspect(path);
     if (!validatePinnedStatPredicates(metadata, 'file') || metadata.nlink !== 1) {
       throw new Error('Dependency manifest is not a singly linked regular file: ' + path);
@@ -124,7 +135,8 @@ export function validateDependencyManifestTypes(inspect) {
 // Preserve the filesystem identities of the dependency manifests.
 export function captureDependencyManifestIdentities(inspect) {
   const identities = new IdentityMap();
-  for (const path of DEPENDENCY_MANIFEST_PATHS) {
+  for (let index = 0, length = DEPENDENCY_MANIFEST_PATHS.length; index < length; index++) {
+    const path = DEPENDENCY_MANIFEST_PATHS[index];
     const stat = inspect(path);
     if (!validatePinnedStatPredicates(stat, 'file')) {
       throw new Error('Cannot pin dependency manifest identity: ' + path);
@@ -144,7 +156,8 @@ export function verifyDependencyManifestIdentities(inspect, identities) {
       mapSize(identities) !== DEPENDENCY_MANIFEST_PATHS.length) {
     throw new Error('Dependency manifest identity inventory changed');
   }
-  for (const path of DEPENDENCY_MANIFEST_PATHS) {
+  for (let index = 0, length = DEPENDENCY_MANIFEST_PATHS.length; index < length; index++) {
+    const path = DEPENDENCY_MANIFEST_PATHS[index];
     const expected = applyPredicate(mapGet, identities, [path]);
     const stat = inspect(path);
     if (!expected || !validatePinnedStatPredicates(stat, 'file')) {
@@ -163,11 +176,16 @@ export function verifyDependencyManifestIdentities(inspect, identities) {
 // Ensure tracked executable/policy files are ordinary, singly linked files.
 // Parent directories are validated without following symlinks.
 export function validateSecuritySourceTypes(paths, inspect) {
-  if (!Array.isArray(paths) || paths.length === 0 ||
-      paths.some((path) => typeof path !== 'string')) {
+  if (!Array.isArray(paths) || paths.length === 0) {
     throw new Error('Tracked security source inventory unavailable');
   }
-  for (const path of paths) {
+  for (let index = 0, length = paths.length; index < length; index++) {
+    if (typeof paths[index] !== 'string') {
+      throw new Error('Tracked security source inventory unavailable');
+    }
+  }
+  for (let index = 0, length = paths.length; index < length; index++) {
+    const path = paths[index];
     if (!SECURITY_SOURCE_PATHS.some((root) => path.startsWith(root + '/')) ||
         path.split('/').some((part) => part === '' || part === '.' || part === '..')) {
       throw new Error('Invalid tracked security source path');
@@ -195,7 +213,8 @@ export const SECURITY_DIRECTORY_PATHS = freezeSnapshot([
 
 export function captureSecurityDirectoryIdentities(inspect) {
   const identities = new IdentityMap();
-  for (const path of SECURITY_DIRECTORY_PATHS) {
+  for (let index = 0, length = SECURITY_DIRECTORY_PATHS.length; index < length; index++) {
+    const path = SECURITY_DIRECTORY_PATHS[index];
     const stat = inspect(path);
     if (!validatePinnedStatPredicates(stat, 'directory')) {
       throw new Error('Cannot pin security directory identity: ' + path);
@@ -215,7 +234,8 @@ export function verifySecurityDirectoryIdentities(inspect, identities) {
       mapSize(identities) !== SECURITY_DIRECTORY_PATHS.length) {
     throw new Error('Security directory identity inventory changed');
   }
-  for (const path of SECURITY_DIRECTORY_PATHS) {
+  for (let index = 0, length = SECURITY_DIRECTORY_PATHS.length; index < length; index++) {
+    const path = SECURITY_DIRECTORY_PATHS[index];
     const expected = applyPredicate(mapGet, identities, [path]);
     const stat = inspect(path);
     if (!expected || !validatePinnedStatPredicates(stat, 'directory')) {
@@ -234,11 +254,12 @@ export function verifySecurityDirectoryIdentities(inspect, identities) {
 // Device/inode pins detect same-content replacements of tracked policy files.
 export function captureSecuritySourceIdentities(paths, inspect) {
   validateSecuritySourceTypes(paths, inspect);
-  if (applyPredicate(setSizeGetter, new IdentitySet(paths), []) !== paths.length) {
+  if (countDistinctSecurityPaths(paths) !== paths.length) {
     throw new Error('Tracked security source identity inventory has duplicates');
   }
   const identities = new IdentityMap();
-  for (const path of paths) {
+  for (let index = 0, length = paths.length; index < length; index++) {
+    const path = paths[index];
     const stat = inspect(path);
     if (!validatePinnedStatPredicates(stat, 'file')) {
       throw new Error('Cannot pin tracked security source identity: ' + path);
@@ -256,10 +277,11 @@ export function captureSecuritySourceIdentities(paths, inspect) {
 export function verifySecuritySourceIdentities(paths, inspect, identities) {
   validateSecuritySourceTypes(paths, inspect);
   if (!(isIdentityMap(identities)) || mapSize(identities) !== paths.length ||
-      applyPredicate(setSizeGetter, new IdentitySet(paths), []) !== paths.length) {
+      countDistinctSecurityPaths(paths) !== paths.length) {
     throw new Error('Tracked security source identity inventory changed');
   }
-  for (const path of paths) {
+  for (let index = 0, length = paths.length; index < length; index++) {
+    const path = paths[index];
     const original = applyPredicate(mapGet, identities, [path]);
     const stat = inspect(path);
     if (!original || !validatePinnedStatPredicates(stat, 'file')) {
