@@ -5,12 +5,14 @@ import { readdirSync, lstatSync } from 'node:fs';
 import { spawnSync, execFileSync } from 'node:child_process';
 import { resolve, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { types as utilTypes } from 'node:util';
 
 // Pin the intrinsic invocation operation before metadata callbacks execute.
 const applyPredicate = Reflect.apply;
 const isSafeIdentityInteger = Number.isSafeInteger;
 const freezeSnapshot = Object.freeze;
 const isInventoryArray = Array.isArray;
+const isInventoryProxy = utilTypes.isProxy;
 const ownDescriptor = Object.getOwnPropertyDescriptor;
 const defineInventoryProperty = Object.defineProperty;
 const hasOwnInventoryProperty = Object.hasOwn;
@@ -181,7 +183,7 @@ export function verifyDependencyManifestIdentities(inspect, identities) {
 // Ensure tracked executable/policy files are ordinary, singly linked files.
 // Parent directories are validated without following symlinks.
 function snapshotSecurityPaths(paths) {
-  if (!isInventoryArray(paths)) {
+  if (isInventoryProxy(paths) || !isInventoryArray(paths)) {
     throw new Error('Tracked security source inventory unavailable');
   }
   const length = paths.length;
@@ -196,6 +198,7 @@ function snapshotSecurityPaths(paths) {
       throw new Error('Tracked security source inventory unavailable');
     }
     defineInventoryProperty(snapshot, index, {
+      __proto__: null,
       value: descriptor.value, enumerable: true, writable: false, configurable: false,
     });
   }
