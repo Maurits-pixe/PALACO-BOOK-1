@@ -65,6 +65,42 @@ function countDistinctSecurityPaths(paths) {
   return applyPredicate(setSizeGetter, seen, []);
 }
 
+// Capture membership before any identity getters execute. The private map
+// is never exposed to callbacks; freezing a Map alone would not freeze entries.
+const MAX_IDENTITY_ENTRIES = 100_000;
+function snapshotIdentityInventory(inventory) {
+  const size = mapSize(inventory);
+  if (size > MAX_IDENTITY_ENTRIES) {
+    throw new Error('Test-tree identity inventory exceeds limit');
+  }
+  const snapshot = new IdentityMap();
+  const iterator = openIdentityIterator(inventory);
+  for (let index = 0; index < size; index++) {
+    const step = nextIdentityEntry(iterator);
+    if (step.done) throw new Error('Test-tree identity inventory changed');
+    applyPredicate(mapSet, snapshot, [step.value[0], step.value[1]]);
+  }
+  if (!nextIdentityEntry(iterator).done || mapSize(snapshot) !== size) {
+    throw new Error('Test-tree identity inventory changed');
+  }
+  return snapshot;
+}
+
+function verifyIdentityInventoryMembership(inventory, snapshot) {
+  if (mapSize(inventory) !== mapSize(snapshot)) {
+    throw new Error('Test-tree identity inventory changed');
+  }
+  const iterator = openIdentityIterator(snapshot);
+  for (let index = 0, size = mapSize(snapshot); index < size; index++) {
+    const step = nextIdentityEntry(iterator);
+    const key = step.value[0];
+    if (!applyPredicate(mapHas, inventory, [key]) ||
+        applyPredicate(mapGet, inventory, [key]) !== step.value[1]) {
+      throw new Error('Test-tree identity inventory changed');
+    }
+  }
+}
+
 function mapSize(value) {
   return applyPredicate(mapSizeGetter, value, []);
 }
@@ -502,12 +538,14 @@ export function verifyTestTreeDirectoryIdentities(expected, observed) {
       mapSize(expected) === 0 || mapSize(expected) !== mapSize(observed)) {
     throw new Error('Test-tree directory identity inventory changed');
   }
-  for (const iterator = openIdentityIterator(expected);;) {
+  const expectedSnapshot = snapshotIdentityInventory(expected);
+  const observedSnapshot = snapshotIdentityInventory(observed);
+  for (const iterator = openIdentityIterator(expectedSnapshot);;) {
     const step = nextIdentityEntry(iterator);
     if (step.done) break;
     const path = step.value[0];
     const original = step.value[1];
-    const current = applyPredicate(mapGet, observed, [path]);
+    const current = applyPredicate(mapGet, observedSnapshot, [path]);
     if (!current || !original) {
       throw new Error('Test-tree directory identity changed: ' + path);
     }
@@ -520,6 +558,8 @@ export function verifyTestTreeDirectoryIdentities(expected, observed) {
       throw new Error('Test-tree directory identity changed: ' + path);
     }
   }
+  verifyIdentityInventoryMembership(expected, expectedSnapshot);
+  verifyIdentityInventoryMembership(observed, observedSnapshot);
 }
 
 // Keep ordinary fixture files anchored to the initial test-tree inventory.
@@ -543,12 +583,14 @@ export function verifyTestTreeFileIdentities(expected, observed) {
       mapSize(expected) === 0 || mapSize(expected) !== mapSize(observed)) {
     throw new Error('Test-tree file identity inventory changed');
   }
-  for (const iterator = openIdentityIterator(expected);;) {
+  const expectedSnapshot = snapshotIdentityInventory(expected);
+  const observedSnapshot = snapshotIdentityInventory(observed);
+  for (const iterator = openIdentityIterator(expectedSnapshot);;) {
     const step = nextIdentityEntry(iterator);
     if (step.done) break;
     const path = step.value[0];
     const original = step.value[1];
-    const current = applyPredicate(mapGet, observed, [path]);
+    const current = applyPredicate(mapGet, observedSnapshot, [path]);
     if (!current || !original) {
       throw new Error('Test-tree file identity changed: ' + path);
     }
@@ -561,6 +603,8 @@ export function verifyTestTreeFileIdentities(expected, observed) {
       throw new Error('Test-tree file identity changed: ' + path);
     }
   }
+  verifyIdentityInventoryMembership(expected, expectedSnapshot);
+  verifyIdentityInventoryMembership(observed, observedSnapshot);
 }
 
 // Refuse filesystem identity aliases between distinct test-tree paths.
@@ -569,10 +613,12 @@ export function verifyUniqueTestTreeInodes(directories, files) {
       mapSize(directories) === 0) {
     throw new Error('Invalid test-tree identity inventory');
   }
+  const directorySnapshot = snapshotIdentityInventory(directories);
+  const fileSnapshot = snapshotIdentityInventory(files);
   const seen = new IdentityMap();
   for (let inventoryIndex = 0; inventoryIndex < 2; inventoryIndex++) {
     const kind = inventoryIndex === 0 ? 'directory' : 'file';
-    const inventory = inventoryIndex === 0 ? directories : files;
+    const inventory = inventoryIndex === 0 ? directorySnapshot : fileSnapshot;
     for (const iterator = openIdentityIterator(inventory);;) {
       const step = nextIdentityEntry(iterator);
       if (step.done) break;
@@ -597,6 +643,8 @@ export function verifyUniqueTestTreeInodes(directories, files) {
       applyPredicate(mapSet, seen, [key, kind + ':' + path]);
     }
   }
+  verifyIdentityInventoryMembership(directories, directorySnapshot);
+  verifyIdentityInventoryMembership(files, fileSnapshot);
 }
 
 function checkTestInventory(
