@@ -39,17 +39,27 @@ export const DEPENDENCY_MANIFEST_PATHS = Object.freeze([
 ]);
 
 // Capture required type predicates before invoking either one.
-function validatePinnedStatPredicates(metadata, kind) {
-  if (!metadata || (kind !== 'file' && kind !== 'directory')) return false;
-  const isFile = metadata.isFile;
+function classifyStatPredicates(metadata, kind) {
+  if (!metadata || (kind !== 'file' && kind !== 'directory')) return 'invalid';
   const isDirectory = metadata.isDirectory;
+  const isFile = metadata.isFile;
   const symbolic = metadata.isSymbolicLink;
   const predicate = kind === 'file' ? isFile : isDirectory;
   const opposite = kind === 'file' ? isDirectory : isFile;
   if (typeof predicate !== 'function' || typeof symbolic !== 'function' ||
-      (opposite !== undefined && typeof opposite !== 'function')) return false;
-  if (predicate.call(metadata) !== true || symbolic.call(metadata) !== false) return false;
-  return opposite === undefined || opposite.call(metadata) === false;
+      (opposite !== undefined && typeof opposite !== 'function')) return 'invalid';
+  const ordinary = predicate.call(metadata);
+  const linked = symbolic.call(metadata);
+  if (typeof ordinary !== 'boolean' || typeof linked !== 'boolean') return 'invalid';
+  if (opposite !== undefined) {
+    const otherKind = opposite.call(metadata);
+    if (typeof otherKind !== 'boolean' || (ordinary && otherKind)) return 'contradictory';
+  }
+  return ordinary && !linked ? 'accepted' : 'rejected';
+}
+
+function validatePinnedStatPredicates(metadata, kind) {
+  return classifyStatPredicates(metadata, kind) === 'accepted';
 }
 
 export function validateDependencyManifestTypes(inspect) {
@@ -495,34 +505,14 @@ export function validateTestTreeEntryShape(entry) {
 
 // Require unambiguous lstat file-kind checks before accepting tree entries.
 export function validateTestTreeStatType(metadata, kind) {
-  if ((kind !== 'directory' && kind !== 'file') || !metadata) {
+  const result = classifyStatPredicates(metadata, kind);
+  if (result === 'invalid') {
     throw new Error('Invalid test-tree filesystem type metadata');
   }
-  // Pin references from accessor-backed stat objects before validating them.
-  const isDirectory = metadata.isDirectory;
-  const isFile = metadata.isFile;
-  const isSymbolicLink = metadata.isSymbolicLink;
-  const predicate = kind === 'directory' ? isDirectory : isFile;
-  const opposite = kind === 'directory' ? isFile : isDirectory;
-  if (typeof predicate !== 'function' ||
-      typeof isSymbolicLink !== 'function' ||
-      (opposite !== undefined && typeof opposite !== 'function')) {
-    throw new Error('Invalid test-tree filesystem type metadata');
+  if (result === 'contradictory') {
+    throw new Error('Contradictory test-tree filesystem type metadata');
   }
-  const ordinary = predicate.call(metadata);
-  const linked = isSymbolicLink.call(metadata);
-  if (typeof ordinary !== 'boolean' || typeof linked !== 'boolean') {
-    throw new Error('Invalid test-tree filesystem type metadata');
-  }
-  // Real fs.Stats exposes both predicates. Reject contradictory identities;
-  // retain compatibility with older single-predicate test doubles.
-  if (opposite !== undefined) {
-    const otherKind = opposite.call(metadata);
-    if (typeof otherKind !== 'boolean' || (ordinary && otherKind)) {
-      throw new Error('Contradictory test-tree filesystem type metadata');
-    }
-  }
-  return ordinary && !linked;
+  return result === 'accepted';
 }
 
 // Reserve one byte for the POSIX NUL terminator at the 4096-byte limit.
