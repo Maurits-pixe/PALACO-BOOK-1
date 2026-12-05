@@ -104,16 +104,21 @@ function snapshotTypePredicates(metadata) {
   };
 }
 
+function isDirectTypePredicate(predicate) {
+  return typeof predicate === 'function' && !isInventoryProxy(predicate);
+}
+
 function isOptionalTypePredicate(predicate) {
-  return predicate === undefined || typeof predicate === 'function';
+  return predicate === undefined || isDirectTypePredicate(predicate);
 }
 
 function classifyStatPredicates(metadata, kind) {
-  if (!metadata || (kind !== 'file' && kind !== 'directory')) return 'invalid';
+  if (!metadata || typeof metadata !== 'object' || isInventoryProxy(metadata) ||
+      (kind !== 'file' && kind !== 'directory')) return 'invalid';
   const { isDirectory, isFile, isSymbolicLink: symbolic } = snapshotTypePredicates(metadata);
   const predicate = kind === 'file' ? isFile : isDirectory;
   const opposite = kind === 'file' ? isDirectory : isFile;
-  if (typeof predicate !== 'function' || typeof symbolic !== 'function' ||
+  if (!isDirectTypePredicate(predicate) || !isDirectTypePredicate(symbolic) ||
       !isOptionalTypePredicate(opposite)) return 'invalid';
   const ordinary = applyPredicate(predicate, metadata, []);
   const linked = applyPredicate(symbolic, metadata, []);
@@ -585,14 +590,14 @@ export function validateTestTreeEntryName(name, seenNames) {
 
 // Guard against incomplete or contradictory directory-entry metadata.
 export function validateTestTreeEntryShape(entry) {
-  if (!entry || typeof entry !== 'object') {
+  if (!entry || typeof entry !== 'object' || isInventoryProxy(entry)) {
     throw new Error('Invalid test-tree directory entry type metadata');
   }
   // Snapshot accessor-backed predicate references before checking or invoking.
   // Never validate one function only to invoke a different getter result.
   const { isDirectory, isFile, isSymbolicLink } = snapshotTypePredicates(entry);
-  if (typeof isDirectory !== 'function' ||
-      typeof isFile !== 'function' ||
+  if (!isDirectTypePredicate(isDirectory) ||
+      !isDirectTypePredicate(isFile) ||
       !isOptionalTypePredicate(isSymbolicLink)) {
     throw new Error('Invalid test-tree directory entry type metadata');
   }
@@ -725,6 +730,9 @@ export function validateNestedFilesystemTests(
       inspected += 1;
       if (inspected > 10000) throw new Error('Nested tests scan exceeded entry limit');
       // Read the potentially accessor-backed name once; use that validated value.
+      if (isInventoryProxy(entry)) {
+        throw new Error('Invalid test-tree directory entry type metadata');
+      }
       const name = entry?.name;
       validateTestTreeEntryName(name, seenNames);
       const childPath = join(directory, name);
