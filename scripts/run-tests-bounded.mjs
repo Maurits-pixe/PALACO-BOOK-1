@@ -86,6 +86,32 @@ function snapshotIdentityInventory(inventory) {
   return snapshot;
 }
 
+// Keep numeric values independent of caller-owned identity objects.
+// Accessors remain supported; each field is resolved once per snapshot.
+function snapshotIdentityValues(inventory, kind) {
+  const values = new IdentityMap();
+  for (const iterator = openIdentityIterator(inventory);;) {
+    const step = nextIdentityEntry(iterator);
+    if (step.done) break;
+    const path = step.value[0];
+    const identity = step.value[1];
+    const diagnostic = kind === 'inode'
+      ? 'Invalid test-tree inode identity'
+      : 'Test-tree ' + kind + ' identity changed: ' + path;
+    if (typeof path !== 'string' || path.length === 0 ||
+        !identity || typeof identity !== 'object' ||
+        !hasSafeMetadataPrototypeChain(identity)) {
+      throw new Error(diagnostic);
+    }
+    const dev = readCheckedMetadataProperty(identity, 'dev');
+    const ino = readCheckedMetadataProperty(identity, 'ino');
+    if (!isSafeIdentityInteger(dev) || !isSafeIdentityInteger(ino) ||
+        dev < 0 || ino <= 0) throw new Error(diagnostic);
+    applyPredicate(mapSet, values, [path, freezeSnapshot({ dev, ino })]);
+  }
+  return values;
+}
+
 function verifyIdentityInventoryMembership(inventory, snapshot) {
   if (mapSize(inventory) !== mapSize(snapshot)) {
     throw new Error('Test-tree identity inventory changed');
@@ -540,21 +566,18 @@ export function verifyTestTreeDirectoryIdentities(expected, observed) {
   }
   const expectedSnapshot = snapshotIdentityInventory(expected);
   const observedSnapshot = snapshotIdentityInventory(observed);
-  for (const iterator = openIdentityIterator(expectedSnapshot);;) {
+  const expectedValues = snapshotIdentityValues(expectedSnapshot, 'directory');
+  const observedValues = snapshotIdentityValues(observedSnapshot, 'directory');
+  for (const iterator = openIdentityIterator(expectedValues);;) {
     const step = nextIdentityEntry(iterator);
     if (step.done) break;
     const path = step.value[0];
     const original = step.value[1];
-    const current = applyPredicate(mapGet, observedSnapshot, [path]);
+    const current = applyPredicate(mapGet, observedValues, [path]);
     if (!current || !original) {
       throw new Error('Test-tree directory identity changed: ' + path);
     }
-    const dev = readCheckedMetadataProperty(current, 'dev');
-    const ino = readCheckedMetadataProperty(current, 'ino');
-    const expectedDev = readCheckedMetadataProperty(original, 'dev');
-    const expectedIno = readCheckedMetadataProperty(original, 'ino');
-    if (!isSafeIdentityInteger(expectedDev) || !isSafeIdentityInteger(expectedIno) ||
-        expectedDev < 0 || expectedIno <= 0 || dev !== expectedDev || ino !== expectedIno) {
+    if (current.dev !== original.dev || current.ino !== original.ino) {
       throw new Error('Test-tree directory identity changed: ' + path);
     }
   }
@@ -585,21 +608,18 @@ export function verifyTestTreeFileIdentities(expected, observed) {
   }
   const expectedSnapshot = snapshotIdentityInventory(expected);
   const observedSnapshot = snapshotIdentityInventory(observed);
-  for (const iterator = openIdentityIterator(expectedSnapshot);;) {
+  const expectedValues = snapshotIdentityValues(expectedSnapshot, 'file');
+  const observedValues = snapshotIdentityValues(observedSnapshot, 'file');
+  for (const iterator = openIdentityIterator(expectedValues);;) {
     const step = nextIdentityEntry(iterator);
     if (step.done) break;
     const path = step.value[0];
     const original = step.value[1];
-    const current = applyPredicate(mapGet, observedSnapshot, [path]);
+    const current = applyPredicate(mapGet, observedValues, [path]);
     if (!current || !original) {
       throw new Error('Test-tree file identity changed: ' + path);
     }
-    const dev = readCheckedMetadataProperty(current, 'dev');
-    const ino = readCheckedMetadataProperty(current, 'ino');
-    const expectedDev = readCheckedMetadataProperty(original, 'dev');
-    const expectedIno = readCheckedMetadataProperty(original, 'ino');
-    if (!isSafeIdentityInteger(expectedDev) || !isSafeIdentityInteger(expectedIno) ||
-        expectedDev < 0 || expectedIno <= 0 || dev !== expectedDev || ino !== expectedIno) {
+    if (current.dev !== original.dev || current.ino !== original.ino) {
       throw new Error('Test-tree file identity changed: ' + path);
     }
   }
@@ -615,27 +635,18 @@ export function verifyUniqueTestTreeInodes(directories, files) {
   }
   const directorySnapshot = snapshotIdentityInventory(directories);
   const fileSnapshot = snapshotIdentityInventory(files);
+  const directoryValues = snapshotIdentityValues(directorySnapshot, 'inode');
+  const fileValues = snapshotIdentityValues(fileSnapshot, 'inode');
   const seen = new IdentityMap();
   for (let inventoryIndex = 0; inventoryIndex < 2; inventoryIndex++) {
     const kind = inventoryIndex === 0 ? 'directory' : 'file';
-    const inventory = inventoryIndex === 0 ? directorySnapshot : fileSnapshot;
+    const inventory = inventoryIndex === 0 ? directoryValues : fileValues;
     for (const iterator = openIdentityIterator(inventory);;) {
       const step = nextIdentityEntry(iterator);
       if (step.done) break;
       const path = step.value[0];
       const identity = step.value[1];
-      if (typeof path !== 'string' || path.length === 0 ||
-          !identity || typeof identity !== 'object' ||
-          !hasSafeMetadataPrototypeChain(identity)) {
-        throw new Error('Invalid test-tree inode identity');
-      }
-      const dev = readCheckedMetadataProperty(identity, 'dev');
-      const ino = readCheckedMetadataProperty(identity, 'ino');
-      if (!isSafeIdentityInteger(dev) || !isSafeIdentityInteger(ino) ||
-          dev < 0 || ino <= 0) {
-        throw new Error('Invalid test-tree inode identity');
-      }
-      const key = dev + ':' + ino;
+      const key = identity.dev + ':' + identity.ino;
       const previous = applyPredicate(mapGet, seen, [key]);
       if (previous) {
         throw new Error('Test-tree inode alias: ' + previous + ' and ' + kind + ':' + path);
