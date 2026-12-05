@@ -1966,15 +1966,16 @@ test('root identity verification never re-reads validated expected values', () =
 
 test('identity verification rejects matching but invalid numeric identities', () => {
   const invalid = { dev: -1, ino: 0 };
-  const stat = { ...invalid, nlink: 1, isFile: () => true, isDirectory: () => true, isSymbolicLink: () => false };
+  const stat = { ...invalid, nlink: 1, isFile: () => true, isSymbolicLink: () => false };
+  const directory = { ...invalid, isDirectory: () => true, isSymbolicLink: () => false };
   const map = (paths) => new Map(paths.map(path => [path, invalid]));
   assert.throws(() => verifyDependencyManifestIdentities(() => stat, map(DEPENDENCY_MANIFEST_PATHS)), /identity changed/);
-  assert.throws(() => verifySecurityDirectoryIdentities(() => stat, map(SECURITY_DIRECTORY_PATHS)), /identity changed/);
-  assert.throws(() => verifySecuritySourceIdentities(['scripts/example.mjs'], () => stat, map(['scripts/example.mjs'])), /identity changed/);
+  assert.throws(() => verifySecurityDirectoryIdentities(() => directory, map(SECURITY_DIRECTORY_PATHS)), /identity changed/);
+  assert.throws(() => verifySecuritySourceIdentities(['scripts/example.mjs'], (path) => path === 'scripts' ? directory : stat, map(['scripts/example.mjs'])), /identity changed/);
   assert.throws(() => verifyMandatoryTestIdentities([{ name: 'a.test.mjs' }], () => stat, map(['a.test.mjs'])), /identity changed/);
   assert.throws(() => verifyTestTreeDirectoryIdentities(map(['root']), map(['root'])), /identity changed/);
   assert.throws(() => verifyTestTreeFileIdentities(map(['file']), map(['file'])), /identity changed/);
-  assert.throws(() => verifyTestRootIdentity(stat, invalid), /identity changed/);
+  assert.throws(() => verifyTestRootIdentity(directory, invalid), /identity changed/);
 });
 
 test('legacy root and manifest validators pin symlink predicates before invoking type predicates', () => {
@@ -2018,4 +2019,36 @@ test('legacy root and manifest predicates retain original receiver binding', () 
   assert.doesNotThrow(() => validateDependencyManifestTypes(() => metadata));
   metadata.kind = 'directory';
   assert.doesNotThrow(() => validateTestDirectory(metadata));
+});
+
+test('legacy stat validators refuse contradictory or malformed opposite predicates', () => {
+  for (const opposite of [() => true, () => 0, true, null]) {
+    const file = { isFile: () => true, isDirectory: opposite, isSymbolicLink: () => false, nlink: 1 };
+    const dir = { isDirectory: () => true, isFile: opposite, isSymbolicLink: () => false };
+    assert.throws(() => validateDependencyManifestTypes(() => file), /not a singly linked regular file/);
+    assert.throws(() => validateTestDirectory(dir), /not a regular directory/);
+  }
+});
+
+test('legacy stat validators pin opposite predicates before invoking the required predicate', () => {
+  const stat = {
+    nlink: 1,
+    isDirectory: () => true,
+    isSymbolicLink: () => false,
+    isFile() { this.isDirectory = () => false; return true; },
+  };
+  assert.throws(() => validateDependencyManifestTypes(() => stat), /not a singly linked regular file/);
+});
+
+test('legacy stat validators accept unambiguous dual and single predicate metadata', () => {
+  for (const isDirectory of [undefined, () => false]) {
+    assert.doesNotThrow(() => validateDependencyManifestTypes(() => ({
+      isFile: () => true, isDirectory, isSymbolicLink: () => false, nlink: 1,
+    })));
+  }
+  for (const isFile of [undefined, () => false]) {
+    assert.doesNotThrow(() => validateTestDirectory({
+      isDirectory: () => true, isFile, isSymbolicLink: () => false,
+    }));
+  }
 });
