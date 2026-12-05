@@ -10,6 +10,11 @@ import { pathToFileURL } from 'node:url';
 const applyPredicate = Reflect.apply;
 const isSafeIdentityInteger = Number.isSafeInteger;
 const freezeSnapshot = Object.freeze;
+const isInventoryArray = Array.isArray;
+const ownDescriptor = Object.getOwnPropertyDescriptor;
+const defineInventoryProperty = Object.defineProperty;
+const hasOwnInventoryProperty = Object.hasOwn;
+const MAX_SECURITY_PATHS = 100_000;
 const mapGet = Map.prototype.get;
 const mapSet = Map.prototype.set;
 const mapHas = Map.prototype.has;
@@ -175,15 +180,33 @@ export function verifyDependencyManifestIdentities(inspect, identities) {
 
 // Ensure tracked executable/policy files are ordinary, singly linked files.
 // Parent directories are validated without following symlinks.
-export function validateSecuritySourceTypes(paths, inspect) {
-  if (!Array.isArray(paths) || paths.length === 0) {
+function snapshotSecurityPaths(paths) {
+  if (!isInventoryArray(paths)) {
     throw new Error('Tracked security source inventory unavailable');
   }
-  for (let index = 0, length = paths.length; index < length; index++) {
-    if (typeof paths[index] !== 'string') {
+  const length = paths.length;
+  if (!isSafeIdentityInteger(length) || length < 1 || length > MAX_SECURITY_PATHS) {
+    throw new Error('Tracked security source inventory unavailable');
+  }
+  const snapshot = [];
+  for (let index = 0; index < length; index++) {
+    const descriptor = ownDescriptor(paths, index);
+    if (!descriptor || !hasOwnInventoryProperty(descriptor, 'value') ||
+        typeof descriptor.value !== 'string') {
       throw new Error('Tracked security source inventory unavailable');
     }
+    defineInventoryProperty(snapshot, index, {
+      value: descriptor.value, enumerable: true, writable: false, configurable: false,
+    });
   }
+  return freezeSnapshot(snapshot);
+}
+
+export function validateSecuritySourceTypes(paths, inspect) {
+  validateSecuritySourceSnapshot(snapshotSecurityPaths(paths), inspect);
+}
+
+function validateSecuritySourceSnapshot(paths, inspect) {
   for (let index = 0, length = paths.length; index < length; index++) {
     const path = paths[index];
     if (!SECURITY_SOURCE_PATHS.some((root) => path.startsWith(root + '/')) ||
@@ -253,7 +276,8 @@ export function verifySecurityDirectoryIdentities(inspect, identities) {
 
 // Device/inode pins detect same-content replacements of tracked policy files.
 export function captureSecuritySourceIdentities(paths, inspect) {
-  validateSecuritySourceTypes(paths, inspect);
+  paths = snapshotSecurityPaths(paths);
+  validateSecuritySourceSnapshot(paths, inspect);
   if (countDistinctSecurityPaths(paths) !== paths.length) {
     throw new Error('Tracked security source identity inventory has duplicates');
   }
@@ -275,7 +299,8 @@ export function captureSecuritySourceIdentities(paths, inspect) {
 }
 
 export function verifySecuritySourceIdentities(paths, inspect, identities) {
-  validateSecuritySourceTypes(paths, inspect);
+  paths = snapshotSecurityPaths(paths);
+  validateSecuritySourceSnapshot(paths, inspect);
   if (!(isIdentityMap(identities)) || mapSize(identities) !== paths.length ||
       countDistinctSecurityPaths(paths) !== paths.length) {
     throw new Error('Tracked security source identity inventory changed');
