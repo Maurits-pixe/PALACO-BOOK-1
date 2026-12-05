@@ -3251,3 +3251,53 @@ test('predicate transaction rejects mutation of getter lineage during predicate 
   Object.defineProperty(entry, 'isSymbolicLink', { get: getter });
   assert.throws(() => validateTestTreeEntryShape(entry), /predicate descriptor changed/);
 });
+
+test('unified identity transaction rejects numeric descriptor changes during type predicates', () => {
+  for (const [record, kind] of [
+    [recordTestTreeDirectoryIdentity, 'directory'],
+    [recordTestTreeFileIdentity, 'file'],
+  ]) {
+    const identities = new Map();
+    const metadata = {
+      dev: 5, ino: 11, nlink: 1,
+      isDirectory() { if (kind === 'directory') this.ino = 99; return kind === 'directory'; },
+      isFile() { if (kind === 'file') this.nlink = 2; return kind === 'file'; },
+      isSymbolicLink: () => false,
+    };
+    assert.throws(() => record(identities, '/root/entry', metadata), /numeric metadata descriptor changed/);
+    assert.equal(identities.size, 0);
+  }
+});
+
+test('unified identity transaction rejects predicate substitution during numeric getter extraction', () => {
+  const stat = {
+    get dev() { this.isDirectory = () => false; return 5; },
+    ino: 11, isDirectory: () => true, isSymbolicLink: () => false,
+  };
+  assert.throws(() => captureTestRootIdentity(stat), /predicate descriptor changed/);
+});
+
+test('unified identity transaction detects numeric getter replacement before extraction', () => {
+  let reads = 0;
+  const stat = {
+    dev: 5, get ino() { reads++; return 11; },
+    get isDirectory() {
+      Object.defineProperty(this, 'ino', { get() { reads++; return 99; } });
+      return () => true;
+    },
+    isSymbolicLink: () => false,
+  };
+  assert.throws(() => captureTestRootIdentity(stat), /numeric metadata descriptor changed/);
+  assert.equal(reads, 0);
+});
+
+test('unified directory identity transaction leaves unused nlink accessor untouched', () => {
+  let reads = 0;
+  const stat = {
+    dev: 5, ino: 11,
+    get nlink() { reads++; throw new Error('unexpected nlink read'); },
+    isDirectory: () => true, isSymbolicLink: () => false,
+  };
+  assert.deepEqual(captureTestRootIdentity(stat), { dev: 5, ino: 11 });
+  assert.equal(reads, 0);
+});
