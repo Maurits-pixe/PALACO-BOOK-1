@@ -15,6 +15,23 @@ const mapSet = Map.prototype.set;
 const mapHas = Map.prototype.has;
 const setHas = Set.prototype.has;
 const setAdd = Set.prototype.add;
+const IdentityMap = Map;
+const IdentitySet = Set;
+const mapSizeGetter = Object.getOwnPropertyDescriptor(Map.prototype, 'size').get;
+const setSizeGetter = Object.getOwnPropertyDescriptor(Set.prototype, 'size').get;
+
+function mapSize(value) {
+  return applyPredicate(mapSizeGetter, value, []);
+}
+
+function isIdentityMap(value) {
+  try { mapSize(value); return true; } catch { return false; }
+}
+
+function isIdentitySet(value) {
+  try { applyPredicate(setSizeGetter, value, []); return true; } catch { return false; }
+}
+
 
 export const TEST_TIMEOUT_MS = 90_000;
 
@@ -94,7 +111,7 @@ export function validateDependencyManifestTypes(inspect) {
 
 // Preserve the filesystem identities of the dependency manifests.
 export function captureDependencyManifestIdentities(inspect) {
-  const identities = new Map();
+  const identities = new IdentityMap();
   for (const path of DEPENDENCY_MANIFEST_PATHS) {
     const stat = inspect(path);
     if (!validatePinnedStatPredicates(stat, 'file')) {
@@ -111,8 +128,8 @@ export function captureDependencyManifestIdentities(inspect) {
 }
 
 export function verifyDependencyManifestIdentities(inspect, identities) {
-  if (!(identities instanceof Map) ||
-      identities.size !== DEPENDENCY_MANIFEST_PATHS.length) {
+  if (!(isIdentityMap(identities)) ||
+      mapSize(identities) !== DEPENDENCY_MANIFEST_PATHS.length) {
     throw new Error('Dependency manifest identity inventory changed');
   }
   for (const path of DEPENDENCY_MANIFEST_PATHS) {
@@ -165,7 +182,7 @@ export const SECURITY_DIRECTORY_PATHS = freezeSnapshot([
 ]);
 
 export function captureSecurityDirectoryIdentities(inspect) {
-  const identities = new Map();
+  const identities = new IdentityMap();
   for (const path of SECURITY_DIRECTORY_PATHS) {
     const stat = inspect(path);
     if (!validatePinnedStatPredicates(stat, 'directory')) {
@@ -182,8 +199,8 @@ export function captureSecurityDirectoryIdentities(inspect) {
 }
 
 export function verifySecurityDirectoryIdentities(inspect, identities) {
-  if (!(identities instanceof Map) ||
-      identities.size !== SECURITY_DIRECTORY_PATHS.length) {
+  if (!(isIdentityMap(identities)) ||
+      mapSize(identities) !== SECURITY_DIRECTORY_PATHS.length) {
     throw new Error('Security directory identity inventory changed');
   }
   for (const path of SECURITY_DIRECTORY_PATHS) {
@@ -205,10 +222,10 @@ export function verifySecurityDirectoryIdentities(inspect, identities) {
 // Device/inode pins detect same-content replacements of tracked policy files.
 export function captureSecuritySourceIdentities(paths, inspect) {
   validateSecuritySourceTypes(paths, inspect);
-  if (new Set(paths).size !== paths.length) {
+  if (applyPredicate(setSizeGetter, new IdentitySet(paths), []) !== paths.length) {
     throw new Error('Tracked security source identity inventory has duplicates');
   }
-  const identities = new Map();
+  const identities = new IdentityMap();
   for (const path of paths) {
     const stat = inspect(path);
     if (!validatePinnedStatPredicates(stat, 'file')) {
@@ -226,8 +243,8 @@ export function captureSecuritySourceIdentities(paths, inspect) {
 
 export function verifySecuritySourceIdentities(paths, inspect, identities) {
   validateSecuritySourceTypes(paths, inspect);
-  if (!(identities instanceof Map) || identities.size !== paths.length ||
-      new Set(paths).size !== paths.length) {
+  if (!(isIdentityMap(identities)) || mapSize(identities) !== paths.length ||
+      applyPredicate(setSizeGetter, new IdentitySet(paths), []) !== paths.length) {
     throw new Error('Tracked security source identity inventory changed');
   }
   for (const path of paths) {
@@ -333,7 +350,7 @@ function readTrackedTestPaths() {
 
 // Pin the real device and inode of every scanned test directory.
 export function recordTestTreeDirectoryIdentity(identities, path, metadata) {
-  if (!(identities instanceof Map) || typeof path !== 'string' ||
+  if (!(isIdentityMap(identities)) || typeof path !== 'string' ||
       !validatePinnedStatPredicates(metadata, 'directory') || applyPredicate(mapHas, identities, [path])) {
     throw new Error('Cannot pin test-tree directory identity: ' + path);
   }
@@ -346,8 +363,8 @@ export function recordTestTreeDirectoryIdentity(identities, path, metadata) {
 }
 
 export function verifyTestTreeDirectoryIdentities(expected, observed) {
-  if (!(expected instanceof Map) || !(observed instanceof Map) ||
-      expected.size === 0 || expected.size !== observed.size) {
+  if (!(isIdentityMap(expected)) || !(isIdentityMap(observed)) ||
+      mapSize(expected) === 0 || mapSize(expected) !== mapSize(observed)) {
     throw new Error('Test-tree directory identity inventory changed');
   }
   for (const [path, original] of expected) {
@@ -366,7 +383,7 @@ export function verifyTestTreeDirectoryIdentities(expected, observed) {
 
 // Keep ordinary fixture files anchored to the initial test-tree inventory.
 export function recordTestTreeFileIdentity(identities, path, metadata) {
-  if (!(identities instanceof Map) || typeof path !== 'string' ||
+  if (!(isIdentityMap(identities)) || typeof path !== 'string' ||
       !validatePinnedStatPredicates(metadata, 'file') || applyPredicate(mapHas, identities, [path])) {
     throw new Error('Cannot pin test-tree file identity: ' + path);
   }
@@ -379,8 +396,8 @@ export function recordTestTreeFileIdentity(identities, path, metadata) {
 }
 
 export function verifyTestTreeFileIdentities(expected, observed) {
-  if (!(expected instanceof Map) || !(observed instanceof Map) ||
-      expected.size === 0 || expected.size !== observed.size) {
+  if (!(isIdentityMap(expected)) || !(isIdentityMap(observed)) ||
+      mapSize(expected) === 0 || mapSize(expected) !== mapSize(observed)) {
     throw new Error('Test-tree file identity inventory changed');
   }
   for (const [path, original] of expected) {
@@ -399,11 +416,11 @@ export function verifyTestTreeFileIdentities(expected, observed) {
 
 // Refuse filesystem identity aliases between distinct test-tree paths.
 export function verifyUniqueTestTreeInodes(directories, files) {
-  if (!(directories instanceof Map) || !(files instanceof Map) ||
-      directories.size === 0) {
+  if (!(isIdentityMap(directories)) || !(isIdentityMap(files)) ||
+      mapSize(directories) === 0) {
     throw new Error('Invalid test-tree identity inventory');
   }
-  const seen = new Map();
+  const seen = new IdentityMap();
   for (const [kind, inventory] of [['directory', directories], ['file', files]]) {
     for (const [path, identity] of inventory) {
       if (typeof path !== 'string' || path.length === 0 ||
@@ -432,8 +449,8 @@ function checkTestInventory(
   validateTestInventorySnapshot(planned, readdirSync(resolve('tests')),
     readTrackedTestPaths());
   validateTestFileTypes(planned, (name) => lstatSync(resolve('tests', name)));
-  const scannedDirectories = new Map();
-  const scannedFiles = new Map();
+  const scannedDirectories = new IdentityMap();
+  const scannedFiles = new IdentityMap();
   validateNestedFilesystemTests(resolve('tests'), (directory) =>
     readdirSync(directory, { withFileTypes: true }), lstatSync, lstatSync,
     (directory, metadata) =>
@@ -479,7 +496,7 @@ export function validateTestTreeEntryName(name, seenNames) {
       /[\x00-\x1f\x7f-\x9f]/.test(name) ||
       /[\p{Cf}\p{Zl}\p{Zp}]/u.test(name) || /[. ]$/.test(name) ||
       /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i.test(name) ||
-      !(seenNames instanceof Set) || name !== name.normalize('NFC') ||
+      !(isIdentitySet(seenNames)) || name !== name.normalize('NFC') ||
       hasUnpairedUtf16Surrogate(name) ||
       Buffer.byteLength(name, 'utf8') > 255) {
     throw new Error('Invalid or duplicate test-tree directory entry');
@@ -629,7 +646,7 @@ export function validateNestedFilesystemTests(
       entryIdentity = { dev: entryMetadata.dev, ino: entryMetadata.ino };
       if (onDirectory) onDirectory(directory, entryMetadata);
     }
-    const seenNames = new Set();
+    const seenNames = new IdentitySet();
     for (const entry of readEntries(directory)) {
       inspected += 1;
       if (inspected > 10000) throw new Error('Nested tests scan exceeded entry limit');
@@ -708,7 +725,7 @@ export function validateTestFileTypes(planned, inspect) {
 // Pin the device and inode of every mandatory test file for the suite.
 // This detects same-content replacement that HEAD-relative diffs cannot see.
 export function captureMandatoryTestIdentities(planned, inspect) {
-  const identities = new Map();
+  const identities = new IdentityMap();
   for (const { name } of planned) {
     const stat = inspect(name);
     if (!validatePinnedStatPredicates(stat, 'file')) {
@@ -721,14 +738,14 @@ export function captureMandatoryTestIdentities(planned, inspect) {
     }
     applyPredicate(mapSet, identities, [name, freezeSnapshot({ dev, ino })]);
   }
-  if (identities.size === 0 || identities.size !== planned.length) {
+  if (mapSize(identities) === 0 || mapSize(identities) !== planned.length) {
     throw new Error('Mandatory test file identity inventory is invalid');
   }
   return identities;
 }
 
 export function verifyMandatoryTestIdentities(planned, inspect, identities) {
-  if (!(identities instanceof Map) || identities.size !== planned.length) {
+  if (!(isIdentityMap(identities)) || mapSize(identities) !== planned.length) {
     throw new Error('Mandatory test file identity inventory changed');
   }
   for (const { name } of planned) {
