@@ -2769,3 +2769,56 @@ test('numeric identity snapshots read each field once per register', () => {
   assert.doesNotThrow(() => verifyTestTreeFileIdentities(expected, observed));
   assert.equal(reads, 4);
 });
+
+test('identity descriptor preparation preserves observed data before baseline getter mutation', () => {
+  for (const verify of [verifyTestTreeFileIdentities, verifyTestTreeDirectoryIdentities]) {
+    const current = { dev: 5, ino: 99 };
+    const expected = new Map([['/root/a', {
+      get dev() { current.ino = 11; return 5; },
+      ino: 11,
+    }]]);
+    const observed = new Map([['/root/a', current]]);
+    assert.throws(() => verify(expected, observed), /identity changed/);
+  }
+});
+
+test('inode descriptor preparation preserves later register data before earlier getters', () => {
+  const identity = { dev: 5, ino: 11 };
+  const directories = new Map([['/root', {
+    get dev() { identity.ino = 99; return 5; },
+    ino: 11,
+  }]]);
+  const files = new Map([['/root/file', identity]]);
+  assert.throws(() => verifyUniqueTestTreeInodes(directories, files), /inode alias/);
+});
+
+test('identity descriptor preparation pins getter references across register entries', () => {
+  let originalReads = 0;
+  let replacementReads = 0;
+  const current = { dev: 5, get ino() { originalReads++; return 99; } };
+  const expected = new Map([['/root/a', {
+    get dev() {
+      Object.defineProperty(current, 'ino', {
+        configurable: true, get() { replacementReads++; return 11; },
+      });
+      return 5;
+    },
+    ino: 11,
+  }]]);
+  assert.throws(() => verifyTestTreeFileIdentities(expected, new Map([['/root/a', current]])), /identity changed/);
+  assert.equal(originalReads, 1);
+  assert.equal(replacementReads, 0);
+});
+
+test('identity descriptor preparation refuses later proxy accessors before any getter executes', () => {
+  let reads = 0;
+  let traps = 0;
+  const expected = new Map([['/root/a', { get dev() { reads++; return 5; }, ino: 11 }]]);
+  const current = { ino: 11 };
+  Object.defineProperty(current, 'dev', { get: new Proxy(() => 5, {
+    apply() { traps++; return 5; },
+  }) });
+  assert.throws(() => verifyTestTreeFileIdentities(expected, new Map([['/root/a', current]])), /Unsafe metadata accessor/);
+  assert.equal(reads, 0);
+  assert.equal(traps, 0);
+});
