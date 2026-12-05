@@ -332,6 +332,7 @@ function invokeCheckedTypePredicate(predicate, metadata) {
 }
 
 function verifyTypePredicateDescriptors(metadata, descriptors) {
+  if (descriptors.numeric !== null) verifyNumericDescriptors(metadata, descriptors.numeric);
   if (!sameMetadataLineage(metadata, descriptors.receiverLineage)) {
     throw new Error('Test-tree predicate descriptor changed: receiver prototype lineage');
   }
@@ -342,9 +343,10 @@ function verifyTypePredicateDescriptors(metadata, descriptors) {
   }
 }
 
-function snapshotTypePredicates(metadata) {
+function snapshotTypePredicates(metadata, numeric = null) {
   const descriptors = freezeSnapshot({
     receiverLineage: captureMetadataLineage(metadata),
+    numeric,
     directory: captureIdentityDescriptor(metadata, 'isDirectory'),
     file: captureIdentityDescriptor(metadata, 'isFile'),
     symbolic: captureIdentityDescriptor(metadata, 'isSymbolicLink'),
@@ -410,10 +412,41 @@ function invokePredicateTransaction(metadata, context, predicate) {
   return result;
 }
 
-function classifyStatPredicates(metadata, kind) {
+// Numeric identity capture shares the original predicate transaction.
+function verifyNumericDescriptors(metadata, numeric) {
+  if (!sameIdentityDescriptor(numeric.dev, captureIdentityDescriptor(metadata, 'dev')) ||
+      !sameIdentityDescriptor(numeric.ino, captureIdentityDescriptor(metadata, 'ino')) ||
+      (numeric.nlink !== null &&
+       !sameIdentityDescriptor(numeric.nlink, captureIdentityDescriptor(metadata, 'nlink')))) {
+    throw new Error('Test-tree numeric metadata descriptor changed');
+  }
+}
+
+function captureStatIdentity(metadata, kind) {
+  if (!metadata || typeof metadata !== 'object' || !hasSafeMetadataPrototypeChain(metadata)) return null;
+  const numeric = freezeSnapshot({
+    dev: captureIdentityDescriptor(metadata, 'dev'),
+    ino: captureIdentityDescriptor(metadata, 'ino'),
+    nlink: kind === 'file' ? captureIdentityDescriptor(metadata, 'nlink') : null,
+  });
+  let identity = null;
+  const result = classifyStatPredicates(metadata, kind, numeric, context => {
+    const reconcile = () => verifyPredicateTransaction(metadata, context);
+    const dev = readIdentityDescriptor(metadata, numeric.dev);
+    reconcile();
+    const ino = readIdentityDescriptor(metadata, numeric.ino);
+    reconcile();
+    const nlink = numeric.nlink === null ? undefined : readIdentityDescriptor(metadata, numeric.nlink);
+    reconcile();
+    identity = freezeSnapshot({ dev, ino, nlink });
+  });
+  return result === 'accepted' ? identity : null;
+}
+
+function classifyStatPredicates(metadata, kind, numeric = null, complete = null) {
   if (!metadata || typeof metadata !== 'object' || !hasSafeMetadataPrototypeChain(metadata) ||
       (kind !== 'file' && kind !== 'directory')) return 'invalid';
-  const context = snapshotTypePredicates(metadata);
+  const context = snapshotTypePredicates(metadata, numeric);
   const { isDirectory, isFile, isSymbolicLink: symbolic } = context;
   const predicate = kind === 'file' ? isFile : isDirectory;
   const opposite = kind === 'file' ? isDirectory : isFile;
@@ -426,7 +459,11 @@ function classifyStatPredicates(metadata, kind) {
     const otherKind = invokePredicateTransaction(metadata, context, opposite);
     if (typeof otherKind !== 'boolean' || (ordinary && otherKind)) return 'contradictory';
   }
-  return ordinary && !linked ? 'accepted' : 'rejected';
+  if (ordinary && !linked) {
+    if (complete !== null) complete(context);
+    return 'accepted';
+  }
+  return 'rejected';
 }
 
 function validatePinnedStatPredicates(metadata, kind) {
@@ -730,11 +767,14 @@ function readTrackedTestPaths() {
 // Pin the real device and inode of every scanned test directory.
 export function recordTestTreeDirectoryIdentity(identities, path, metadata) {
   if (!(isIdentityMap(identities)) || typeof path !== 'string' ||
-      !validatePinnedStatPredicates(metadata, 'directory') || applyPredicate(mapHas, identities, [path])) {
+      applyPredicate(mapHas, identities, [path])) {
     throw new Error('Cannot pin test-tree directory identity: ' + path);
   }
-  const dev = readCheckedMetadataProperty(metadata, 'dev');
-  const ino = readCheckedMetadataProperty(metadata, 'ino');
+  const identity = captureStatIdentity(metadata, 'directory');
+  if (identity === null || applyPredicate(mapHas, identities, [path])) {
+    throw new Error('Cannot pin test-tree directory identity: ' + path);
+  }
+  const { dev, ino } = identity;
   if (!isSafeIdentityInteger(dev) || !isSafeIdentityInteger(ino) ||
       dev < 0 || ino <= 0) {
     throw new Error('Cannot pin test-tree directory identity: ' + path);
@@ -775,12 +815,14 @@ export function verifyTestTreeDirectoryIdentities(expected, observed) {
 // Keep ordinary fixture files anchored to the initial test-tree inventory.
 export function recordTestTreeFileIdentity(identities, path, metadata) {
   if (!(isIdentityMap(identities)) || typeof path !== 'string' ||
-      !validatePinnedStatPredicates(metadata, 'file') || applyPredicate(mapHas, identities, [path])) {
+      applyPredicate(mapHas, identities, [path])) {
     throw new Error('Cannot pin test-tree file identity: ' + path);
   }
-  const dev = readCheckedMetadataProperty(metadata, 'dev');
-  const ino = readCheckedMetadataProperty(metadata, 'ino');
-  const nlink = readCheckedMetadataProperty(metadata, 'nlink');
+  const identity = captureStatIdentity(metadata, 'file');
+  if (identity === null || applyPredicate(mapHas, identities, [path])) {
+    throw new Error('Cannot pin test-tree file identity: ' + path);
+  }
+  const { dev, ino, nlink } = identity;
   if (nlink !== 1 || !isSafeIdentityInteger(dev) || !isSafeIdentityInteger(ino) ||
       dev < 0 || ino <= 0) {
     throw new Error('Cannot pin test-tree file identity: ' + path);
@@ -1196,9 +1238,9 @@ export function validateTestDirectory(metadata) {
 
 // Detect replacement of the entire tests root with another directory inode.
 export function captureTestRootIdentity(metadata) {
-  validateTestDirectory(metadata);
-  const dev = readCheckedMetadataProperty(metadata, 'dev');
-  const ino = readCheckedMetadataProperty(metadata, 'ino');
+  const identity = captureStatIdentity(metadata, 'directory');
+  if (identity === null) throw new Error('Tests root is not a regular directory');
+  const { dev, ino } = identity;
   if (!isSafeIdentityInteger(dev) || !isSafeIdentityInteger(ino) ||
       dev < 0 || ino <= 0) {
     throw new Error('Cannot pin tests root identity');
