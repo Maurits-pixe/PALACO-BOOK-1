@@ -2350,3 +2350,46 @@ test('identity iteration retains native entries and next after prototype replace
   assert.match(error?.message ?? '', /identity changed/);
   assert.equal(intercepted, 0);
 });
+
+test('security source capture and verification ignore custom path iterators', () => {
+  const paths = ['scripts/a.mjs', 'scripts/b.mjs'];
+  let intercepted = 0;
+  Object.defineProperty(paths, Symbol.iterator, {
+    get() { intercepted++; throw new Error('untrusted path iterator'); },
+  });
+  const inspect = path => path === 'scripts'
+    ? { isDirectory: () => true, isSymbolicLink: () => false }
+    : { dev: 5, ino: path.endsWith('a.mjs') ? 11 : 12, nlink: 1,
+        isFile: () => true, isSymbolicLink: () => false };
+  const identities = captureSecuritySourceIdentities(paths, inspect);
+  assert.equal(identities.size, 2);
+  assert.doesNotThrow(() => verifySecuritySourceIdentities(paths, inspect, identities));
+  assert.equal(intercepted, 0);
+});
+
+test('duplicate path detection ignores forged iterators and Set.add replacements', () => {
+  const paths = ['scripts/a.mjs', 'scripts/a.mjs'];
+  paths[Symbol.iterator] = function* () { yield 'scripts/a.mjs'; yield 'scripts/b.mjs'; };
+  const inspect = path => path === 'scripts'
+    ? { isDirectory: () => true, isSymbolicLink: () => false }
+    : { dev: 5, ino: 11, nlink: 1, isFile: () => true, isSymbolicLink: () => false };
+  const add = Set.prototype.add;
+  let error;
+  let intercepted = 0;
+  try {
+    Set.prototype.add = () => { intercepted++; throw new Error('untrusted set add'); };
+    try { captureSecuritySourceIdentities(paths, inspect); } catch (caught) { error = caught; }
+  } finally { Set.prototype.add = add; }
+  assert.match(error?.message ?? '', /inventory has duplicates/);
+  assert.equal(intercepted, 0);
+});
+
+test('security source path validation refuses sparse arrays and forged some methods', () => {
+  for (const paths of [Array(1), [42]]) {
+    paths.some = () => false;
+    let inspected = 0;
+    assert.throws(() => validateSecuritySourceTypes(paths, () => { inspected++; }),
+      /inventory unavailable/);
+    assert.equal(inspected, 0);
+  }
+});
