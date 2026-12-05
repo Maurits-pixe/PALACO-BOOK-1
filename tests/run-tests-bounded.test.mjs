@@ -2307,3 +2307,46 @@ test('collection constructors and size getters remain pinned after global replac
   }
   assert.equal(identities.size, 2);
 });
+
+test('identity verification ignores own map iterator and entries overrides', () => {
+  const expected = new Map([['/root/file', { dev: 5, ino: 11 }]]);
+  const observed = new Map([['/root/file', { dev: 5, ino: 99 }]]);
+  let intercepted = 0;
+  for (const method of [Symbol.iterator, 'entries']) {
+    Object.defineProperty(expected, method, {
+      get() { intercepted++; throw new Error('untrusted iterator'); },
+    });
+  }
+  assert.throws(() => verifyTestTreeFileIdentities(expected, observed), /identity changed/);
+  assert.throws(() => verifyTestTreeDirectoryIdentities(expected, observed), /identity changed/);
+  assert.doesNotThrow(() => verifyTestTreeFileIdentities(expected, expected));
+  assert.equal(intercepted, 0);
+});
+
+test('inode alias detection cannot be bypassed with an empty custom iterator', () => {
+  const directories = new Map([['/root', { dev: 5, ino: 11 }]]);
+  const files = new Map([['/root/file', { dev: 5, ino: 11 }]]);
+  files[Symbol.iterator] = function* () {};
+  assert.throws(() => verifyUniqueTestTreeInodes(directories, files), /inode alias/);
+});
+
+test('identity iteration retains native entries and next after prototype replacement', () => {
+  const expected = new Map([['/root/file', { dev: 5, ino: 11 }]]);
+  const observed = new Map([['/root/file', { dev: 5, ino: 99 }]]);
+  const entries = Map.prototype.entries;
+  const prototype = Object.getPrototypeOf(expected.entries());
+  const next = prototype.next;
+  let intercepted = 0;
+  let error;
+  try {
+    Map.prototype.entries = prototype.next = () => {
+      intercepted++; throw new Error('untrusted iterator operation');
+    };
+    try { verifyTestTreeFileIdentities(expected, observed); } catch (caught) { error = caught; }
+  } finally {
+    Map.prototype.entries = entries;
+    prototype.next = next;
+  }
+  assert.match(error?.message ?? '', /identity changed/);
+  assert.equal(intercepted, 0);
+});
