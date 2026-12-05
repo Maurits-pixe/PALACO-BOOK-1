@@ -1990,11 +1990,11 @@ test('legacy root and manifest validators pin symlink predicates before invoking
       },
     };
     if (kind === 'file') {
-      assert.throws(() => validateDependencyManifestTypes(() => metadata), /not a singly linked regular file/);
+      assert.throws(() => validateDependencyManifestTypes(() => metadata), /predicate descriptor changed/);
     } else {
-      assert.throws(() => validateTestDirectory(metadata), /not a regular directory/);
+      assert.throws(() => validateTestDirectory(metadata), /predicate descriptor changed/);
     }
-    assert.equal(calls, 1);
+    assert.equal(calls, 0);
   }
 });
 
@@ -2037,7 +2037,7 @@ test('legacy stat validators pin opposite predicates before invoking the require
     isSymbolicLink: () => false,
     isFile() { this.isDirectory = () => false; return true; },
   };
-  assert.throws(() => validateDependencyManifestTypes(() => stat), /not a singly linked regular file/);
+  assert.throws(() => validateDependencyManifestTypes(() => stat), /predicate descriptor changed/);
 });
 
 test('legacy stat validators accept unambiguous dual and single predicate metadata', () => {
@@ -3037,8 +3037,7 @@ test('predicate descriptor preparation preserves original data methods across ge
       isFile: () => false,
       isSymbolicLink: () => false,
     };
-    const result = validate(metadata);
-    assert.equal(typeof result === 'boolean' ? result : result.file, false);
+    assert.throws(() => validate(metadata), /predicate descriptor changed/);
     assert.equal(replacements, 0);
   }
 });
@@ -3056,8 +3055,8 @@ test('predicate preparation pins later getter before earlier accessor replaces i
     get isFile() { originalReads++; return () => false; },
     isSymbolicLink: () => false,
   };
-  assert.equal(validateTestTreeStatType(metadata, 'file'), false);
-  assert.equal(originalReads, 1);
+  assert.throws(() => validateTestTreeStatType(metadata, 'file'), /predicate descriptor changed/);
+  assert.equal(originalReads, 0);
   assert.equal(replacementReads, 0);
 });
 
@@ -3086,7 +3085,31 @@ test('predicate descriptor preparation preserves absent optional methods despite
     },
     isFile: () => true,
   };
-  assert.deepEqual(validateTestTreeEntryShape(entry),
-    { directory: false, file: true, symbolicLink: false });
+  assert.throws(() => validateTestTreeEntryShape(entry), /predicate descriptor changed/);
   assert.equal(calls, 0);
+});
+
+test('predicate reconciliation detects changed descriptor attributes', () => {
+  const stat = {
+    isFile() { Object.defineProperty(this, 'isSymbolicLink', { enumerable: false }); return true; },
+    isSymbolicLink: () => false,
+  };
+  assert.throws(() => validateTestTreeStatType(stat, 'file'), /predicate descriptor changed/);
+});
+
+test('predicate reconciliation detects inherited descriptor owner substitution', () => {
+  const symbolic = () => false;
+  const stat = Object.create({ isSymbolicLink: symbolic });
+  stat.isFile = function () { Object.setPrototypeOf(this, { isSymbolicLink: symbolic }); return true; };
+  assert.throws(() => validateTestTreeStatType(stat, 'file'), /predicate descriptor changed/);
+});
+
+test('predicate reconciliation does not repeat stable accessor reads', () => {
+  let reads = 0;
+  const stat = {
+    get isFile() { reads++; return () => true; },
+    get isSymbolicLink() { reads++; return () => false; },
+  };
+  assert.equal(validateTestTreeStatType(stat, 'file'), true);
+  assert.equal(reads, 2);
 });
