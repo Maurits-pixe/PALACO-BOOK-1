@@ -1713,3 +1713,7 @@ CI #1110 succeeded on phase 133. Six predicate invocation sites now use the Refl
 ### Phase 135 — numeric and freeze intrinsic reference integrity
 
 CI #1116 succeeded on phase 134. The bounded runner captures Number.isSafeInteger and Object.freeze at module initialization and uses those references at 30 numeric validation sites and 11 freeze sites. Three regression tests cover post-import intrinsic replacement and replacement during a metadata predicate. Trusted initialization is required; this does not protect all mutable runtime references, arbitrary callback effects or filesystem TOCTOU races. GO-13 HOLD / DENY; no merge or deployment.
+
+### Phase 136 — collection method intrinsic integrity
+
+CI #1122 succeeded on phase 135. The runner captures Map.prototype.get/set/has and Set.prototype.has/add at module initialization and uses the pinned Reflect.apply reference at 18 direct collection method sites. Three regression tests cover own method overrides, later Map prototype replacements and duplicate-name detection. Collection constructors, size accessors, iteration and brand checks are not yet hardened; trusted initialization, callback side effects and filesystem TOCTOU remain separate trust boundaries. GO-13 HOLD / DENY; no merge or deployment.
