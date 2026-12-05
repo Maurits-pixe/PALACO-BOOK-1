@@ -8,12 +8,14 @@ import { pathToFileURL } from 'node:url';
 
 // Pin the intrinsic invocation operation before metadata callbacks execute.
 const applyPredicate = Reflect.apply;
+const isSafeIdentityInteger = Number.isSafeInteger;
+const freezeSnapshot = Object.freeze;
 
 export const TEST_TIMEOUT_MS = 90_000;
 
 // Pin all tracked test, security-script, and workflow sources to HEAD.
 // Git pathspec directories cover tracked descendants as well as direct files.
-export const TEST_INTEGRITY_PATHS = Object.freeze([
+export const TEST_INTEGRITY_PATHS = freezeSnapshot([
   'tests',
   'scripts',
   'package.json',
@@ -23,7 +25,7 @@ export const TEST_INTEGRITY_PATHS = Object.freeze([
 
 // Executable policy directories must not contain additional, untracked
 // files (including ignored files). Git emits NUL-terminated names.
-export const SECURITY_SOURCE_PATHS = Object.freeze([
+export const SECURITY_SOURCE_PATHS = freezeSnapshot([
   'scripts',
   '.github/workflows',
 ]);
@@ -36,7 +38,7 @@ export function verifyNoUntrackedSecuritySources(output) {
 
 
 // Critical dependency inputs must never be aliases or special files.
-export const DEPENDENCY_MANIFEST_PATHS = Object.freeze([
+export const DEPENDENCY_MANIFEST_PATHS = freezeSnapshot([
   'package.json',
   'package-lock.json',
 ]);
@@ -94,11 +96,11 @@ export function captureDependencyManifestIdentities(inspect) {
       throw new Error('Cannot pin dependency manifest identity: ' + path);
     }
     const { dev, ino, nlink } = stat;
-    if (nlink !== 1 || !Number.isSafeInteger(dev) || !Number.isSafeInteger(ino) ||
+    if (nlink !== 1 || !isSafeIdentityInteger(dev) || !isSafeIdentityInteger(ino) ||
         dev < 0 || ino <= 0) {
       throw new Error('Cannot pin dependency manifest identity: ' + path);
     }
-    identities.set(path, Object.freeze({ dev, ino }));
+    identities.set(path, freezeSnapshot({ dev, ino }));
   }
   return identities;
 }
@@ -116,7 +118,7 @@ export function verifyDependencyManifestIdentities(inspect, identities) {
     }
     const { dev, ino, nlink } = stat;
     const { dev: expectedDev, ino: expectedIno } = expected;
-    if (nlink !== 1 || !Number.isSafeInteger(expectedDev) || !Number.isSafeInteger(expectedIno) ||
+    if (nlink !== 1 || !isSafeIdentityInteger(expectedDev) || !isSafeIdentityInteger(expectedIno) ||
         expectedDev < 0 || expectedIno <= 0 ||
         dev !== expectedDev || ino !== expectedIno) {
       throw new Error('Dependency manifest identity changed: ' + path);
@@ -151,7 +153,7 @@ export function validateSecuritySourceTypes(paths, inspect) {
 }
 
 // Keep parent policy directories anchored to the same filesystem inodes.
-export const SECURITY_DIRECTORY_PATHS = Object.freeze([
+export const SECURITY_DIRECTORY_PATHS = freezeSnapshot([
   'scripts',
   '.github',
   '.github/workflows',
@@ -165,11 +167,11 @@ export function captureSecurityDirectoryIdentities(inspect) {
       throw new Error('Cannot pin security directory identity: ' + path);
     }
     const { dev, ino } = stat;
-    if (!Number.isSafeInteger(dev) || !Number.isSafeInteger(ino) ||
+    if (!isSafeIdentityInteger(dev) || !isSafeIdentityInteger(ino) ||
         dev < 0 || ino <= 0) {
       throw new Error('Cannot pin security directory identity: ' + path);
     }
-    identities.set(path, Object.freeze({ dev, ino }));
+    identities.set(path, freezeSnapshot({ dev, ino }));
   }
   return identities;
 }
@@ -187,7 +189,7 @@ export function verifySecurityDirectoryIdentities(inspect, identities) {
     }
     const { dev, ino } = stat;
     const { dev: expectedDev, ino: expectedIno } = expected;
-    if (!Number.isSafeInteger(expectedDev) || !Number.isSafeInteger(expectedIno) ||
+    if (!isSafeIdentityInteger(expectedDev) || !isSafeIdentityInteger(expectedIno) ||
         expectedDev < 0 || expectedIno <= 0 ||
         dev !== expectedDev || ino !== expectedIno) {
       throw new Error('Security directory identity changed: ' + path);
@@ -208,11 +210,11 @@ export function captureSecuritySourceIdentities(paths, inspect) {
       throw new Error('Cannot pin tracked security source identity: ' + path);
     }
     const { dev, ino, nlink } = stat;
-    if (nlink !== 1 || !Number.isSafeInteger(dev) || !Number.isSafeInteger(ino) ||
+    if (nlink !== 1 || !isSafeIdentityInteger(dev) || !isSafeIdentityInteger(ino) ||
         dev < 0 || ino <= 0) {
       throw new Error('Cannot pin tracked security source identity: ' + path);
     }
-    identities.set(path, Object.freeze({ dev, ino }));
+    identities.set(path, freezeSnapshot({ dev, ino }));
   }
   return identities;
 }
@@ -231,7 +233,7 @@ export function verifySecuritySourceIdentities(paths, inspect, identities) {
     }
     const { dev, ino, nlink } = stat;
     const { dev: expectedDev, ino: expectedIno } = original;
-    if (nlink !== 1 || !Number.isSafeInteger(expectedDev) || !Number.isSafeInteger(expectedIno) ||
+    if (nlink !== 1 || !isSafeIdentityInteger(expectedDev) || !isSafeIdentityInteger(expectedIno) ||
         expectedDev < 0 || expectedIno <= 0 ||
         dev !== expectedDev || ino !== expectedIno) {
       throw new Error('Tracked security source identity changed: ' + path);
@@ -331,11 +333,11 @@ export function recordTestTreeDirectoryIdentity(identities, path, metadata) {
     throw new Error('Cannot pin test-tree directory identity: ' + path);
   }
   const { dev, ino } = metadata;
-  if (!Number.isSafeInteger(dev) || !Number.isSafeInteger(ino) ||
+  if (!isSafeIdentityInteger(dev) || !isSafeIdentityInteger(ino) ||
       dev < 0 || ino <= 0) {
     throw new Error('Cannot pin test-tree directory identity: ' + path);
   }
-  identities.set(path, Object.freeze({ dev, ino }));
+  identities.set(path, freezeSnapshot({ dev, ino }));
 }
 
 export function verifyTestTreeDirectoryIdentities(expected, observed) {
@@ -350,7 +352,7 @@ export function verifyTestTreeDirectoryIdentities(expected, observed) {
     }
     const { dev, ino } = current;
     const { dev: expectedDev, ino: expectedIno } = original;
-    if (!Number.isSafeInteger(expectedDev) || !Number.isSafeInteger(expectedIno) ||
+    if (!isSafeIdentityInteger(expectedDev) || !isSafeIdentityInteger(expectedIno) ||
         expectedDev < 0 || expectedIno <= 0 || dev !== expectedDev || ino !== expectedIno) {
       throw new Error('Test-tree directory identity changed: ' + path);
     }
@@ -364,11 +366,11 @@ export function recordTestTreeFileIdentity(identities, path, metadata) {
     throw new Error('Cannot pin test-tree file identity: ' + path);
   }
   const { dev, ino, nlink } = metadata;
-  if (nlink !== 1 || !Number.isSafeInteger(dev) || !Number.isSafeInteger(ino) ||
+  if (nlink !== 1 || !isSafeIdentityInteger(dev) || !isSafeIdentityInteger(ino) ||
       dev < 0 || ino <= 0) {
     throw new Error('Cannot pin test-tree file identity: ' + path);
   }
-  identities.set(path, Object.freeze({ dev, ino }));
+  identities.set(path, freezeSnapshot({ dev, ino }));
 }
 
 export function verifyTestTreeFileIdentities(expected, observed) {
@@ -383,7 +385,7 @@ export function verifyTestTreeFileIdentities(expected, observed) {
     }
     const { dev, ino } = current;
     const { dev: expectedDev, ino: expectedIno } = original;
-    if (!Number.isSafeInteger(expectedDev) || !Number.isSafeInteger(expectedIno) ||
+    if (!isSafeIdentityInteger(expectedDev) || !isSafeIdentityInteger(expectedIno) ||
         expectedDev < 0 || expectedIno <= 0 || dev !== expectedDev || ino !== expectedIno) {
       throw new Error('Test-tree file identity changed: ' + path);
     }
@@ -400,8 +402,8 @@ export function verifyUniqueTestTreeInodes(directories, files) {
   for (const [kind, inventory] of [['directory', directories], ['file', files]]) {
     for (const [path, identity] of inventory) {
       if (typeof path !== 'string' || path.length === 0 ||
-          !identity || !Number.isSafeInteger(identity.dev) ||
-          !Number.isSafeInteger(identity.ino) ||
+          !identity || !isSafeIdentityInteger(identity.dev) ||
+          !isSafeIdentityInteger(identity.ino) ||
           identity.dev < 0 || identity.ino <= 0) {
         throw new Error('Invalid test-tree inode identity');
       }
@@ -708,11 +710,11 @@ export function captureMandatoryTestIdentities(planned, inspect) {
       throw new Error('Cannot pin mandatory test file identity: ' + name);
     }
     const { dev, ino, nlink } = stat;
-    if (nlink !== 1 || !Number.isSafeInteger(dev) || !Number.isSafeInteger(ino) ||
+    if (nlink !== 1 || !isSafeIdentityInteger(dev) || !isSafeIdentityInteger(ino) ||
         dev < 0 || ino <= 0) {
       throw new Error('Cannot pin mandatory test file identity: ' + name);
     }
-    identities.set(name, Object.freeze({ dev, ino }));
+    identities.set(name, freezeSnapshot({ dev, ino }));
   }
   if (identities.size === 0 || identities.size !== planned.length) {
     throw new Error('Mandatory test file identity inventory is invalid');
@@ -732,7 +734,7 @@ export function verifyMandatoryTestIdentities(planned, inspect, identities) {
     }
     const { dev, ino, nlink } = stat;
     const { dev: expectedDev, ino: expectedIno } = expected;
-    if (nlink !== 1 || !Number.isSafeInteger(expectedDev) || !Number.isSafeInteger(expectedIno) ||
+    if (nlink !== 1 || !isSafeIdentityInteger(expectedDev) || !isSafeIdentityInteger(expectedIno) ||
         expectedDev < 0 || expectedIno <= 0 ||
         dev !== expectedDev || ino !== expectedIno) {
       throw new Error('Mandatory test file identity changed: ' + name);
@@ -751,11 +753,11 @@ export function validateTestDirectory(metadata) {
 export function captureTestRootIdentity(metadata) {
   validateTestDirectory(metadata);
   const { dev, ino } = metadata;
-  if (!Number.isSafeInteger(dev) || !Number.isSafeInteger(ino) ||
+  if (!isSafeIdentityInteger(dev) || !isSafeIdentityInteger(ino) ||
       dev < 0 || ino <= 0) {
     throw new Error('Cannot pin tests root identity');
   }
-  return Object.freeze({ dev, ino });
+  return freezeSnapshot({ dev, ino });
 }
 
 export function verifyTestRootIdentity(metadata, expected) {
@@ -763,7 +765,7 @@ export function verifyTestRootIdentity(metadata, expected) {
   if (!expected) throw new Error('Tests root identity changed');
   const { dev: expectedDev, ino: expectedIno } = expected;
   const { dev, ino } = metadata;
-  if (!Number.isSafeInteger(expectedDev) || !Number.isSafeInteger(expectedIno) ||
+  if (!isSafeIdentityInteger(expectedDev) || !isSafeIdentityInteger(expectedIno) ||
       expectedDev < 0 || expectedIno <= 0 || dev !== expectedDev ||
       ino !== expectedIno) {
     throw new Error('Tests root identity changed');
