@@ -2117,3 +2117,47 @@ test('shared predicate snapshots preserve distinct Dirent and stat requirements'
   assert.deepEqual(validateTestTreeEntryShape(entry), { directory: false, file: true, symbolicLink: false });
   assert.throws(() => validateTestTreeStatType(entry, 'file'), /Invalid test-tree filesystem type metadata/);
 });
+
+test('predicate invocation ignores own call overrides for Dirent and stat', () => {
+  let intercepted = 0;
+  const make = (value) => {
+    const predicate = function () { assert.equal(this.marker, 'receiver'); return value; };
+    Object.defineProperty(predicate, 'call', {
+      get() { intercepted++; throw new Error('untrusted call getter'); },
+    });
+    return predicate;
+  };
+  const metadata = { marker: 'receiver', nlink: 1,
+    isDirectory: make(false), isFile: make(true), isSymbolicLink: make(false) };
+  assert.deepEqual(validateTestTreeEntryShape(metadata),
+    { directory: false, file: true, symbolicLink: false });
+  assert.equal(validateTestTreeStatType(metadata, 'file'), true);
+  assert.doesNotThrow(() => validateDependencyManifestTypes(() => metadata));
+  assert.equal(intercepted, 0);
+});
+
+test('predicate invocation cannot be forged by a replacement call method', () => {
+  const predicate = () => false;
+  predicate.call = () => true;
+  const stat = { isFile: predicate, isSymbolicLink: () => false, nlink: 1 };
+  assert.equal(validateTestTreeStatType(stat, 'file'), false);
+  assert.throws(() => validateDependencyManifestTypes(() => stat),
+    /not a singly linked regular file/);
+});
+
+test('predicate invocation retains the intrinsic after Reflect.apply replacement', () => {
+  const original = Reflect.apply;
+  let intercepted = 0;
+  try {
+    Reflect.apply = () => { intercepted++; return true; };
+    const stat = { isFile: () => true, isDirectory: () => false,
+      isSymbolicLink: () => false };
+    const result = validateTestTreeStatType(stat, 'file');
+    const entry = validateTestTreeEntryShape(stat);
+    if (result !== true || entry.file !== true || entry.directory !== false ||
+        entry.symbolicLink !== false) throw new Error('predicate invocation changed');
+  } finally {
+    Reflect.apply = original;
+  }
+  assert.equal(intercepted, 0);
+});
