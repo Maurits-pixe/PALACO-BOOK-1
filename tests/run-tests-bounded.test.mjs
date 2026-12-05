@@ -2091,3 +2091,29 @@ test('unified stat classification retains recursive diagnostic distinctions', ()
     /Contradictory test-tree filesystem type metadata/);
   assert.equal(validateTestTreeStatType({ ...stat, isSymbolicLink: () => true }, 'file'), false);
 });
+
+test('Dirent and stat validators snapshot each predicate exactly once', () => {
+  for (const validate of [
+    metadata => validateTestTreeEntryShape(metadata),
+    metadata => validateTestTreeStatType(metadata, 'file'),
+  ]) {
+    const reads = { directory: 0, file: 0, symbolic: 0 };
+    const metadata = {
+      get isDirectory() { reads.directory++; return () => false; },
+      get isFile() { reads.file++; return () => true; },
+      get isSymbolicLink() { reads.symbolic++; return () => false; },
+    };
+    const result = validate(metadata);
+    assert.deepEqual(reads, { directory: 1, file: 1, symbolic: 1 });
+    assert.ok(result === true || (result.file === true && result.symbolicLink === false));
+  }
+});
+
+test('shared predicate snapshots preserve distinct Dirent and stat requirements', () => {
+  const stat = { isFile: () => true, isSymbolicLink: () => false };
+  assert.equal(validateTestTreeStatType(stat, 'file'), true);
+  assert.throws(() => validateTestTreeEntryShape(stat), /Invalid test-tree directory entry type metadata/);
+  const entry = { isFile: () => true, isDirectory: () => false };
+  assert.deepEqual(validateTestTreeEntryShape(entry), { directory: false, file: true, symbolicLink: false });
+  assert.throws(() => validateTestTreeStatType(entry, 'file'), /Invalid test-tree filesystem type metadata/);
+});
