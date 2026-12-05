@@ -1757,3 +1757,7 @@ CI #1176 succeeded on phase 144. Numeric metadata reads in identity capture, com
 ### Phase 146 — inode alias snapshot integrity
 
 CI #1182 succeeded on phase 145. Inode alias detection now checks identity object prototype safety, resolves dev and ino once through the checked descriptor reader, and constructs the alias key from the same validated values. Directory and file inventory selection no longer uses array iteration or destructuring. Three regressions cover changing numeric getters, proxy identities and callable proxy accessors. Ordinary accessor side effects, mutations of map contents during enumeration, trusted initialization and filesystem TOCTOU remain separate trust boundaries. GO-13 HOLD / DENY; no merge or deployment.
+
+### Phase 147 — bounded identity map membership snapshots
+
+CI #1188 succeeded on phase 146. Three test-tree verification functions now copy map membership into private maps before invoking metadata getters, with a 100,000-entry limit per map. A final native membership and reference comparison detects persistent additions, deletions and replacements. Four regressions cover same-size replacement, deletion hiding an alias, growth and the inventory cap. These are shallow membership snapshots, not frozen identity values or atomic transactions; temporary restored mutations, in-place object mutation and filesystem TOCTOU remain outside the guarantee. The cap is a policy choice. GO-13 HOLD / DENY; no merge or deployment.
