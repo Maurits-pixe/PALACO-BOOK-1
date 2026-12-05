@@ -2693,3 +2693,45 @@ test('inode alias detection rejects a proxy numeric accessor without invocation'
   assert.throws(() => verifyUniqueTestTreeInodes(directories, files), /Unsafe metadata accessor/);
   assert.equal(traps, 0);
 });
+
+test('identity verification detects same-size replacement during metadata reads', () => {
+  for (const verify of [verifyTestTreeFileIdentities, verifyTestTreeDirectoryIdentities]) {
+    const expected = new Map([['/root/a', { dev: 5, ino: 11 }]]);
+    const observed = new Map();
+    observed.set('/root/a', {
+      get dev() {
+        observed.set('/root/a', { dev: 5, ino: 11 });
+        return 5;
+      },
+      ino: 11,
+    });
+    assert.throws(() => verify(expected, observed), /inventory changed/);
+  }
+});
+
+test('inode alias verification retains entries deleted during another identity getter', () => {
+  const files = new Map([['/root/file', { dev: 5, ino: 11 }]]);
+  const directories = new Map([['/root', {
+    get dev() { files.delete('/root/file'); return 5; },
+    ino: 11,
+  }]]);
+  assert.throws(() => verifyUniqueTestTreeInodes(directories, files), /inode alias/);
+});
+
+test('inode alias verification rejects inventory growth during metadata reads', () => {
+  const files = new Map();
+  const directories = new Map([['/root', {
+    get dev() { files.set('/root/file', { dev: 5, ino: 12 }); return 5; },
+    ino: 11,
+  }]]);
+  assert.throws(() => verifyUniqueTestTreeInodes(directories, files), /inventory changed/);
+});
+
+test('identity inventory size is bounded before metadata reads', () => {
+  let reads = 0;
+  const identity = { get dev() { reads++; return 5; }, ino: 11 };
+  const directories = new Map();
+  for (let i = 0; i < 100001; i++) directories.set('/root/' + i, identity);
+  assert.throws(() => verifyUniqueTestTreeInodes(directories, new Map()), /inventory exceeds limit/);
+  assert.equal(reads, 0);
+});
