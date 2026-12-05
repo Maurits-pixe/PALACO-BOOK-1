@@ -1749,3 +1749,7 @@ CI #1164 succeeded on phase 142. Stat and Dirent objects and captured predicates
 ### Phase 144 — checked metadata descriptor resolution
 
 CI #1170 succeeded on phase 143. Predicate and Dirent name reads now resolve own descriptors along checked prototype chains, preserve the original getter receiver, reject proxy getters and recheck chain safety after getter invocation. Four regressions cover getter-introduced proxy chains, callable proxy accessors, inherited getter compatibility and name getter mutation. Safe-to-safe prototype changes, arbitrary getter effects, predicate-time mutation and direct numeric metadata reads remain outside this phase; filesystem TOCTOU and trusted initialization boundaries remain. GO-13 HOLD / DENY; no merge or deployment.
+
+### Phase 145 — numeric metadata descriptor integrity
+
+CI #1176 succeeded on phase 144. Numeric metadata reads in identity capture, comparison and scanning use checked descriptor resolution (21 destructuring sites and 14 direct reads replaced). Six type predicate invocation sites recheck receiver prototype safety and predicate authenticity before invocation and receiver safety afterwards. Three regressions cover numeric proxy getters, getter-introduced proxy chains and predicate-time prototype mutation. The inode alias inventory loop still has direct identity reads; ordinary accessor side effects, safe-to-safe prototype changes, transient mutations and filesystem TOCTOU remain outside this guarantee. GO-13 HOLD / DENY; no merge or deployment.
