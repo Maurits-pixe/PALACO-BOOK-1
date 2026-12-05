@@ -112,6 +112,31 @@ function captureIdentityDescriptor(identity, key) {
   return freezeSnapshot({ owner: null, accessor: false, value: undefined });
 }
 
+// Preserve every prototype reference, including intermediate objects and
+// the terminal null boundary. No user-defined array methods are consulted.
+function captureMetadataLineage(identity) {
+  const lineage = [];
+  let current = identity;
+  for (let depth = 0; depth < MAX_METADATA_PROTOTYPE_DEPTH; depth++) {
+    if (isInventoryProxy(current)) throw new Error('Unsafe metadata prototype chain');
+    defineInventoryProperty(lineage, depth, {
+      __proto__: null, value: current, enumerable: true, writable: false, configurable: false,
+    });
+    current = getMetadataPrototype(current);
+    if (current === null) return freezeSnapshot(lineage);
+  }
+  throw new Error('Unsafe metadata prototype chain');
+}
+
+function sameMetadataLineage(identity, lineage) {
+  let current = identity;
+  for (let index = 0; index < lineage.length; index++) {
+    if (current !== lineage[index] || isInventoryProxy(current)) return false;
+    current = getMetadataPrototype(current);
+  }
+  return current === null;
+}
+
 function snapshotIdentityDescriptors(inventory, kind) {
   const descriptors = new IdentityMap();
   for (const iterator = openIdentityIterator(inventory);;) {
@@ -129,6 +154,7 @@ function snapshotIdentityDescriptors(inventory, kind) {
     }
     applyPredicate(mapSet, descriptors, [path, freezeSnapshot({
       identity, diagnostic,
+      lineage: captureMetadataLineage(identity),
       dev: captureIdentityDescriptor(identity, 'dev'),
       ino: captureIdentityDescriptor(identity, 'ino'),
     })]);
@@ -161,6 +187,9 @@ function verifyIdentityDescriptors(descriptors) {
     const step = nextIdentityEntry(iterator);
     if (step.done) break;
     const record = step.value[1];
+    if (!sameMetadataLineage(record.identity, record.lineage)) {
+      throw new Error('Test-tree identity descriptor changed: prototype lineage: ' + step.value[0]);
+    }
     if (!sameIdentityDescriptor(record.dev, captureIdentityDescriptor(record.identity, 'dev')) ||
         !sameIdentityDescriptor(record.ino, captureIdentityDescriptor(record.identity, 'ino'))) {
       throw new Error('Test-tree identity descriptor changed: ' + step.value[0]);
