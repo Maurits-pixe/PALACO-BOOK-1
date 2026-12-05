@@ -3212,3 +3212,42 @@ test('cross-getter lineage preserves stable accessor results and single reads', 
   assert.equal(validateTestTreeStatType(stat, 'file'), true);
   assert.equal(reads, 3);
 });
+
+test('predicate transaction rejects final callback descriptor mutation before acceptance', () => {
+  const stat = {
+    isFile: () => true,
+    isSymbolicLink: () => false,
+    isDirectory() {
+      Object.defineProperty(this, 'isFile', { writable: false });
+      return false;
+    },
+  };
+  assert.throws(() => validateTestTreeStatType(stat, 'file'), /predicate descriptor changed/);
+});
+
+test('predicate transaction keeps receiver binding and invokes each stable callback once', () => {
+  let reads = 0;
+  let calls = 0;
+  const metadata = {
+    marker: true,
+    get isDirectory() { reads++; return function () { calls++; assert.equal(this, metadata); return false; }; },
+    get isFile() { reads++; return function () { calls++; assert.equal(this, metadata); return this.marker; }; },
+    get isSymbolicLink() { reads++; return function () { calls++; assert.equal(this, metadata); return false; }; },
+  };
+  assert.equal(validateTestTreeStatType(metadata, 'file'), true);
+  assert.equal(reads, 3);
+  assert.equal(calls, 3);
+  assert.deepEqual(validateTestTreeEntryShape(metadata), { directory: false, file: true, symbolicLink: false });
+  assert.equal(reads, 6);
+  assert.equal(calls, 6);
+});
+
+test('predicate transaction rejects mutation of getter lineage during predicate invocation', () => {
+  const getter = function () { return () => false; };
+  const entry = {
+    isDirectory() { Object.setPrototypeOf(getter, null); return false; },
+    isFile: () => true,
+  };
+  Object.defineProperty(entry, 'isSymbolicLink', { get: getter });
+  assert.throws(() => validateTestTreeEntryShape(entry), /predicate descriptor changed/);
+});
