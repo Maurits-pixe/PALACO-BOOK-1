@@ -2512,3 +2512,49 @@ test('metadata validators reject revoked proxies while accepting ordinary metada
   assert.equal(validateTestTreeStatType(stat, 'file'), true);
   assert.deepEqual(validateTestTreeEntryShape(stat), { directory: false, file: true, symbolicLink: false });
 });
+
+test('metadata prototype guard refuses indirect proxies without executing traps', () => {
+  let traps = 0;
+  const proxy = new Proxy({}, {
+    get() { traps++; throw new Error('untrusted inherited property'); },
+    getPrototypeOf() { traps++; throw new Error('untrusted prototype'); },
+  });
+  const metadata = Object.create(Object.create(proxy));
+  assert.throws(() => validateTestTreeStatType(metadata, 'file'), /Invalid test-tree filesystem type metadata/);
+  assert.throws(() => validateTestTreeEntryShape(metadata), /Invalid test-tree directory entry type metadata/);
+  assert.throws(() => validateNestedFilesystemTests('/root', () => [metadata]), /Invalid test-tree directory entry type metadata/);
+  assert.equal(traps, 0);
+});
+
+test('metadata predicate prototype guard rejects indirect callable proxy chains', () => {
+  let traps = 0;
+  let calls = 0;
+  const predicate = () => { calls++; return true; };
+  Object.setPrototypeOf(predicate, new Proxy(Function.prototype, {
+    getPrototypeOf() { traps++; throw new Error('untrusted function prototype'); },
+  }));
+  const metadata = { isFile: predicate, isDirectory: () => false, isSymbolicLink: () => false };
+  assert.throws(() => validateTestTreeStatType(metadata, 'file'), /Invalid test-tree filesystem type metadata/);
+  assert.throws(() => validateTestTreeEntryShape(metadata), /Invalid test-tree directory entry type metadata/);
+  assert.equal(traps, 0);
+  assert.equal(calls, 0);
+});
+
+test('metadata prototype traversal is bounded and retains its captured intrinsic', () => {
+  let prototype = null;
+  for (let i = 0; i < 65; i++) prototype = Object.create(prototype);
+  const deep = Object.assign(Object.create(prototype), {
+    isFile: () => true, isDirectory: () => false, isSymbolicLink: () => false,
+  });
+  assert.throws(() => validateTestTreeStatType(deep, 'file'), /Invalid test-tree filesystem type metadata/);
+  const ordinary = { isFile: () => true, isDirectory: () => false, isSymbolicLink: () => false };
+  const original = Object.getPrototypeOf;
+  let intercepted = 0;
+  let result;
+  try {
+    Object.getPrototypeOf = () => { intercepted++; throw new Error('untrusted prototype lookup'); };
+    result = validateTestTreeStatType(ordinary, 'file');
+  } finally { Object.getPrototypeOf = original; }
+  assert.equal(result, true);
+  assert.equal(intercepted, 0);
+});
