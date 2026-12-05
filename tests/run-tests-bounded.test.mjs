@@ -3301,3 +3301,53 @@ test('unified directory identity transaction leaves unused nlink accessor untouc
   assert.deepEqual(captureTestRootIdentity(stat), { dev: 5, ino: 11 });
   assert.equal(reads, 0);
 });
+
+test('unified identity capture rejects numeric descriptor mutation in all remaining primary routes', () => {
+  const cases = [
+    ['file', inspect => captureDependencyManifestIdentities(inspect)],
+    ['directory', inspect => captureSecurityDirectoryIdentities(inspect)],
+    ['file', inspect => captureMandatoryTestIdentities([{ name: 'case.test.mjs' }], inspect)],
+  ];
+  for (const [kind, capture] of cases) {
+    assert.throws(() => capture(() => ({
+      dev: 5, ino: 11, nlink: 1,
+      isDirectory() { if (kind === 'directory') this.ino = 99; return kind === 'directory'; },
+      isFile() { if (kind === 'file') this.ino = 99; return kind === 'file'; },
+      isSymbolicLink: () => false,
+    })), /numeric metadata descriptor changed/);
+  }
+  let fileInspections = 0;
+  assert.throws(() => captureSecuritySourceIdentities(['scripts/example.mjs'], path => {
+    if (path === 'scripts') return { isDirectory: () => true, isSymbolicLink: () => false };
+    fileInspections++;
+    return {
+      dev: 5, ino: 11, nlink: 1,
+      isFile() { if (fileInspections === 2) this.ino = 99; return true; },
+      isSymbolicLink: () => false,
+    };
+  }), /numeric metadata descriptor changed/);
+  assert.equal(fileInspections, 2);
+});
+
+test('unified primary file captures reject predicate substitution during numeric extraction', () => {
+  for (const capture of [
+    inspect => captureDependencyManifestIdentities(inspect),
+    inspect => captureMandatoryTestIdentities([{ name: 'case.test.mjs' }], inspect),
+  ]) {
+    assert.throws(() => capture(() => ({
+      get dev() { this.isFile = () => false; return 5; },
+      ino: 11, nlink: 1, isFile: () => true, isSymbolicLink: () => false,
+    })), /predicate descriptor changed/);
+  }
+});
+
+test('unified security directory capture leaves unused link count untouched', () => {
+  let reads = 0;
+  const identities = captureSecurityDirectoryIdentities(() => ({
+    dev: 5, ino: 11,
+    get nlink() { reads++; throw new Error('unexpected nlink read'); },
+    isDirectory: () => true, isSymbolicLink: () => false,
+  }));
+  assert.equal(identities.size, SECURITY_DIRECTORY_PATHS.length);
+  assert.equal(reads, 0);
+});
