@@ -2925,3 +2925,61 @@ test('prototype lineage reconciliation accepts stable inherited and null-prototy
   assert.doesNotThrow(() => verifyTestTreeDirectoryIdentities(expected, observed));
   assert.doesNotThrow(() => verifyTestTreeFileIdentities(expected, observed));
 });
+
+test('accessor lineage gate refuses a getter whose prototype changes before invocation', () => {
+  let reads = 0;
+  const getter = function () { reads++; return 11; };
+  const observedIdentity = { dev: 5 };
+  Object.defineProperty(observedIdentity, 'ino', { get: getter });
+  const expected = new Map([['/root/a', {
+    get dev() { Object.setPrototypeOf(getter, Object.create(Function.prototype)); return 5; },
+    ino: 11,
+  }]]);
+  const observed = new Map([['/root/a', observedIdentity]]);
+  assert.throws(() => verifyTestTreeFileIdentities(expected, observed), /accessor lineage/);
+  assert.equal(reads, 0);
+});
+
+test('accessor lineage reconciliation detects a previously invoked getter prototype change', () => {
+  const getter = function () { return 11; };
+  const baseline = { dev: 5 };
+  Object.defineProperty(baseline, 'ino', { get: getter });
+  const expected = new Map([['/root/a', baseline]]);
+  const observed = new Map([['/root/a', {
+    get dev() { Object.setPrototypeOf(getter, null); return 5; },
+    ino: 11,
+  }]]);
+  assert.throws(() => verifyTestTreeDirectoryIdentities(expected, observed), /identity descriptor changed/);
+});
+
+test('accessor lineage reconciliation detects setter prototype changes without executing setters', () => {
+  let writes = 0;
+  const setter = function () { writes++; };
+  const identity = { dev: 5 };
+  Object.defineProperty(identity, 'ino', { get() { return 11; }, set: setter });
+  const directories = new Map([['/root', identity]]);
+  const files = new Map([['/root/file', {
+    get dev() { Object.setPrototypeOf(setter, null); return 5; },
+    ino: 12,
+  }]]);
+  assert.throws(() => verifyUniqueTestTreeInodes(directories, files), /identity descriptor changed/);
+  assert.equal(writes, 0);
+});
+
+test('accessor preparation refuses proxy setters without invoking any getter or proxy trap', () => {
+  let reads = 0;
+  let traps = 0;
+  const identity = { dev: 5 };
+  Object.defineProperty(identity, 'ino', {
+    get() { reads++; return 11; },
+    set: new Proxy(() => {}, {
+      apply() { traps++; },
+      getPrototypeOf() { traps++; throw new Error('unexpected trap'); },
+    }),
+  });
+  const expected = new Map([['/root/a', identity]]);
+  const observed = new Map([['/root/a', { dev: 5, ino: 11 }]]);
+  assert.throws(() => verifyTestTreeFileIdentities(expected, observed), /Unsafe metadata accessor/);
+  assert.equal(reads, 0);
+  assert.equal(traps, 0);
+});
