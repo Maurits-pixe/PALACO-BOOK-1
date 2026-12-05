@@ -103,10 +103,14 @@ function captureIdentityDescriptor(identity, key) {
         configurable: descriptor.configurable });
     }
     const getter = descriptor.get;
-    if (getter !== undefined && !isDirectTypePredicate(getter)) {
+    const setter = descriptor.set;
+    if ((getter !== undefined && !isDirectTypePredicate(getter)) ||
+        (setter !== undefined && !isDirectTypePredicate(setter))) {
       throw new Error('Unsafe metadata accessor');
     }
-    return freezeSnapshot({ owner: current, accessor: true, getter, setter: descriptor.set,
+    return freezeSnapshot({ owner: current, accessor: true, getter, setter,
+      getterLineage: getter === undefined ? null : captureMetadataLineage(getter),
+      setterLineage: setter === undefined ? null : captureMetadataLineage(setter),
       enumerable: descriptor.enumerable, configurable: descriptor.configurable });
   }
   return freezeSnapshot({ owner: null, accessor: false, value: undefined });
@@ -167,6 +171,9 @@ function readIdentityDescriptor(identity, descriptor) {
   if (!descriptor.accessor) return descriptor.value;
   if (descriptor.getter === undefined) return undefined;
   if (!isDirectTypePredicate(descriptor.getter)) throw new Error('Unsafe metadata accessor');
+  if (!sameMetadataLineage(descriptor.getter, descriptor.getterLineage)) {
+    throw new Error('Test-tree identity descriptor changed: accessor lineage');
+  }
   const value = applyPredicate(descriptor.getter, identity, []);
   if (!hasSafeMetadataPrototypeChain(identity)) throw new Error('Unsafe metadata prototype chain');
   return value;
@@ -178,7 +185,9 @@ function sameIdentityDescriptor(before, after) {
   if (before.owner === null) return true;
   if (before.enumerable !== after.enumerable || before.configurable !== after.configurable) return false;
   return before.accessor
-    ? before.getter === after.getter && before.setter === after.setter
+    ? before.getter === after.getter && before.setter === after.setter &&
+      (before.getter === undefined || sameMetadataLineage(before.getter, before.getterLineage)) &&
+      (before.setter === undefined || sameMetadataLineage(before.setter, before.setterLineage))
     : before.writable === after.writable && sameDescriptorValue(before.value, after.value);
 }
 
