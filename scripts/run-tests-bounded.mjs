@@ -19,6 +19,18 @@ const IdentityMap = Map;
 const IdentitySet = Set;
 const mapSizeGetter = Object.getOwnPropertyDescriptor(Map.prototype, 'size').get;
 const setSizeGetter = Object.getOwnPropertyDescriptor(Set.prototype, 'size').get;
+const mapEntries = Map.prototype.entries;
+const mapIteratorNext = Object.getPrototypeOf(applyPredicate(mapEntries, new IdentityMap(), [])).next;
+
+// Do not consult a supplied map's iterator or the iterator prototype at runtime.
+function openIdentityIterator(map) {
+  return applyPredicate(mapEntries, map, []);
+}
+
+function nextIdentityEntry(iterator) {
+  return applyPredicate(mapIteratorNext, iterator, []);
+}
+
 
 function mapSize(value) {
   return applyPredicate(mapSizeGetter, value, []);
@@ -367,7 +379,11 @@ export function verifyTestTreeDirectoryIdentities(expected, observed) {
       mapSize(expected) === 0 || mapSize(expected) !== mapSize(observed)) {
     throw new Error('Test-tree directory identity inventory changed');
   }
-  for (const [path, original] of expected) {
+  for (const iterator = openIdentityIterator(expected);;) {
+    const step = nextIdentityEntry(iterator);
+    if (step.done) break;
+    const path = step.value[0];
+    const original = step.value[1];
     const current = applyPredicate(mapGet, observed, [path]);
     if (!current || !original) {
       throw new Error('Test-tree directory identity changed: ' + path);
@@ -400,7 +416,11 @@ export function verifyTestTreeFileIdentities(expected, observed) {
       mapSize(expected) === 0 || mapSize(expected) !== mapSize(observed)) {
     throw new Error('Test-tree file identity inventory changed');
   }
-  for (const [path, original] of expected) {
+  for (const iterator = openIdentityIterator(expected);;) {
+    const step = nextIdentityEntry(iterator);
+    if (step.done) break;
+    const path = step.value[0];
+    const original = step.value[1];
     const current = applyPredicate(mapGet, observed, [path]);
     if (!current || !original) {
       throw new Error('Test-tree file identity changed: ' + path);
@@ -422,7 +442,11 @@ export function verifyUniqueTestTreeInodes(directories, files) {
   }
   const seen = new IdentityMap();
   for (const [kind, inventory] of [['directory', directories], ['file', files]]) {
-    for (const [path, identity] of inventory) {
+    for (const iterator = openIdentityIterator(inventory);;) {
+      const step = nextIdentityEntry(iterator);
+      if (step.done) break;
+      const path = step.value[0];
+      const identity = step.value[1];
       if (typeof path !== 'string' || path.length === 0 ||
           !identity || !isSafeIdentityInteger(identity.dev) ||
           !isSafeIdentityInteger(identity.ino) ||
