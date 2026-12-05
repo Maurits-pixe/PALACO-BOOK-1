@@ -1693,3 +1693,7 @@ Seven identity verifiers now compare fixed local numeric values and reject inval
 ### Phase 130 — required stat predicate reference integrity
 
 CI #1086 succeeded on phase 129. Fifteen legacy stat type checks now use a shared validator that captures both required predicate references before invocation, preserves the original receiver and accepts only literal true for the required type and literal false for symlink status. Three regression tests cover callback replacement, nonboolean results and receiver binding. Existing legacy single-type compatibility is retained; the stricter recursive scanner continues to check contradictory opposite-type predicates separately. This does not prevent arbitrary callback side effects or filesystem TOCTOU races. GO-13 HOLD / DENY; no merge or deployment.
+
+### Phase 131 — cross-predicate consistency guard
+
+CI #1092 succeeded on phase 130. The shared legacy stat validator now captures all three type predicate references before invocation, rejects malformed opposite predicates, and requires a present opposite predicate to return literal false. Single-predicate metadata remains supported. Three regressions cover contradictions, replacement and compatibility. The phase 129 invalid numeric identity fixture now uses separate unambiguous directory and file objects so that its numeric assertions remain meaningful. This does not eliminate arbitrary callback side effects or filesystem TOCTOU races. GO-13 HOLD / DENY; no merge or deployment.
