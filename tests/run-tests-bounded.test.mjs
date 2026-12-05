@@ -3157,3 +3157,58 @@ test('receiver lineage retains compatibility with stable inherited and null-prot
   assert.deepEqual(validateTestTreeEntryShape(owner),
     { directory: false, file: true, symbolicLink: false });
 });
+
+test('cross-getter lineage detects mutation of a predicate returned by an earlier getter', () => {
+  for (const validate of [
+    metadata => validateTestTreeStatType(metadata, 'file'),
+    metadata => validateTestTreeEntryShape(metadata),
+  ]) {
+    let calls = 0;
+    const directory = () => { calls++; return false; };
+    const metadata = {
+      get isDirectory() { return directory; },
+      get isFile() { Object.setPrototypeOf(directory, null); return () => true; },
+      isSymbolicLink: () => false,
+    };
+    assert.throws(() => validate(metadata), /predicate prototype lineage changed/);
+    assert.equal(calls, 0);
+  }
+});
+
+test('cross-getter lineage detects changes to data predicates before their extraction position', () => {
+  let calls = 0;
+  const file = () => { calls++; return true; };
+  const stat = {
+    get isDirectory() { Object.setPrototypeOf(file, null); return () => false; },
+    isFile: file,
+    isSymbolicLink: () => false,
+  };
+  assert.throws(() => validateTestTreeStatType(stat, 'file'), /predicate prototype lineage changed/);
+  assert.equal(calls, 0);
+});
+
+test('cross-getter lineage rejects rehabilitation of an initially unsafe data predicate', () => {
+  let traps = 0;
+  const file = () => true;
+  Object.setPrototypeOf(file, new Proxy({}, {
+    getPrototypeOf() { traps++; throw new Error('unexpected trap'); },
+  }));
+  const stat = {
+    get isDirectory() { Object.setPrototypeOf(file, Function.prototype); return () => false; },
+    isFile: file,
+    isSymbolicLink: () => false,
+  };
+  assert.throws(() => validateTestTreeStatType(stat, 'file'), /predicate prototype lineage changed/);
+  assert.equal(traps, 0);
+});
+
+test('cross-getter lineage preserves stable accessor results and single reads', () => {
+  let reads = 0;
+  const stat = {
+    get isDirectory() { reads++; return () => false; },
+    get isFile() { reads++; return () => true; },
+    get isSymbolicLink() { reads++; return () => false; },
+  };
+  assert.equal(validateTestTreeStatType(stat, 'file'), true);
+  assert.equal(reads, 3);
+});
