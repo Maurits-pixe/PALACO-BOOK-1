@@ -1705,3 +1705,7 @@ CI #1098 succeeded on phase 131. Legacy and recursive stat validators now share 
 ### Phase 133 — Dirent and stat predicate harmonization
 
 CI #1104 succeeded on phase 132. Dirent and stat validators now share a single reference snapshot and optional-predicate shape check. Each retains its original required predicates, invocation order, strict boolean checks and diagnostics. Two regressions cover exactly-once property reads and distinct metadata contracts. Callback side effects and filesystem TOCTOU races remain outside the guarantee. New-head CI not yet verified. GO-13 HOLD / DENY; no merge or deployment.
+
+### Phase 134 — predicate invocation integrity
+
+CI #1110 succeeded on phase 133. Six predicate invocation sites now use the Reflect.apply intrinsic captured at module initialization, preserving the original receiver and zero arguments without reading the predicate's own call property. Three regression tests cover own call getters, forged call methods and post-import Reflect.apply replacement. This assumes trusted module initialization and does not prevent callable proxies, arbitrary predicate side effects or filesystem TOCTOU races. GO-13 HOLD / DENY; no merge or deployment.
