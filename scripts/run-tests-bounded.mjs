@@ -112,11 +112,38 @@ export const DEPENDENCY_MANIFEST_PATHS = freezeSnapshot([
 
 // Capture required type predicates before invoking either one.
 // Shared reference snapshot; each caller retains its own required predicates.
+// Resolve descriptors without implicit inherited property access. Recheck
+// the chain around ordinary getters, retaining their original receiver.
+function readCheckedMetadataProperty(metadata, key) {
+  if (!hasSafeMetadataPrototypeChain(metadata)) {
+    throw new Error('Unsafe metadata prototype chain');
+  }
+  let current = metadata;
+  while (current !== null) {
+    const descriptor = ownDescriptor(current, key);
+    if (descriptor) {
+      if (hasOwnInventoryProperty(descriptor, 'value')) return descriptor.value;
+      const getter = descriptor.get;
+      if (getter === undefined) return undefined;
+      if (!isDirectTypePredicate(getter)) {
+        throw new Error('Unsafe metadata accessor');
+      }
+      const value = applyPredicate(getter, metadata, []);
+      if (!hasSafeMetadataPrototypeChain(metadata)) {
+        throw new Error('Unsafe metadata prototype chain');
+      }
+      return value;
+    }
+    current = getMetadataPrototype(current);
+  }
+  return undefined;
+}
+
 function snapshotTypePredicates(metadata) {
   return {
-    isDirectory: metadata.isDirectory,
-    isFile: metadata.isFile,
-    isSymbolicLink: metadata.isSymbolicLink,
+    isDirectory: readCheckedMetadataProperty(metadata, 'isDirectory'),
+    isFile: readCheckedMetadataProperty(metadata, 'isFile'),
+    isSymbolicLink: readCheckedMetadataProperty(metadata, 'isSymbolicLink'),
   };
 }
 
@@ -749,7 +776,7 @@ export function validateNestedFilesystemTests(
       if (!entry || typeof entry !== 'object' || !hasSafeMetadataPrototypeChain(entry)) {
         throw new Error('Invalid test-tree directory entry type metadata');
       }
-      const name = entry?.name;
+      const name = readCheckedMetadataProperty(entry, 'name');
       validateTestTreeEntryName(name, seenNames);
       const childPath = join(directory, name);
       validateTestTreePathLength(childPath);
