@@ -2655,3 +2655,41 @@ test('predicate invocation rejects a newly introduced proxy chain before another
   assert.equal(traps, 0);
   assert.equal(calls, 0);
 });
+
+test('inode alias detection uses the same validated values for its key', () => {
+  let devReads = 0;
+  let inoReads = 0;
+  const identity = {
+    get dev() { return ++devReads === 1 ? 5 : 99; },
+    get ino() { return ++inoReads === 1 ? 11 : 99; },
+  };
+  const directories = new Map([['/root', { dev: 5, ino: 11 }]]);
+  const files = new Map([['/root/file', identity]]);
+  assert.throws(() => verifyUniqueTestTreeInodes(directories, files), /inode alias/);
+  assert.equal(devReads, 1);
+  assert.equal(inoReads, 1);
+});
+
+test('inode alias detection rejects proxy identities before property access', () => {
+  let traps = 0;
+  const identity = new Proxy({ dev: 5, ino: 12 }, {
+    get() { traps++; throw new Error('untrusted identity read'); },
+    getPrototypeOf() { traps++; throw new Error('untrusted identity prototype'); },
+  });
+  const directories = new Map([['/root', { dev: 5, ino: 11 }]]);
+  const files = new Map([['/root/file', identity]]);
+  assert.throws(() => verifyUniqueTestTreeInodes(directories, files), /Invalid test-tree inode identity/);
+  assert.equal(traps, 0);
+});
+
+test('inode alias detection rejects a proxy numeric accessor without invocation', () => {
+  let traps = 0;
+  const identity = { ino: 12 };
+  Object.defineProperty(identity, 'dev', {
+    get: new Proxy(() => 5, { apply() { traps++; return 5; } }),
+  });
+  const directories = new Map([['/root', { dev: 5, ino: 11 }]]);
+  const files = new Map([['/root/file', identity]]);
+  assert.throws(() => verifyUniqueTestTreeInodes(directories, files), /Unsafe metadata accessor/);
+  assert.equal(traps, 0);
+});
