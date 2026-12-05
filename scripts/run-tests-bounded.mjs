@@ -1,0 +1,1440 @@
+#!/usr/bin/env node
+// Fail closed and identify the exact test file that stalls CI.
+// All .test.mjs and .test.ts files are mandatory; no retries or skips.
+import { readdirSync, lstatSync } from 'node:fs';
+import { spawnSync, execFileSync } from 'node:child_process';
+import { resolve, join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { types as utilTypes } from 'node:util';
+
+// Pin the intrinsic invocation operation before metadata callbacks execute.
+const applyPredicate = Reflect.apply;
+const isSafeIdentityInteger = Number.isSafeInteger;
+const freezeSnapshot = Object.freeze;
+const isInventoryArray = Array.isArray;
+const isInventoryProxy = utilTypes.isProxy;
+const getMetadataPrototype = Object.getPrototypeOf;
+const MAX_METADATA_PROTOTYPE_DEPTH = 64;
+
+// Check each object before asking for its prototype, so a proxy trap is never
+// used to establish the safety of the chain itself.
+function hasSafeMetadataPrototypeChain(value) {
+  if (value === null || (typeof value !== 'object' && typeof value !== 'function')) return false;
+  let current = value;
+  for (let depth = 0; depth < MAX_METADATA_PROTOTYPE_DEPTH; depth++) {
+    if (isInventoryProxy(current)) return false;
+    current = getMetadataPrototype(current);
+    if (current === null) return true;
+  }
+  return false;
+}
+
+const ownDescriptor = Object.getOwnPropertyDescriptor;
+const sameDescriptorValue = Object.is;
+const defineInventoryProperty = Object.defineProperty;
+const hasOwnInventoryProperty = Object.hasOwn;
+const MAX_SECURITY_PATHS = 100_000;
+const mapGet = Map.prototype.get;
+const mapSet = Map.prototype.set;
+const mapHas = Map.prototype.has;
+const setHas = Set.prototype.has;
+const setAdd = Set.prototype.add;
+const IdentityMap = Map;
+const IdentitySet = Set;
+const mapSizeGetter = Object.getOwnPropertyDescriptor(Map.prototype, 'size').get;
+const setSizeGetter = Object.getOwnPropertyDescriptor(Set.prototype, 'size').get;
+const mapEntries = Map.prototype.entries;
+const mapIteratorNext = Object.getPrototypeOf(applyPredicate(mapEntries, new IdentityMap(), [])).next;
+
+// Do not consult a supplied map's iterator or the iterator prototype at runtime.
+function openIdentityIterator(map) {
+  return applyPredicate(mapEntries, map, []);
+}
+
+function nextIdentityEntry(iterator) {
+  return applyPredicate(mapIteratorNext, iterator, []);
+}
+
+
+// Build duplicate-detection sets without consulting array iterators or Set.add.
+function countDistinctSecurityPaths(paths) {
+  const seen = new IdentitySet();
+  const length = paths.length;
+  for (let index = 0; index < length; index++) {
+    applyPredicate(setAdd, seen, [paths[index]]);
+  }
+  return applyPredicate(setSizeGetter, seen, []);
+}
+
+// Capture membership before any identity getters execute. The private map
+// is never exposed to callbacks; freezing a Map alone would not freeze entries.
+const MAX_IDENTITY_ENTRIES = 100_000;
+function snapshotIdentityInventory(inventory) {
+  const size = mapSize(inventory);
+  if (size > MAX_IDENTITY_ENTRIES) {
+    throw new Error('Test-tree identity inventory exceeds limit');
+  }
+  const snapshot = new IdentityMap();
+  const iterator = openIdentityIterator(inventory);
+  for (let index = 0; index < size; index++) {
+    const step = nextIdentityEntry(iterator);
+    if (step.done) throw new Error('Test-tree identity inventory changed');
+    applyPredicate(mapSet, snapshot, [step.value[0], step.value[1]]);
+  }
+  if (!nextIdentityEntry(iterator).done || mapSize(snapshot) !== size) {
+    throw new Error('Test-tree identity inventory changed');
+  }
+  return snapshot;
+}
+
+// Keep numeric values independent of caller-owned identity objects.
+// Accessors remain supported; each field is resolved once per snapshot.
+// Resolve all identity descriptors before any getter is invoked.
+function captureIdentityDescriptor(identity, key) {
+  if (!hasSafeMetadataPrototypeChain(identity)) {
+    throw new Error('Unsafe metadata prototype chain');
+  }
+  for (let current = identity; current !== null; current = getMetadataPrototype(current)) {
+    const descriptor = ownDescriptor(current, key);
+    if (!descriptor) continue;
+    if (hasOwnInventoryProperty(descriptor, 'value')) {
+      return freezeSnapshot({ owner: current, accessor: false, value: descriptor.value,
+        writable: descriptor.writable, enumerable: descriptor.enumerable,
+        configurable: descriptor.configurable });
+    }
+    const getter = descriptor.get;
+    const setter = descriptor.set;
+    if ((getter !== undefined && !isDirectTypePredicate(getter)) ||
+        (setter !== undefined && !isDirectTypePredicate(setter))) {
+      throw new Error('Unsafe metadata accessor');
+    }
+    return freezeSnapshot({ owner: current, accessor: true, getter, setter,
+      getterLineage: getter === undefined ? null : captureMetadataLineage(getter),
+      setterLineage: setter === undefined ? null : captureMetadataLineage(setter),
+      enumerable: descriptor.enumerable, configurable: descriptor.configurable });
+  }
+  return freezeSnapshot({ owner: null, accessor: false, value: undefined });
+}
+
+// Preserve every prototype reference, including intermediate objects and
+// the terminal null boundary. No user-defined array methods are consulted.
+function captureMetadataLineage(identity) {
+  const lineage = [];
+  let current = identity;
+  for (let depth = 0; depth < MAX_METADATA_PROTOTYPE_DEPTH; depth++) {
+    if (isInventoryProxy(current)) throw new Error('Unsafe metadata prototype chain');
+    defineInventoryProperty(lineage, depth, {
+      __proto__: null, value: current, enumerable: true, writable: false, configurable: false,
+    });
+    current = getMetadataPrototype(current);
+    if (current === null) return freezeSnapshot(lineage);
+  }
+  throw new Error('Unsafe metadata prototype chain');
+}
+
+function sameMetadataLineage(identity, lineage) {
+  let current = identity;
+  for (let index = 0; index < lineage.length; index++) {
+    if (current !== lineage[index] || isInventoryProxy(current)) return false;
+    current = getMetadataPrototype(current);
+  }
+  return current === null;
+}
+
+function snapshotIdentityDescriptors(inventory, kind) {
+  const descriptors = new IdentityMap();
+  for (const iterator = openIdentityIterator(inventory);;) {
+    const step = nextIdentityEntry(iterator);
+    if (step.done) break;
+    const path = step.value[0];
+    const identity = step.value[1];
+    const diagnostic = kind === 'inode'
+      ? 'Invalid test-tree inode identity'
+      : 'Test-tree ' + kind + ' identity changed: ' + path;
+    if (typeof path !== 'string' || path.length === 0 ||
+        !identity || typeof identity !== 'object' ||
+        !hasSafeMetadataPrototypeChain(identity)) {
+      throw new Error(diagnostic);
+    }
+    applyPredicate(mapSet, descriptors, [path, freezeSnapshot({
+      identity, diagnostic,
+      lineage: captureMetadataLineage(identity),
+      dev: captureIdentityDescriptor(identity, 'dev'),
+      ino: captureIdentityDescriptor(identity, 'ino'),
+    })]);
+  }
+  return descriptors;
+}
+
+function readIdentityDescriptor(identity, descriptor) {
+  if (!hasSafeMetadataPrototypeChain(identity)) throw new Error('Unsafe metadata prototype chain');
+  if (!descriptor.accessor) return descriptor.value;
+  if (descriptor.getter === undefined) return undefined;
+  if (!isDirectTypePredicate(descriptor.getter)) throw new Error('Unsafe metadata accessor');
+  if (!sameMetadataLineage(descriptor.getter, descriptor.getterLineage)) {
+    throw new Error('Test-tree identity descriptor changed: accessor lineage');
+  }
+  const value = applyPredicate(descriptor.getter, identity, []);
+  if (!hasSafeMetadataPrototypeChain(identity)) throw new Error('Unsafe metadata prototype chain');
+  return value;
+}
+
+// Reconcile descriptors without invoking their getters again.
+function sameIdentityDescriptor(before, after) {
+  if (before.owner !== after.owner || before.accessor !== after.accessor) return false;
+  if (before.owner === null) return true;
+  if (before.enumerable !== after.enumerable || before.configurable !== after.configurable) return false;
+  return before.accessor
+    ? before.getter === after.getter && before.setter === after.setter &&
+      (before.getter === undefined || sameMetadataLineage(before.getter, before.getterLineage)) &&
+      (before.setter === undefined || sameMetadataLineage(before.setter, before.setterLineage))
+    : before.writable === after.writable && sameDescriptorValue(before.value, after.value);
+}
+
+function verifyIdentityDescriptors(descriptors) {
+  for (const iterator = openIdentityIterator(descriptors);;) {
+    const step = nextIdentityEntry(iterator);
+    if (step.done) break;
+    const record = step.value[1];
+    if (!sameMetadataLineage(record.identity, record.lineage)) {
+      throw new Error('Test-tree identity descriptor changed: prototype lineage: ' + step.value[0]);
+    }
+    if (!sameIdentityDescriptor(record.dev, captureIdentityDescriptor(record.identity, 'dev')) ||
+        !sameIdentityDescriptor(record.ino, captureIdentityDescriptor(record.identity, 'ino'))) {
+      throw new Error('Test-tree identity descriptor changed: ' + step.value[0]);
+    }
+  }
+}
+
+function snapshotIdentityValues(descriptors) {
+  const values = new IdentityMap();
+  for (const iterator = openIdentityIterator(descriptors);;) {
+    const step = nextIdentityEntry(iterator);
+    if (step.done) break;
+    const path = step.value[0];
+    const record = step.value[1];
+    const dev = readIdentityDescriptor(record.identity, record.dev);
+    const ino = readIdentityDescriptor(record.identity, record.ino);
+    if (!isSafeIdentityInteger(dev) || !isSafeIdentityInteger(ino) ||
+        dev < 0 || ino <= 0) throw new Error(record.diagnostic);
+    applyPredicate(mapSet, values, [path, freezeSnapshot({ dev, ino })]);
+  }
+  return values;
+}
+
+function verifyIdentityInventoryMembership(inventory, snapshot) {
+  if (mapSize(inventory) !== mapSize(snapshot)) {
+    throw new Error('Test-tree identity inventory changed');
+  }
+  const iterator = openIdentityIterator(snapshot);
+  for (let index = 0, size = mapSize(snapshot); index < size; index++) {
+    const step = nextIdentityEntry(iterator);
+    const key = step.value[0];
+    if (!applyPredicate(mapHas, inventory, [key]) ||
+        applyPredicate(mapGet, inventory, [key]) !== step.value[1]) {
+      throw new Error('Test-tree identity inventory changed');
+    }
+  }
+}
+
+function mapSize(value) {
+  return applyPredicate(mapSizeGetter, value, []);
+}
+
+function isIdentityMap(value) {
+  try { mapSize(value); return true; } catch { return false; }
+}
+
+function isIdentitySet(value) {
+  try { applyPredicate(setSizeGetter, value, []); return true; } catch { return false; }
+}
+
+
+export const TEST_TIMEOUT_MS = 90_000;
+
+// Pin all tracked test, security-script, and workflow sources to HEAD.
+// Git pathspec directories cover tracked descendants as well as direct files.
+export const TEST_INTEGRITY_PATHS = freezeSnapshot([
+  'tests',
+  'scripts',
+  'package.json',
+  'package-lock.json',
+  '.github/workflows',
+]);
+
+// Executable policy directories must not contain additional, untracked
+// files (including ignored files). Git emits NUL-terminated names.
+export const SECURITY_SOURCE_PATHS = freezeSnapshot([
+  'scripts',
+  '.github/workflows',
+]);
+
+export function verifyNoUntrackedSecuritySources(output) {
+  if (typeof output !== 'string' || output.length !== 0) {
+    throw new Error('Untracked security scripts or workflows are not approved');
+  }
+}
+
+
+// Critical dependency inputs must never be aliases or special files.
+export const DEPENDENCY_MANIFEST_PATHS = freezeSnapshot([
+  'package.json',
+  'package-lock.json',
+]);
+
+// Capture required type predicates before invoking either one.
+// Shared reference snapshot; each caller retains its own required predicates.
+// Resolve descriptors without implicit inherited property access. Recheck
+// the chain around ordinary getters, retaining their original receiver.
+function readCheckedMetadataProperty(metadata, key) {
+  if (!hasSafeMetadataPrototypeChain(metadata)) {
+    throw new Error('Unsafe metadata prototype chain');
+  }
+  let current = metadata;
+  while (current !== null) {
+    const descriptor = ownDescriptor(current, key);
+    if (descriptor) {
+      if (hasOwnInventoryProperty(descriptor, 'value')) return descriptor.value;
+      const getter = descriptor.get;
+      if (getter === undefined) return undefined;
+      if (!isDirectTypePredicate(getter)) {
+        throw new Error('Unsafe metadata accessor');
+      }
+      const value = applyPredicate(getter, metadata, []);
+      if (!hasSafeMetadataPrototypeChain(metadata)) {
+        throw new Error('Unsafe metadata prototype chain');
+      }
+      return value;
+    }
+    current = getMetadataPrototype(current);
+  }
+  return undefined;
+}
+
+
+function verifyPredicateLineages(directory, file, symbolic, lineages) {
+  if ((directory !== undefined && !sameMetadataLineage(directory, lineages.directory)) ||
+      (file !== undefined && !sameMetadataLineage(file, lineages.file)) ||
+      (symbolic !== undefined && !sameMetadataLineage(symbolic, lineages.symbolic))) {
+    throw new Error('Test-tree predicate prototype lineage changed');
+  }
+}
+
+function invokeCheckedTypePredicate(predicate, metadata) {
+  if (!hasSafeMetadataPrototypeChain(metadata) || !isDirectTypePredicate(predicate)) {
+    throw new Error('Unsafe metadata prototype chain');
+  }
+  const value = applyPredicate(predicate, metadata, []);
+  if (!hasSafeMetadataPrototypeChain(metadata)) {
+    throw new Error('Unsafe metadata prototype chain');
+  }
+  return value;
+}
+
+function verifyTypePredicateDescriptors(metadata, descriptors) {
+  if (descriptors.numeric !== null) verifyNumericDescriptors(metadata, descriptors.numeric);
+  if (!sameMetadataLineage(metadata, descriptors.receiverLineage)) {
+    throw new Error('Test-tree predicate descriptor changed: receiver prototype lineage');
+  }
+  if (!sameIdentityDescriptor(descriptors.directory, captureIdentityDescriptor(metadata, 'isDirectory')) ||
+      !sameIdentityDescriptor(descriptors.file, captureIdentityDescriptor(metadata, 'isFile')) ||
+      !sameIdentityDescriptor(descriptors.symbolic, captureIdentityDescriptor(metadata, 'isSymbolicLink'))) {
+    throw new Error('Test-tree predicate descriptor changed');
+  }
+}
+
+function snapshotTypePredicates(metadata, numeric = null) {
+  const descriptors = freezeSnapshot({
+    receiverLineage: captureMetadataLineage(metadata),
+    numeric,
+    directory: captureIdentityDescriptor(metadata, 'isDirectory'),
+    file: captureIdentityDescriptor(metadata, 'isFile'),
+    symbolic: captureIdentityDescriptor(metadata, 'isSymbolicLink'),
+  });
+  // Data predicates are known before any getter runs. Accessor results
+  // become known only when their original getter returns.
+  const capture = value => isDirectTypePredicate(value) ? captureMetadataLineage(value) : null;
+  let isDirectory = descriptors.directory.accessor ? undefined : descriptors.directory.value;
+  let isFile = descriptors.file.accessor ? undefined : descriptors.file.value;
+  let isSymbolicLink = descriptors.symbolic.accessor ? undefined : descriptors.symbolic.value;
+  let directory = capture(isDirectory);
+  let file = capture(isFile);
+  let symbolic = capture(isSymbolicLink);
+  const reconcile = () => {
+    verifyTypePredicateDescriptors(metadata, descriptors);
+    if ((directory === null && isDirectTypePredicate(isDirectory)) ||
+        (file === null && isDirectTypePredicate(isFile)) ||
+        (symbolic === null && isDirectTypePredicate(isSymbolicLink)) ||
+        (directory !== null && !sameMetadataLineage(isDirectory, directory)) ||
+        (file !== null && !sameMetadataLineage(isFile, file)) ||
+        (symbolic !== null && !sameMetadataLineage(isSymbolicLink, symbolic))) {
+      throw new Error('Test-tree predicate prototype lineage changed');
+    }
+  };
+  if (descriptors.directory.accessor) {
+    isDirectory = readIdentityDescriptor(metadata, descriptors.directory);
+    directory = capture(isDirectory);
+    reconcile();
+  }
+  if (descriptors.file.accessor) {
+    isFile = readIdentityDescriptor(metadata, descriptors.file);
+    file = capture(isFile);
+    reconcile();
+  }
+  if (descriptors.symbolic.accessor) {
+    isSymbolicLink = readIdentityDescriptor(metadata, descriptors.symbolic);
+    symbolic = capture(isSymbolicLink);
+    reconcile();
+  }
+  reconcile();
+  return freezeSnapshot({ isDirectory, isFile, isSymbolicLink, descriptors,
+    lineages: freezeSnapshot({ directory, file, symbolic }) });
+}
+
+function isDirectTypePredicate(predicate) {
+  return typeof predicate === 'function' && hasSafeMetadataPrototypeChain(predicate);
+}
+
+function isOptionalTypePredicate(predicate) {
+  return predicate === undefined || isDirectTypePredicate(predicate);
+}
+
+// Keep the original extraction context intact across every invocation boundary.
+function verifyPredicateTransaction(metadata, context) {
+  verifyPredicateLineages(context.isDirectory, context.isFile, context.isSymbolicLink, context.lineages);
+  verifyTypePredicateDescriptors(metadata, context.descriptors);
+}
+
+function invokePredicateTransaction(metadata, context, predicate) {
+  verifyPredicateTransaction(metadata, context);
+  const result = invokeCheckedTypePredicate(predicate, metadata);
+  verifyPredicateTransaction(metadata, context);
+  return result;
+}
+
+// Numeric identity capture shares the original predicate transaction.
+function verifyNumericDescriptors(metadata, numeric) {
+  if (!sameIdentityDescriptor(numeric.dev, captureIdentityDescriptor(metadata, 'dev')) ||
+      !sameIdentityDescriptor(numeric.ino, captureIdentityDescriptor(metadata, 'ino')) ||
+      (numeric.nlink !== null &&
+       !sameIdentityDescriptor(numeric.nlink, captureIdentityDescriptor(metadata, 'nlink')))) {
+    throw new Error('Test-tree numeric metadata descriptor changed');
+  }
+}
+
+function captureStatIdentity(metadata, kind) {
+  if (!metadata || typeof metadata !== 'object' || !hasSafeMetadataPrototypeChain(metadata)) return null;
+  const numeric = freezeSnapshot({
+    dev: captureIdentityDescriptor(metadata, 'dev'),
+    ino: captureIdentityDescriptor(metadata, 'ino'),
+    nlink: kind === 'file' ? captureIdentityDescriptor(metadata, 'nlink') : null,
+  });
+  let identity = null;
+  const result = classifyStatPredicates(metadata, kind, numeric, context => {
+    const reconcile = () => verifyPredicateTransaction(metadata, context);
+    const dev = readIdentityDescriptor(metadata, numeric.dev);
+    reconcile();
+    const ino = readIdentityDescriptor(metadata, numeric.ino);
+    reconcile();
+    const nlink = numeric.nlink === null ? undefined : readIdentityDescriptor(metadata, numeric.nlink);
+    reconcile();
+    identity = freezeSnapshot({ dev, ino, nlink });
+  });
+  return result === 'accepted' ? identity : null;
+}
+
+function classifyStatPredicates(metadata, kind, numeric = null, complete = null) {
+  if (!metadata || typeof metadata !== 'object' || !hasSafeMetadataPrototypeChain(metadata) ||
+      (kind !== 'file' && kind !== 'directory')) return 'invalid';
+  const context = snapshotTypePredicates(metadata, numeric);
+  const { isDirectory, isFile, isSymbolicLink: symbolic } = context;
+  const predicate = kind === 'file' ? isFile : isDirectory;
+  const opposite = kind === 'file' ? isDirectory : isFile;
+  if (!isDirectTypePredicate(predicate) || !isDirectTypePredicate(symbolic) ||
+      !isOptionalTypePredicate(opposite)) return 'invalid';
+  const ordinary = invokePredicateTransaction(metadata, context, predicate);
+  const linked = invokePredicateTransaction(metadata, context, symbolic);
+  if (typeof ordinary !== 'boolean' || typeof linked !== 'boolean') return 'invalid';
+  if (opposite !== undefined) {
+    const otherKind = invokePredicateTransaction(metadata, context, opposite);
+    if (typeof otherKind !== 'boolean' || (ordinary && otherKind)) return 'contradictory';
+  }
+  if (ordinary && !linked) {
+    if (complete !== null) complete(context);
+    return 'accepted';
+  }
+  return 'rejected';
+}
+
+function validatePinnedStatPredicates(metadata, kind) {
+  return classifyStatPredicates(metadata, kind) === 'accepted';
+}
+
+export function validateDependencyManifestTypes(inspect) {
+  for (let index = 0, length = DEPENDENCY_MANIFEST_PATHS.length; index < length; index++) {
+    const path = DEPENDENCY_MANIFEST_PATHS[index];
+    const metadata = inspect(path);
+    if (!validatePinnedStatPredicates(metadata, 'file') || readCheckedMetadataProperty(metadata, 'nlink') !== 1) {
+      throw new Error('Dependency manifest is not a singly linked regular file: ' + path);
+    }
+  }
+}
+
+// Preserve the filesystem identities of the dependency manifests.
+export function captureDependencyManifestIdentities(inspect) {
+  const identities = new IdentityMap();
+  for (let index = 0, length = DEPENDENCY_MANIFEST_PATHS.length; index < length; index++) {
+    const path = DEPENDENCY_MANIFEST_PATHS[index];
+    const stat = inspect(path);
+    const identity = captureStatIdentity(stat, 'file');
+    if (identity === null) {
+      throw new Error('Cannot pin dependency manifest identity: ' + path);
+    }
+    const { dev, ino, nlink } = identity;
+    if (nlink !== 1 || !isSafeIdentityInteger(dev) || !isSafeIdentityInteger(ino) ||
+        dev < 0 || ino <= 0) {
+      throw new Error('Cannot pin dependency manifest identity: ' + path);
+    }
+    applyPredicate(mapSet, identities, [path, freezeSnapshot({ dev, ino })]);
+  }
+  return identities;
+}
+
+export function verifyDependencyManifestIdentities(inspect, identities) {
+  if (!(isIdentityMap(identities)) ||
+      mapSize(identities) !== DEPENDENCY_MANIFEST_PATHS.length) {
+    throw new Error('Dependency manifest identity inventory changed');
+  }
+  const baseline = snapshotIdentityInventory(identities);
+  const descriptors = snapshotIdentityDescriptors(baseline, 'reference');
+  const values = snapshotIdentityValues(descriptors);
+  verifyIdentityDescriptors(descriptors);
+  verifyIdentityInventoryMembership(identities, baseline);
+  for (let index = 0, length = DEPENDENCY_MANIFEST_PATHS.length; index < length; index++) {
+    const path = DEPENDENCY_MANIFEST_PATHS[index];
+    const expected = applyPredicate(mapGet, values, [path]);
+    const stat = inspect(path);
+    const identity = captureStatIdentity(stat, 'file');
+    if (!expected || identity === null) {
+      throw new Error('Dependency manifest identity changed: ' + path);
+    }
+    const { dev, ino, nlink } = identity;
+    const expectedDev = expected.dev;
+    const expectedIno = expected.ino;
+    if (nlink !== 1 || !isSafeIdentityInteger(expectedDev) || !isSafeIdentityInteger(expectedIno) ||
+        expectedDev < 0 || expectedIno <= 0 ||
+        dev !== expectedDev || ino !== expectedIno) {
+      throw new Error('Dependency manifest identity changed: ' + path);
+    }
+  }
+  verifyIdentityDescriptors(descriptors);
+  verifyIdentityInventoryMembership(identities, baseline);
+}
+
+// Ensure tracked executable/policy files are ordinary, singly linked files.
+// Parent directories are validated without following symlinks.
+function snapshotSecurityPaths(paths) {
+  if (isInventoryProxy(paths) || !isInventoryArray(paths)) {
+    throw new Error('Tracked security source inventory unavailable');
+  }
+  const length = paths.length;
+  if (!isSafeIdentityInteger(length) || length < 1 || length > MAX_SECURITY_PATHS) {
+    throw new Error('Tracked security source inventory unavailable');
+  }
+  const snapshot = [];
+  for (let index = 0; index < length; index++) {
+    const descriptor = ownDescriptor(paths, index);
+    if (!descriptor || !hasOwnInventoryProperty(descriptor, 'value') ||
+        typeof descriptor.value !== 'string') {
+      throw new Error('Tracked security source inventory unavailable');
+    }
+    defineInventoryProperty(snapshot, index, {
+      __proto__: null,
+      value: descriptor.value, enumerable: true, writable: false, configurable: false,
+    });
+  }
+  return freezeSnapshot(snapshot);
+}
+
+export function validateSecuritySourceTypes(paths, inspect) {
+  validateSecuritySourceSnapshot(snapshotSecurityPaths(paths), inspect);
+}
+
+function validateSecuritySourceSnapshot(paths, inspect) {
+  for (let index = 0, length = paths.length; index < length; index++) {
+    const path = paths[index];
+    if (!SECURITY_SOURCE_PATHS.some((root) => path.startsWith(root + '/')) ||
+        path.split('/').some((part) => part === '' || part === '.' || part === '..')) {
+      throw new Error('Invalid tracked security source path');
+    }
+    const parts = path.split('/');
+    for (let i = 1; i < parts.length; i++) {
+      const parent = inspect(parts.slice(0, i).join('/'));
+      if (!validatePinnedStatPredicates(parent, 'directory')) {
+        throw new Error('Security source parent is not a regular directory');
+      }
+    }
+    const file = inspect(path);
+    if (!validatePinnedStatPredicates(file, 'file') || readCheckedMetadataProperty(file, 'nlink') !== 1) {
+      throw new Error('Tracked security source is not a singly linked regular file');
+    }
+  }
+}
+
+// Keep parent policy directories anchored to the same filesystem inodes.
+export const SECURITY_DIRECTORY_PATHS = freezeSnapshot([
+  'scripts',
+  '.github',
+  '.github/workflows',
+]);
+
+export function captureSecurityDirectoryIdentities(inspect) {
+  const identities = new IdentityMap();
+  for (let index = 0, length = SECURITY_DIRECTORY_PATHS.length; index < length; index++) {
+    const path = SECURITY_DIRECTORY_PATHS[index];
+    const stat = inspect(path);
+    const identity = captureStatIdentity(stat, 'directory');
+    if (identity === null) {
+      throw new Error('Cannot pin security directory identity: ' + path);
+    }
+    const { dev, ino } = identity;
+    if (!isSafeIdentityInteger(dev) || !isSafeIdentityInteger(ino) ||
+        dev < 0 || ino <= 0) {
+      throw new Error('Cannot pin security directory identity: ' + path);
+    }
+    applyPredicate(mapSet, identities, [path, freezeSnapshot({ dev, ino })]);
+  }
+  return identities;
+}
+
+export function verifySecurityDirectoryIdentities(inspect, identities) {
+  if (!(isIdentityMap(identities)) ||
+      mapSize(identities) !== SECURITY_DIRECTORY_PATHS.length) {
+    throw new Error('Security directory identity inventory changed');
+  }
+  const baseline = snapshotIdentityInventory(identities);
+  const descriptors = snapshotIdentityDescriptors(baseline, 'reference');
+  const values = snapshotIdentityValues(descriptors);
+  verifyIdentityDescriptors(descriptors);
+  verifyIdentityInventoryMembership(identities, baseline);
+  for (let index = 0, length = SECURITY_DIRECTORY_PATHS.length; index < length; index++) {
+    const path = SECURITY_DIRECTORY_PATHS[index];
+    const expected = applyPredicate(mapGet, values, [path]);
+    const stat = inspect(path);
+    const identity = captureStatIdentity(stat, 'directory');
+    if (!expected || identity === null) {
+      throw new Error('Security directory identity changed: ' + path);
+    }
+    const { dev, ino } = identity;
+    const expectedDev = expected.dev;
+    const expectedIno = expected.ino;
+    if (!isSafeIdentityInteger(expectedDev) || !isSafeIdentityInteger(expectedIno) ||
+        expectedDev < 0 || expectedIno <= 0 ||
+        dev !== expectedDev || ino !== expectedIno) {
+      throw new Error('Security directory identity changed: ' + path);
+    }
+  }
+  verifyIdentityDescriptors(descriptors);
+  verifyIdentityInventoryMembership(identities, baseline);
+}
+
+// Device/inode pins detect same-content replacements of tracked policy files.
+export function captureSecuritySourceIdentities(paths, inspect) {
+  paths = snapshotSecurityPaths(paths);
+  validateSecuritySourceSnapshot(paths, inspect);
+  if (countDistinctSecurityPaths(paths) !== paths.length) {
+    throw new Error('Tracked security source identity inventory has duplicates');
+  }
+  const identities = new IdentityMap();
+  for (let index = 0, length = paths.length; index < length; index++) {
+    const path = paths[index];
+    const stat = inspect(path);
+    const identity = captureStatIdentity(stat, 'file');
+    if (identity === null) {
+      throw new Error('Cannot pin tracked security source identity: ' + path);
+    }
+    const { dev, ino, nlink } = identity;
+    if (nlink !== 1 || !isSafeIdentityInteger(dev) || !isSafeIdentityInteger(ino) ||
+        dev < 0 || ino <= 0) {
+      throw new Error('Cannot pin tracked security source identity: ' + path);
+    }
+    applyPredicate(mapSet, identities, [path, freezeSnapshot({ dev, ino })]);
+  }
+  return identities;
+}
+
+export function verifySecuritySourceIdentities(paths, inspect, identities) {
+  paths = snapshotSecurityPaths(paths);
+  if (!(isIdentityMap(identities)) || mapSize(identities) !== paths.length ||
+      countDistinctSecurityPaths(paths) !== paths.length) {
+    throw new Error('Tracked security source identity inventory changed');
+  }
+  const baseline = snapshotIdentityInventory(identities);
+  const descriptors = snapshotIdentityDescriptors(baseline, 'reference');
+  const values = snapshotIdentityValues(descriptors);
+  verifyIdentityDescriptors(descriptors);
+  verifyIdentityInventoryMembership(identities, baseline);
+  validateSecuritySourceSnapshot(paths, inspect);
+  for (let index = 0, length = paths.length; index < length; index++) {
+    const path = paths[index];
+    const original = applyPredicate(mapGet, values, [path]);
+    const stat = inspect(path);
+    const identity = captureStatIdentity(stat, 'file');
+    if (!original || identity === null) {
+      throw new Error('Tracked security source identity changed: ' + path);
+    }
+    const { dev, ino, nlink } = identity;
+    const expectedDev = original.dev;
+    const expectedIno = original.ino;
+    if (nlink !== 1 || !isSafeIdentityInteger(expectedDev) || !isSafeIdentityInteger(expectedIno) ||
+        expectedDev < 0 || expectedIno <= 0 ||
+        dev !== expectedDev || ino !== expectedIno) {
+      throw new Error('Tracked security source identity changed: ' + path);
+    }
+  }
+  verifyIdentityDescriptors(descriptors);
+  verifyIdentityInventoryMembership(identities, baseline);
+}
+
+function readTrackedSecurityPaths() {
+  const output = execFileSync('git',
+    ['ls-files', '--cached', '-z', '--', ...SECURITY_SOURCE_PATHS], {
+      cwd: process.cwd(),
+      encoding: 'utf8',
+      maxBuffer: 8 * 1024 * 1024,
+      timeout: 5000,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+  return output.split('\0').filter(Boolean);
+}
+
+function checkTrackedSecuritySourceTypes(pinned = null) {
+  const paths = readTrackedSecurityPaths();
+  const inspect = (path) => lstatSync(resolve(path));
+  if (pinned) {
+    verifySecuritySourceIdentities(paths, inspect, pinned);
+  } else {
+    validateSecuritySourceTypes(paths, inspect);
+  }
+}
+
+export function planTestFiles(filenames) {
+  const names = filenames
+    .filter((name) => /\.test\.(?:mjs|ts)$/.test(name))
+    .sort();
+  if (!names.some((name) => name.endsWith('.test.mjs')) ||
+      !names.some((name) => name.endsWith('.test.ts'))) {
+    throw new Error('Both JS and TS test suites must be present');
+  }
+  return names.map((name) => ({
+    name,
+    args: name.endsWith('.test.ts')
+      ? ['--import', 'tsx', '--test', 'tests/' + name]
+      : ['--test', 'tests/' + name],
+  }));
+}
+
+// Only Git-indexed test files may run. The index and disk must agree
+// exactly, preventing untracked injections and silently missing tracked tests.
+export function validateTrackedTestInventory(planned, trackedPaths) {
+  if (!Array.isArray(trackedPaths) ||
+      trackedPaths.some((path) => typeof path !== 'string')) {
+    throw new Error('Tracked test inventory is unavailable');
+  }
+  // Recursive test files are outside the approved flat-suite layout.
+  // Refuse them instead of silently excluding them from execution.
+  const nested = trackedPaths.filter((path) =>
+    path.startsWith('tests/') &&
+    path.slice('tests/'.length).includes('/') &&
+    (path.endsWith('.test.mjs') || path.endsWith('.test.ts')));
+  if (nested.length > 0) {
+    throw new Error('Nested tracked test files are not approved');
+  }
+  const expected = trackedPaths
+    .filter((path) => /^tests\/[^/]+\.test\.(?:mjs|ts)$/.test(path))
+    .map((path) => path.slice('tests/'.length))
+    .sort();
+  const actual = planned.map(({ name }) => name).sort();
+  if (expected.length === 0 ||
+      JSON.stringify(actual) !== JSON.stringify(expected)) {
+    throw new Error('Test files differ from tracked Git inventory');
+  }
+}
+
+// Recheck the originally planned suite at each test boundary.
+export function validateTestInventorySnapshot(planned, filenames, trackedPaths) {
+  const current = planTestFiles(filenames);
+  if (JSON.stringify(current) !== JSON.stringify(planned)) {
+    throw new Error('Mandatory test inventory changed during execution');
+  }
+  validateTrackedTestInventory(planned, trackedPaths);
+}
+
+function readTrackedTestPaths() {
+  const result = execFileSync('git',
+    ['ls-files', '--cached', '-z', '--', 'tests'], {
+      encoding: 'utf8',
+      maxBuffer: 8 * 1024 * 1024,
+      timeout: 5000,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+  return result.split('\0').filter(Boolean);
+}
+
+// Pin the real device and inode of every scanned test directory.
+export function recordTestTreeDirectoryIdentity(identities, path, metadata) {
+  if (!(isIdentityMap(identities)) || typeof path !== 'string' ||
+      applyPredicate(mapHas, identities, [path])) {
+    throw new Error('Cannot pin test-tree directory identity: ' + path);
+  }
+  const identity = captureStatIdentity(metadata, 'directory');
+  if (identity === null || applyPredicate(mapHas, identities, [path])) {
+    throw new Error('Cannot pin test-tree directory identity: ' + path);
+  }
+  const { dev, ino } = identity;
+  if (!isSafeIdentityInteger(dev) || !isSafeIdentityInteger(ino) ||
+      dev < 0 || ino <= 0) {
+    throw new Error('Cannot pin test-tree directory identity: ' + path);
+  }
+  applyPredicate(mapSet, identities, [path, freezeSnapshot({ dev, ino })]);
+}
+
+export function verifyTestTreeDirectoryIdentities(expected, observed) {
+  if (!(isIdentityMap(expected)) || !(isIdentityMap(observed)) ||
+      mapSize(expected) === 0 || mapSize(expected) !== mapSize(observed)) {
+    throw new Error('Test-tree directory identity inventory changed');
+  }
+  const expectedSnapshot = snapshotIdentityInventory(expected);
+  const observedSnapshot = snapshotIdentityInventory(observed);
+  const expectedDescriptors = snapshotIdentityDescriptors(expectedSnapshot, 'directory');
+  const observedDescriptors = snapshotIdentityDescriptors(observedSnapshot, 'directory');
+  const expectedValues = snapshotIdentityValues(expectedDescriptors);
+  const observedValues = snapshotIdentityValues(observedDescriptors);
+  for (const iterator = openIdentityIterator(expectedValues);;) {
+    const step = nextIdentityEntry(iterator);
+    if (step.done) break;
+    const path = step.value[0];
+    const original = step.value[1];
+    const current = applyPredicate(mapGet, observedValues, [path]);
+    if (!current || !original) {
+      throw new Error('Test-tree directory identity changed: ' + path);
+    }
+    if (current.dev !== original.dev || current.ino !== original.ino) {
+      throw new Error('Test-tree directory identity changed: ' + path);
+    }
+  }
+  verifyIdentityInventoryMembership(expected, expectedSnapshot);
+  verifyIdentityInventoryMembership(observed, observedSnapshot);
+  verifyIdentityDescriptors(expectedDescriptors);
+  verifyIdentityDescriptors(observedDescriptors);
+}
+
+// Keep ordinary fixture files anchored to the initial test-tree inventory.
+export function recordTestTreeFileIdentity(identities, path, metadata) {
+  if (!(isIdentityMap(identities)) || typeof path !== 'string' ||
+      applyPredicate(mapHas, identities, [path])) {
+    throw new Error('Cannot pin test-tree file identity: ' + path);
+  }
+  const identity = captureStatIdentity(metadata, 'file');
+  if (identity === null || applyPredicate(mapHas, identities, [path])) {
+    throw new Error('Cannot pin test-tree file identity: ' + path);
+  }
+  const { dev, ino, nlink } = identity;
+  if (nlink !== 1 || !isSafeIdentityInteger(dev) || !isSafeIdentityInteger(ino) ||
+      dev < 0 || ino <= 0) {
+    throw new Error('Cannot pin test-tree file identity: ' + path);
+  }
+  applyPredicate(mapSet, identities, [path, freezeSnapshot({ dev, ino })]);
+}
+
+export function verifyTestTreeFileIdentities(expected, observed) {
+  if (!(isIdentityMap(expected)) || !(isIdentityMap(observed)) ||
+      mapSize(expected) === 0 || mapSize(expected) !== mapSize(observed)) {
+    throw new Error('Test-tree file identity inventory changed');
+  }
+  const expectedSnapshot = snapshotIdentityInventory(expected);
+  const observedSnapshot = snapshotIdentityInventory(observed);
+  const expectedDescriptors = snapshotIdentityDescriptors(expectedSnapshot, 'file');
+  const observedDescriptors = snapshotIdentityDescriptors(observedSnapshot, 'file');
+  const expectedValues = snapshotIdentityValues(expectedDescriptors);
+  const observedValues = snapshotIdentityValues(observedDescriptors);
+  for (const iterator = openIdentityIterator(expectedValues);;) {
+    const step = nextIdentityEntry(iterator);
+    if (step.done) break;
+    const path = step.value[0];
+    const original = step.value[1];
+    const current = applyPredicate(mapGet, observedValues, [path]);
+    if (!current || !original) {
+      throw new Error('Test-tree file identity changed: ' + path);
+    }
+    if (current.dev !== original.dev || current.ino !== original.ino) {
+      throw new Error('Test-tree file identity changed: ' + path);
+    }
+  }
+  verifyIdentityInventoryMembership(expected, expectedSnapshot);
+  verifyIdentityInventoryMembership(observed, observedSnapshot);
+  verifyIdentityDescriptors(expectedDescriptors);
+  verifyIdentityDescriptors(observedDescriptors);
+}
+
+// Refuse filesystem identity aliases between distinct test-tree paths.
+export function verifyUniqueTestTreeInodes(directories, files) {
+  if (!(isIdentityMap(directories)) || !(isIdentityMap(files)) ||
+      mapSize(directories) === 0) {
+    throw new Error('Invalid test-tree identity inventory');
+  }
+  const directorySnapshot = snapshotIdentityInventory(directories);
+  const fileSnapshot = snapshotIdentityInventory(files);
+  const directoryDescriptors = snapshotIdentityDescriptors(directorySnapshot, 'inode');
+  const fileDescriptors = snapshotIdentityDescriptors(fileSnapshot, 'inode');
+  const directoryValues = snapshotIdentityValues(directoryDescriptors);
+  const fileValues = snapshotIdentityValues(fileDescriptors);
+  const seen = new IdentityMap();
+  for (let inventoryIndex = 0; inventoryIndex < 2; inventoryIndex++) {
+    const kind = inventoryIndex === 0 ? 'directory' : 'file';
+    const inventory = inventoryIndex === 0 ? directoryValues : fileValues;
+    for (const iterator = openIdentityIterator(inventory);;) {
+      const step = nextIdentityEntry(iterator);
+      if (step.done) break;
+      const path = step.value[0];
+      const identity = step.value[1];
+      const key = identity.dev + ':' + identity.ino;
+      const previous = applyPredicate(mapGet, seen, [key]);
+      if (previous) {
+        throw new Error('Test-tree inode alias: ' + previous + ' and ' + kind + ':' + path);
+      }
+      applyPredicate(mapSet, seen, [key, kind + ':' + path]);
+    }
+  }
+  verifyIdentityInventoryMembership(directories, directorySnapshot);
+  verifyIdentityInventoryMembership(files, fileSnapshot);
+  verifyIdentityDescriptors(directoryDescriptors);
+  verifyIdentityDescriptors(fileDescriptors);
+}
+
+function checkTestInventory(
+  planned, pinnedIdentities = null, pinnedRoot = null,
+  pinnedDirectories = null, pinnedFiles = null
+) {
+  const testRootMetadata = lstatSync(resolve('tests'));
+  validateTestDirectory(testRootMetadata);
+  if (pinnedRoot) verifyTestRootIdentity(testRootMetadata, pinnedRoot);
+  validateTestInventorySnapshot(planned, readdirSync(resolve('tests')),
+    readTrackedTestPaths());
+  validateTestFileTypes(planned, (name) => lstatSync(resolve('tests', name)));
+  const scannedDirectories = new IdentityMap();
+  const scannedFiles = new IdentityMap();
+  validateNestedFilesystemTests(resolve('tests'), (directory) =>
+    readdirSync(directory, { withFileTypes: true }), lstatSync, lstatSync,
+    (directory, metadata) =>
+      recordTestTreeDirectoryIdentity(scannedDirectories, directory, metadata),
+    (path, metadata) =>
+      recordTestTreeFileIdentity(scannedFiles, path, metadata));
+  verifyUniqueTestTreeInodes(scannedDirectories, scannedFiles);
+  if (pinnedDirectories) {
+    verifyTestTreeDirectoryIdentities(pinnedDirectories, scannedDirectories);
+  }
+  if (pinnedFiles) {
+    verifyTestTreeFileIdentities(pinnedFiles, scannedFiles);
+  }
+  if (pinnedIdentities) {
+    verifyMandatoryTestIdentities(planned, (name) =>
+      lstatSync(resolve('tests', name)), pinnedIdentities);
+  }
+  return { directories: scannedDirectories, files: scannedFiles };
+}
+
+// Reject malformed or repeated directory entries before path construction.
+// Avoid lossy UTF-16 to UTF-8 conversion of malformed path strings.
+export function hasUnpairedUtf16Surrogate(value) {
+  if (typeof value !== 'string') return true;
+  for (let i = 0; i < value.length; i++) {
+    const unit = value.charCodeAt(i);
+    if (unit >= 0xd800 && unit <= 0xdbff) {
+      if (i + 1 >= value.length) return true;
+      const next = value.charCodeAt(++i);
+      if (next < 0xdc00 || next > 0xdfff) return true;
+    } else if (unit >= 0xdc00 && unit <= 0xdfff) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function validateTestTreeEntryName(name, seenNames) {
+  // Reject names which can resolve differently on Windows or macOS.
+  if (typeof name !== 'string' || name.length === 0 ||
+      name === '.' || name === '..' || name.includes('/') ||
+      name.includes('\\') || /[<>:"|?*]/.test(name) ||
+      /[\x00-\x1f\x7f-\x9f]/.test(name) ||
+      /[\p{Cf}\p{Zl}\p{Zp}]/u.test(name) || /[. ]$/.test(name) ||
+      /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i.test(name) ||
+      !(isIdentitySet(seenNames)) || name !== name.normalize('NFC') ||
+      hasUnpairedUtf16Surrogate(name) ||
+      Buffer.byteLength(name, 'utf8') > 255) {
+    throw new Error('Invalid or duplicate test-tree directory entry');
+  }
+  // Case-insensitive hosts can map distinct spellings to the same entry.
+  const portableKey = name.toLowerCase();
+  if (applyPredicate(setHas, seenNames, [portableKey])) {
+    throw new Error('Invalid or duplicate test-tree directory entry');
+  }
+  applyPredicate(setAdd, seenNames, [portableKey]);
+}
+
+// Guard against incomplete or contradictory directory-entry metadata.
+export function validateTestTreeEntryShape(entry) {
+  if (!entry || typeof entry !== 'object' || !hasSafeMetadataPrototypeChain(entry)) {
+    throw new Error('Invalid test-tree directory entry type metadata');
+  }
+  // Snapshot accessor-backed predicate references before checking or invoking.
+  // Never validate one function only to invoke a different getter result.
+  const context = snapshotTypePredicates(entry);
+  const { isDirectory, isFile, isSymbolicLink } = context;
+  if (!isDirectTypePredicate(isDirectory) ||
+      !isDirectTypePredicate(isFile) ||
+      !isOptionalTypePredicate(isSymbolicLink)) {
+    throw new Error('Invalid test-tree directory entry type metadata');
+  }
+  const directory = invokePredicateTransaction(entry, context, isDirectory);
+  const file = invokePredicateTransaction(entry, context, isFile);
+  if (typeof directory !== 'boolean' || typeof file !== 'boolean' ||
+      (directory && file)) {
+    throw new Error('Contradictory test-tree directory entry type metadata');
+  }
+  // An absent symlink method is permitted for legacy synthetic entries;
+  // if it exists, its result must be a strict boolean, never a truthy alias.
+  const symbolicLink = isSymbolicLink === undefined
+    ? false : invokePredicateTransaction(entry, context, isSymbolicLink);
+  if (typeof symbolicLink !== 'boolean') {
+    throw new Error('Invalid test-tree symbolic-link type metadata');
+  }
+  return { directory, file, symbolicLink };
+}
+
+// Require unambiguous lstat file-kind checks before accepting tree entries.
+export function validateTestTreeStatType(metadata, kind) {
+  const result = classifyStatPredicates(metadata, kind);
+  if (result === 'invalid') {
+    throw new Error('Invalid test-tree filesystem type metadata');
+  }
+  if (result === 'contradictory') {
+    throw new Error('Contradictory test-tree filesystem type metadata');
+  }
+  return result === 'accepted';
+}
+
+// Reserve one byte for the POSIX NUL terminator at the 4096-byte limit.
+// This is a conservative CI policy, not a universal OS guarantee.
+// Distinguish an optional UNC prefix from repeated/mixed path separators.
+export function hasAmbiguousTestTreeSeparators(path) {
+  if (typeof path !== 'string') return true;
+  // C:folder and C: depend on the drive's current directory on Windows.
+  if (/^[A-Za-z]:/.test(path)) {
+    if (path[2] !== '/' && path[2] !== '\\') return true;
+    // Drive-absolute paths must consistently use one separator style.
+    if (path.slice(3).includes(path[2] === '/' ? '\\' : '/')) return true;
+  }
+  // A trailing separator can alias a directory; retain only true volume roots.
+  if (/[\\\\/]$/.test(path) && path !== '/' && path !== '\\' &&
+      !/^[A-Za-z]:[\\\\/]$/.test(path)) return true;
+  const unc = path.startsWith('\\\\') || path.startsWith('//');
+  const remainder = unc ? path.slice(2) : path;
+  // Keep the entire network path in the separator convention of its prefix.
+  if (unc && remainder.includes(path[0] === '/' ? '\\' : '/')) return true;
+  // A UNC prefix must identify both a server and a share, never just a host.
+  const uncSegments = unc ? remainder.split(/[\\/]/) : null;
+  if (unc && (uncSegments.length < 2 || !uncSegments[0] || !uncSegments[1])) {
+    return true;
+  }
+  // Treat the server and share as portable path components as well.
+  // Never interpret device namespaces or reserved aliases as ordinary shares.
+  if (unc && uncSegments.slice(0, 2).some((segment) =>
+    /[<>:"|?*]/.test(segment) || /[. ]$/.test(segment) ||
+    /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i.test(segment) ||
+    Buffer.byteLength(segment, 'utf8') > 255)) {
+    return true;
+  }
+  return (unc && (remainder.startsWith('/') || remainder.startsWith('\\'))) ||
+    /[\\/]{2}/.test(remainder) ||
+    path.startsWith('\\/') || path.startsWith('/\\');
+}
+
+// Check parent path components as well as the names discovered by readdir.
+export function hasNonportableTestTreePathComponent(path) {
+  if (typeof path !== 'string') return true;
+  const withoutDrive = /^[A-Za-z]:[\\/]/.test(path) ? path.slice(2) : path;
+  return withoutDrive.split(/[\\/]/).filter(Boolean).some((component) =>
+    /[<>:"|?*]/.test(component) || /[. ]$/.test(component) ||
+    /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i.test(component) ||
+    Buffer.byteLength(component, 'utf8') > 255);
+}
+
+export function validateTestTreePathLength(path) {
+  // Node's UTF-8 conversion replaces malformed UTF-16, so validate first.
+  // NUL may truncate OS-level path handling even when the byte budget fits.
+  if (typeof path !== 'string' || path.length === 0 ||
+      path.includes('\0') || hasUnpairedUtf16Surrogate(path) ||
+      path !== path.normalize('NFC') ||
+      hasAmbiguousTestTreeSeparators(path) ||
+      hasNonportableTestTreePathComponent(path) ||
+      /[\x01-\x1f\x7f-\x9f]/.test(path) ||
+      /[\p{Cf}\p{Zl}\p{Zp}]/u.test(path) ||
+      /(?:^|[\\/])\.{1,2}(?=$|[\\/])/.test(path)) {
+    throw new Error('Invalid test-tree UTF-8 path encoding');
+  }
+  if (Buffer.byteLength(path, 'utf8') > 4095) {
+    throw new Error('Test-tree UTF-8 path exceeds 4095-byte limit');
+  }
+  // The scan's depth limit starts at the supplied root, not its ancestors.
+  // Bound those ancestors as well to avoid unbounded path nesting.
+  const pathWithoutDrive = /^[A-Za-z]:[\\/]/.test(path) ? path.slice(2) : path;
+  const components = pathWithoutDrive.split(/[\\/]/).filter(Boolean);
+  if (components.length > 128) {
+    throw new Error('Test-tree path exceeds 128-component limit');
+  }
+}
+
+// Recursively inspect real subdirectories; never traverse symlink targets.
+// Even untracked nested test files must fail rather than disappear from CI.
+export function validateNestedFilesystemTests(
+  root, readEntries, inspectFile = null, inspectDirectory = null,
+  onDirectory = null, onFile = null
+) {
+  const pending = [{ directory: root, depth: 0 }];
+  let inspected = 0;
+  while (pending.length > 0) {
+    const { directory, depth } = pending.pop();
+    if (depth > 20) throw new Error('Nested tests scan exceeded depth limit');
+    validateTestTreePathLength(directory);
+    // Revalidate directory metadata just before enumerating each path.
+    // Dirent alone cannot detect a parent replaced after its discovery.
+    let entryMetadata = null;
+    let entryIdentity = null;
+    if (inspectDirectory) {
+      entryMetadata = inspectDirectory(directory);
+      if (!validateTestTreeStatType(entryMetadata, 'directory')) {
+        throw new Error('Test-tree directory became an unsafe filesystem entry');
+      }
+      // Pin the original values before an observer can mutate its metadata.
+      entryIdentity = { dev: readCheckedMetadataProperty(entryMetadata, 'dev'), ino: readCheckedMetadataProperty(entryMetadata, 'ino') };
+      if (onDirectory) onDirectory(directory, entryMetadata);
+    }
+    const seenNames = new IdentitySet();
+    for (const entry of readEntries(directory)) {
+      inspected += 1;
+      if (inspected > 10000) throw new Error('Nested tests scan exceeded entry limit');
+      // Read the potentially accessor-backed name once; use that validated value.
+      if (!entry || typeof entry !== 'object' || !hasSafeMetadataPrototypeChain(entry)) {
+        throw new Error('Invalid test-tree directory entry type metadata');
+      }
+      const name = readCheckedMetadataProperty(entry, 'name');
+      validateTestTreeEntryName(name, seenNames);
+      const childPath = join(directory, name);
+      validateTestTreePathLength(childPath);
+      const entryType = validateTestTreeEntryShape(entry);
+      // Links can conceal test sources outside the examined tree.
+      // Treat them as policy violations instead of skipping the target.
+      if (entryType.symbolicLink) {
+        throw new Error('Symbolic links under tests are not approved');
+      }
+      if (entryType.directory) {
+        pending.push({ directory: childPath, depth: depth + 1 });
+      } else if (!entryType.file) {
+        throw new Error('Special filesystem entries under tests are not approved');
+      } else {
+        if (depth > 0 &&
+            (name.endsWith('.test.mjs') || name.endsWith('.test.ts'))) {
+          throw new Error('Nested filesystem test files are not approved');
+        }
+        if (inspectFile) {
+          // Dirent identifies the file type; lstat additionally rejects aliases
+          // to the same inode, including otherwise innocuous fixture names.
+          const path = childPath;
+          const stat = inspectFile(path);
+          if (!validateTestTreeStatType(stat, 'file') || readCheckedMetadataProperty(stat, 'nlink') !== 1) {
+            throw new Error('Test-tree regular file must have exactly one hard link');
+          }
+          if (onFile) {
+            const originalIdentity = {
+              dev: readCheckedMetadataProperty(stat, 'dev'), ino: readCheckedMetadataProperty(stat, 'ino'), nlink: readCheckedMetadataProperty(stat, 'nlink'),
+            };
+            onFile(path, stat);
+            // Reject a file swapped while its identity was being recorded.
+            const exitStat = inspectFile(path);
+            if (!validateTestTreeStatType(exitStat, 'file') ||
+                readCheckedMetadataProperty(exitStat, 'nlink') !== originalIdentity.nlink ||
+                readCheckedMetadataProperty(exitStat, 'dev') !== originalIdentity.dev ||
+                readCheckedMetadataProperty(exitStat, 'ino') !== originalIdentity.ino) {
+              throw new Error('Test-tree file identity changed during inspection');
+            }
+          }
+        }
+      }
+    }
+    // A directory can be replaced while its entries are being read.
+    // Re-check that we examined the same directory inode.
+    if (inspectDirectory) {
+      const exitMetadata = inspectDirectory(directory);
+      if (!validateTestTreeStatType(exitMetadata, 'directory') ||
+          readCheckedMetadataProperty(exitMetadata, 'dev') !== entryIdentity.dev ||
+          readCheckedMetadataProperty(exitMetadata, 'ino') !== entryIdentity.ino) {
+        throw new Error('Test-tree directory identity changed during enumeration');
+      }
+    }
+  }
+}
+
+// Never follow symbolic links or execute directories masquerading as test files.
+// The callback makes this rule independently testable without changing the runner.
+export function validateTestFileTypes(planned, inspect) {
+  for (const { name } of planned) {
+    const metadata = inspect(name);
+    if (!validatePinnedStatPredicates(metadata, 'file')) {
+      throw new Error('Test entry is not a regular file: ' + name);
+    }
+    if (readCheckedMetadataProperty(metadata, 'nlink') !== 1) {
+      throw new Error('Mandatory test file must have exactly one hard link: ' + name);
+    }
+  }
+}
+
+// Pin the device and inode of every mandatory test file for the suite.
+// This detects same-content replacement that HEAD-relative diffs cannot see.
+export function captureMandatoryTestIdentities(planned, inspect) {
+  const identities = new IdentityMap();
+  for (const { name } of planned) {
+    const stat = inspect(name);
+    const identity = captureStatIdentity(stat, 'file');
+    if (identity === null) {
+      throw new Error('Cannot pin mandatory test file identity: ' + name);
+    }
+    const { dev, ino, nlink } = identity;
+    if (nlink !== 1 || !isSafeIdentityInteger(dev) || !isSafeIdentityInteger(ino) ||
+        dev < 0 || ino <= 0) {
+      throw new Error('Cannot pin mandatory test file identity: ' + name);
+    }
+    applyPredicate(mapSet, identities, [name, freezeSnapshot({ dev, ino })]);
+  }
+  if (mapSize(identities) === 0 || mapSize(identities) !== planned.length) {
+    throw new Error('Mandatory test file identity inventory is invalid');
+  }
+  return identities;
+}
+
+export function verifyMandatoryTestIdentities(planned, inspect, identities) {
+  if (!(isIdentityMap(identities)) || mapSize(identities) !== planned.length) {
+    throw new Error('Mandatory test file identity inventory changed');
+  }
+  const baseline = snapshotIdentityInventory(identities);
+  const descriptors = snapshotIdentityDescriptors(baseline, 'reference');
+  const values = snapshotIdentityValues(descriptors);
+  verifyIdentityDescriptors(descriptors);
+  verifyIdentityInventoryMembership(identities, baseline);
+  for (const { name } of planned) {
+    const expected = applyPredicate(mapGet, values, [name]);
+    const stat = inspect(name);
+    const identity = captureStatIdentity(stat, 'file');
+    if (!expected || identity === null) {
+      throw new Error('Mandatory test file identity changed: ' + name);
+    }
+    const { dev, ino, nlink } = identity;
+    const expectedDev = expected.dev;
+    const expectedIno = expected.ino;
+    if (nlink !== 1 || !isSafeIdentityInteger(expectedDev) || !isSafeIdentityInteger(expectedIno) ||
+        expectedDev < 0 || expectedIno <= 0 ||
+        dev !== expectedDev || ino !== expectedIno) {
+      throw new Error('Mandatory test file identity changed: ' + name);
+    }
+  }
+  verifyIdentityDescriptors(descriptors);
+  verifyIdentityInventoryMembership(identities, baseline);
+}
+
+// The tests directory itself must not redirect discovery through a symlink.
+export function validateTestDirectory(metadata) {
+  if (!validatePinnedStatPredicates(metadata, 'directory')) {
+    throw new Error('Tests root is not a regular directory');
+  }
+}
+
+// Detect replacement of the entire tests root with another directory inode.
+export function captureTestRootIdentity(metadata) {
+  const identity = captureStatIdentity(metadata, 'directory');
+  if (identity === null) throw new Error('Tests root is not a regular directory');
+  const { dev, ino } = identity;
+  if (!isSafeIdentityInteger(dev) || !isSafeIdentityInteger(ino) ||
+      dev < 0 || ino <= 0) {
+    throw new Error('Cannot pin tests root identity');
+  }
+  return freezeSnapshot({ dev, ino });
+}
+
+export function verifyTestRootIdentity(metadata, expected) {
+  if (!expected || typeof expected !== 'object' || !hasSafeMetadataPrototypeChain(expected)) {
+    throw new Error('Tests root identity changed');
+  }
+  const baseline = new IdentityMap();
+  applyPredicate(mapSet, baseline, ['root', expected]);
+  const descriptors = snapshotIdentityDescriptors(baseline, 'reference');
+  const values = snapshotIdentityValues(descriptors);
+  verifyIdentityDescriptors(descriptors);
+  const reference = applyPredicate(mapGet, values, ['root']);
+  const identity = captureStatIdentity(metadata, 'directory');
+  if (identity === null) throw new Error('Tests root is not a regular directory');
+  const expectedDev = reference.dev;
+    const expectedIno = reference.ino;
+  const { dev, ino } = identity;
+  if (!isSafeIdentityInteger(expectedDev) || !isSafeIdentityInteger(expectedIno) ||
+      expectedDev < 0 || expectedIno <= 0 || dev !== expectedDev ||
+      ino !== expectedIno) {
+    throw new Error('Tests root identity changed');
+  }
+  verifyIdentityDescriptors(descriptors);
+}
+
+// Compare working test sources with the checked-out commit, including staged
+// and unstaged edits. Status 1 (drift) and Git failures both fail closed.
+export function verifyCleanTestSources(result) {
+  if (!result || result.error || result.signal || result.status !== 0) {
+    throw new Error('Tracked test sources differ from checkout HEAD or Git check failed');
+  }
+}
+
+// Pin HEAD at suite start: otherwise a test could move HEAD and make
+// a later HEAD-relative clean-tree comparison falsely appear valid.
+export function verifyCheckoutHead(expected, observed) {
+  if (!/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(expected ?? '') ||
+      expected !== observed) {
+    throw new Error('Git checkout HEAD changed or is not a valid commit identity');
+  }
+}
+
+function readCheckoutHead() {
+  const result = spawnSync('git', ['rev-parse', '--verify', 'HEAD'], {
+    cwd: process.cwd(),
+    encoding: 'utf8',
+    timeout: 5000,
+    killSignal: 'SIGKILL',
+  });
+  if (result.error || result.signal || result.status !== 0) {
+    throw new Error('Cannot verify Git checkout HEAD');
+  }
+  const sha = result.stdout.trim();
+  if (!/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(sha)) {
+    throw new Error('Invalid Git checkout HEAD identity');
+  }
+  return sha;
+}
+
+function checkTestSourceIntegrity(
+  expectedHead, dependencyIdentities = null, securityIdentities = null,
+  directoryIdentities = null
+) {
+  verifyCheckoutHead(expectedHead, readCheckoutHead());
+  verifyCleanTestSources(spawnSync('git',
+    ['diff', 'HEAD', '--quiet', '--', ...TEST_INTEGRITY_PATHS], {
+      cwd: process.cwd(),
+      stdio: 'ignore',
+      timeout: 5000,
+      killSignal: 'SIGKILL',
+    }));
+  verifyNoUntrackedSecuritySources(execFileSync('git',
+    ['ls-files', '--others', '--directory', '-z', '--', ...SECURITY_SOURCE_PATHS], {
+      cwd: process.cwd(),
+      encoding: 'utf8',
+      maxBuffer: 8 * 1024 * 1024,
+      timeout: 5000,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    }));
+  checkTrackedSecuritySourceTypes(securityIdentities);
+  if (directoryIdentities) {
+    verifySecurityDirectoryIdentities((path) =>
+      lstatSync(resolve(path)), directoryIdentities);
+  }
+  validateDependencyManifestTypes((path) => lstatSync(resolve(path)));
+  if (dependencyIdentities) {
+    verifyDependencyManifestIdentities((path) =>
+      lstatSync(resolve(path)), dependencyIdentities);
+  }
+}
+
+export function main() {
+  let planned;
+  let checkoutHead;
+  let pinnedIdentities;
+  let pinnedDependencyIdentities;
+  let pinnedSecurityIdentities;
+  let pinnedSecurityDirectories;
+  let pinnedTestRoot;
+  let pinnedTestDirectories;
+  let pinnedTestFiles;
+  try {
+    validateTestDirectory(lstatSync(resolve('tests')));
+    planned = planTestFiles(readdirSync(resolve('tests')));
+    const treeSnapshot = checkTestInventory(planned);
+    pinnedTestDirectories = treeSnapshot.directories;
+    pinnedTestFiles = treeSnapshot.files;
+    pinnedTestRoot = captureTestRootIdentity(lstatSync(resolve('tests')));
+    pinnedIdentities = captureMandatoryTestIdentities(planned,
+      (name) => lstatSync(resolve('tests', name)));
+    checkoutHead = readCheckoutHead();
+    checkTestSourceIntegrity(checkoutHead);
+    pinnedDependencyIdentities = captureDependencyManifestIdentities(
+      (path) => lstatSync(resolve(path)));
+    pinnedSecurityIdentities = captureSecuritySourceIdentities(
+      readTrackedSecurityPaths(), (path) => lstatSync(resolve(path)));
+    pinnedSecurityDirectories = captureSecurityDirectoryIdentities(
+      (path) => lstatSync(resolve(path)));
+  } catch (error) {
+    console.error('Test discovery FAILED:', error.message);
+    return 2;
+  }
+  console.log('Required test files:', planned.length);
+  for (const { name, args } of planned) {
+    try {
+      checkTestInventory(planned, pinnedIdentities, pinnedTestRoot, pinnedTestDirectories, pinnedTestFiles);
+      checkTestSourceIntegrity(checkoutHead, pinnedDependencyIdentities, pinnedSecurityIdentities, pinnedSecurityDirectories);
+    } catch (error) {
+      console.error('Test integrity FAILED before execution:', error.message);
+      return 1;
+    }
+    console.log('RUN TEST FILE:', name);
+    const result = spawnSync(process.execPath, args, {
+      cwd: process.cwd(),
+      stdio: 'inherit',
+      timeout: TEST_TIMEOUT_MS,
+      killSignal: 'SIGKILL',
+    });
+    if (result.error || result.signal || result.status !== 0) {
+      console.error('TEST FILE FAILED:', name,
+        'status=' + String(result.status),
+        'signal=' + String(result.signal),
+        'error=' + (result.error?.code ?? 'none'));
+      return 1;
+    }
+    try {
+      checkTestInventory(planned, pinnedIdentities, pinnedTestRoot, pinnedTestDirectories, pinnedTestFiles);
+      checkTestSourceIntegrity(checkoutHead, pinnedDependencyIdentities, pinnedSecurityIdentities, pinnedSecurityDirectories);
+    } catch (error) {
+      console.error('Test integrity FAILED after execution:', name, error.message);
+      return 1;
+    }
+    console.log('PASS TEST FILE:', name);
+  }
+  try {
+    checkTestInventory(planned, pinnedIdentities, pinnedTestRoot, pinnedTestDirectories, pinnedTestFiles);
+    checkTestSourceIntegrity(checkoutHead, pinnedDependencyIdentities, pinnedSecurityIdentities, pinnedSecurityDirectories);
+    verifyCheckoutHead(checkoutHead, readCheckoutHead());
+  } catch (error) {
+    console.error('Final Git checkout identity FAILED:', error.message);
+    return 1;
+  }
+  console.log('All required JS and TS test files PASS:', planned.length);
+  return 0;
+}
+
+if (process.argv[1] &&
+    import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  process.exitCode = main();
+}
