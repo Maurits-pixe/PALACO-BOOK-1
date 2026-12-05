@@ -6,6 +6,9 @@ import { spawnSync, execFileSync } from 'node:child_process';
 import { resolve, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
+// Pin the intrinsic invocation operation before metadata callbacks execute.
+const applyPredicate = Reflect.apply;
+
 export const TEST_TIMEOUT_MS = 90_000;
 
 // Pin all tracked test, security-script, and workflow sources to HEAD.
@@ -59,11 +62,11 @@ function classifyStatPredicates(metadata, kind) {
   const opposite = kind === 'file' ? isDirectory : isFile;
   if (typeof predicate !== 'function' || typeof symbolic !== 'function' ||
       !isOptionalTypePredicate(opposite)) return 'invalid';
-  const ordinary = predicate.call(metadata);
-  const linked = symbolic.call(metadata);
+  const ordinary = applyPredicate(predicate, metadata, []);
+  const linked = applyPredicate(symbolic, metadata, []);
   if (typeof ordinary !== 'boolean' || typeof linked !== 'boolean') return 'invalid';
   if (opposite !== undefined) {
-    const otherKind = opposite.call(metadata);
+    const otherKind = applyPredicate(opposite, metadata, []);
     if (typeof otherKind !== 'boolean' || (ordinary && otherKind)) return 'contradictory';
   }
   return ordinary && !linked ? 'accepted' : 'rejected';
@@ -495,8 +498,8 @@ export function validateTestTreeEntryShape(entry) {
       !isOptionalTypePredicate(isSymbolicLink)) {
     throw new Error('Invalid test-tree directory entry type metadata');
   }
-  const directory = isDirectory.call(entry);
-  const file = isFile.call(entry);
+  const directory = applyPredicate(isDirectory, entry, []);
+  const file = applyPredicate(isFile, entry, []);
   if (typeof directory !== 'boolean' || typeof file !== 'boolean' ||
       (directory && file)) {
     throw new Error('Contradictory test-tree directory entry type metadata');
@@ -504,7 +507,7 @@ export function validateTestTreeEntryShape(entry) {
   // An absent symlink method is permitted for legacy synthetic entries;
   // if it exists, its result must be a strict boolean, never a truthy alias.
   const symbolicLink = isSymbolicLink === undefined
-    ? false : isSymbolicLink.call(entry);
+    ? false : applyPredicate(isSymbolicLink, entry, []);
   if (typeof symbolicLink !== 'boolean') {
     throw new Error('Invalid test-tree symbolic-link type metadata');
   }
