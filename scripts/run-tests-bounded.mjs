@@ -40,11 +40,16 @@ export const DEPENDENCY_MANIFEST_PATHS = Object.freeze([
 
 // Capture required type predicates before invoking either one.
 function validatePinnedStatPredicates(metadata, kind) {
-  if (!metadata) return false;
-  const predicate = kind === 'file' ? metadata.isFile : metadata.isDirectory;
+  if (!metadata || (kind !== 'file' && kind !== 'directory')) return false;
+  const isFile = metadata.isFile;
+  const isDirectory = metadata.isDirectory;
   const symbolic = metadata.isSymbolicLink;
-  if (typeof predicate !== 'function' || typeof symbolic !== 'function') return false;
-  return predicate.call(metadata) === true && symbolic.call(metadata) === false;
+  const predicate = kind === 'file' ? isFile : isDirectory;
+  const opposite = kind === 'file' ? isDirectory : isFile;
+  if (typeof predicate !== 'function' || typeof symbolic !== 'function' ||
+      (opposite !== undefined && typeof opposite !== 'function')) return false;
+  if (predicate.call(metadata) !== true || symbolic.call(metadata) !== false) return false;
+  return opposite === undefined || opposite.call(metadata) === false;
 }
 
 export function validateDependencyManifestTypes(inspect) {
