@@ -10,6 +10,11 @@ import { pathToFileURL } from 'node:url';
 const applyPredicate = Reflect.apply;
 const isSafeIdentityInteger = Number.isSafeInteger;
 const freezeSnapshot = Object.freeze;
+const mapGet = Map.prototype.get;
+const mapSet = Map.prototype.set;
+const mapHas = Map.prototype.has;
+const setHas = Set.prototype.has;
+const setAdd = Set.prototype.add;
 
 export const TEST_TIMEOUT_MS = 90_000;
 
@@ -100,7 +105,7 @@ export function captureDependencyManifestIdentities(inspect) {
         dev < 0 || ino <= 0) {
       throw new Error('Cannot pin dependency manifest identity: ' + path);
     }
-    identities.set(path, freezeSnapshot({ dev, ino }));
+    applyPredicate(mapSet, identities, [path, freezeSnapshot({ dev, ino })]);
   }
   return identities;
 }
@@ -111,7 +116,7 @@ export function verifyDependencyManifestIdentities(inspect, identities) {
     throw new Error('Dependency manifest identity inventory changed');
   }
   for (const path of DEPENDENCY_MANIFEST_PATHS) {
-    const expected = identities.get(path);
+    const expected = applyPredicate(mapGet, identities, [path]);
     const stat = inspect(path);
     if (!expected || !validatePinnedStatPredicates(stat, 'file')) {
       throw new Error('Dependency manifest identity changed: ' + path);
@@ -171,7 +176,7 @@ export function captureSecurityDirectoryIdentities(inspect) {
         dev < 0 || ino <= 0) {
       throw new Error('Cannot pin security directory identity: ' + path);
     }
-    identities.set(path, freezeSnapshot({ dev, ino }));
+    applyPredicate(mapSet, identities, [path, freezeSnapshot({ dev, ino })]);
   }
   return identities;
 }
@@ -182,7 +187,7 @@ export function verifySecurityDirectoryIdentities(inspect, identities) {
     throw new Error('Security directory identity inventory changed');
   }
   for (const path of SECURITY_DIRECTORY_PATHS) {
-    const expected = identities.get(path);
+    const expected = applyPredicate(mapGet, identities, [path]);
     const stat = inspect(path);
     if (!expected || !validatePinnedStatPredicates(stat, 'directory')) {
       throw new Error('Security directory identity changed: ' + path);
@@ -214,7 +219,7 @@ export function captureSecuritySourceIdentities(paths, inspect) {
         dev < 0 || ino <= 0) {
       throw new Error('Cannot pin tracked security source identity: ' + path);
     }
-    identities.set(path, freezeSnapshot({ dev, ino }));
+    applyPredicate(mapSet, identities, [path, freezeSnapshot({ dev, ino })]);
   }
   return identities;
 }
@@ -226,7 +231,7 @@ export function verifySecuritySourceIdentities(paths, inspect, identities) {
     throw new Error('Tracked security source identity inventory changed');
   }
   for (const path of paths) {
-    const original = identities.get(path);
+    const original = applyPredicate(mapGet, identities, [path]);
     const stat = inspect(path);
     if (!original || !validatePinnedStatPredicates(stat, 'file')) {
       throw new Error('Tracked security source identity changed: ' + path);
@@ -329,7 +334,7 @@ function readTrackedTestPaths() {
 // Pin the real device and inode of every scanned test directory.
 export function recordTestTreeDirectoryIdentity(identities, path, metadata) {
   if (!(identities instanceof Map) || typeof path !== 'string' ||
-      !validatePinnedStatPredicates(metadata, 'directory') || identities.has(path)) {
+      !validatePinnedStatPredicates(metadata, 'directory') || applyPredicate(mapHas, identities, [path])) {
     throw new Error('Cannot pin test-tree directory identity: ' + path);
   }
   const { dev, ino } = metadata;
@@ -337,7 +342,7 @@ export function recordTestTreeDirectoryIdentity(identities, path, metadata) {
       dev < 0 || ino <= 0) {
     throw new Error('Cannot pin test-tree directory identity: ' + path);
   }
-  identities.set(path, freezeSnapshot({ dev, ino }));
+  applyPredicate(mapSet, identities, [path, freezeSnapshot({ dev, ino })]);
 }
 
 export function verifyTestTreeDirectoryIdentities(expected, observed) {
@@ -346,7 +351,7 @@ export function verifyTestTreeDirectoryIdentities(expected, observed) {
     throw new Error('Test-tree directory identity inventory changed');
   }
   for (const [path, original] of expected) {
-    const current = observed.get(path);
+    const current = applyPredicate(mapGet, observed, [path]);
     if (!current || !original) {
       throw new Error('Test-tree directory identity changed: ' + path);
     }
@@ -362,7 +367,7 @@ export function verifyTestTreeDirectoryIdentities(expected, observed) {
 // Keep ordinary fixture files anchored to the initial test-tree inventory.
 export function recordTestTreeFileIdentity(identities, path, metadata) {
   if (!(identities instanceof Map) || typeof path !== 'string' ||
-      !validatePinnedStatPredicates(metadata, 'file') || identities.has(path)) {
+      !validatePinnedStatPredicates(metadata, 'file') || applyPredicate(mapHas, identities, [path])) {
     throw new Error('Cannot pin test-tree file identity: ' + path);
   }
   const { dev, ino, nlink } = metadata;
@@ -370,7 +375,7 @@ export function recordTestTreeFileIdentity(identities, path, metadata) {
       dev < 0 || ino <= 0) {
     throw new Error('Cannot pin test-tree file identity: ' + path);
   }
-  identities.set(path, freezeSnapshot({ dev, ino }));
+  applyPredicate(mapSet, identities, [path, freezeSnapshot({ dev, ino })]);
 }
 
 export function verifyTestTreeFileIdentities(expected, observed) {
@@ -379,7 +384,7 @@ export function verifyTestTreeFileIdentities(expected, observed) {
     throw new Error('Test-tree file identity inventory changed');
   }
   for (const [path, original] of expected) {
-    const current = observed.get(path);
+    const current = applyPredicate(mapGet, observed, [path]);
     if (!current || !original) {
       throw new Error('Test-tree file identity changed: ' + path);
     }
@@ -408,11 +413,11 @@ export function verifyUniqueTestTreeInodes(directories, files) {
         throw new Error('Invalid test-tree inode identity');
       }
       const key = identity.dev + ':' + identity.ino;
-      const previous = seen.get(key);
+      const previous = applyPredicate(mapGet, seen, [key]);
       if (previous) {
         throw new Error('Test-tree inode alias: ' + previous + ' and ' + kind + ':' + path);
       }
-      seen.set(key, kind + ':' + path);
+      applyPredicate(mapSet, seen, [key, kind + ':' + path]);
     }
   }
 }
@@ -481,10 +486,10 @@ export function validateTestTreeEntryName(name, seenNames) {
   }
   // Case-insensitive hosts can map distinct spellings to the same entry.
   const portableKey = name.toLowerCase();
-  if (seenNames.has(portableKey)) {
+  if (applyPredicate(setHas, seenNames, [portableKey])) {
     throw new Error('Invalid or duplicate test-tree directory entry');
   }
-  seenNames.add(portableKey);
+  applyPredicate(setAdd, seenNames, [portableKey]);
 }
 
 // Guard against incomplete or contradictory directory-entry metadata.
@@ -714,7 +719,7 @@ export function captureMandatoryTestIdentities(planned, inspect) {
         dev < 0 || ino <= 0) {
       throw new Error('Cannot pin mandatory test file identity: ' + name);
     }
-    identities.set(name, freezeSnapshot({ dev, ino }));
+    applyPredicate(mapSet, identities, [name, freezeSnapshot({ dev, ino })]);
   }
   if (identities.size === 0 || identities.size !== planned.length) {
     throw new Error('Mandatory test file identity inventory is invalid');
@@ -727,7 +732,7 @@ export function verifyMandatoryTestIdentities(planned, inspect, identities) {
     throw new Error('Mandatory test file identity inventory changed');
   }
   for (const { name } of planned) {
-    const expected = identities.get(name);
+    const expected = applyPredicate(mapGet, identities, [name]);
     const stat = inspect(name);
     if (!expected || !validatePinnedStatPredicates(stat, 'file')) {
       throw new Error('Mandatory test file identity changed: ' + name);
