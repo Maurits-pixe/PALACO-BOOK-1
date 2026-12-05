@@ -1717,3 +1717,7 @@ CI #1116 succeeded on phase 134. The bounded runner captures Number.isSafeIntege
 ### Phase 136 — collection method intrinsic integrity
 
 CI #1122 succeeded on phase 135. The runner captures Map.prototype.get/set/has and Set.prototype.has/add at module initialization and uses the pinned Reflect.apply reference at 18 direct collection method sites. Three regression tests cover own method overrides, later Map prototype replacements and duplicate-name detection. Collection constructors, size accessors, iteration and brand checks are not yet hardened; trusted initialization, callback side effects and filesystem TOCTOU remain separate trust boundaries. GO-13 HOLD / DENY; no merge or deployment.
+
+### Phase 137 — collection structural integrity
+
+CI #1128 succeeded on phase 136. Map and Set constructor references and native size getters are captured at initialization. Native size access enforces the collection internal-slot brand and bypasses forged own size properties and later prototype getter replacements. Three regression tests cover size spoofing, prototype impostors and post-import constructor replacement. Genuine cross-realm collections may now pass the brand check; proxies without collection internal slots are rejected. Iteration and iterable constructor input processing remain mutable, as do collection contents; this does not establish atomic filesystem snapshots or eliminate callback side effects. GO-13 HOLD / DENY; no merge or deployment.
