@@ -1721,3 +1721,7 @@ CI #1122 succeeded on phase 135. The runner captures Map.prototype.get/set/has a
 ### Phase 137 — collection structural integrity
 
 CI #1128 succeeded on phase 136. Map and Set constructor references and native size getters are captured at initialization. Native size access enforces the collection internal-slot brand and bypasses forged own size properties and later prototype getter replacements. Three regression tests cover size spoofing, prototype impostors and post-import constructor replacement. Genuine cross-realm collections may now pass the brand check; proxies without collection internal slots are rejected. Iteration and iterable constructor input processing remain mutable, as do collection contents; this does not establish atomic filesystem snapshots or eliminate callback side effects. GO-13 HOLD / DENY; no merge or deployment.
+
+### Phase 138 — map iterator integrity
+
+CI #1134 succeeded on phase 137. Three map enumeration sites now use the captured native Map.prototype.entries and Map iterator next operations, reading native entry pairs by index rather than array destructuring. Three regressions cover own iterator overrides, concealed inode aliases and later prototype method replacement. This protects the enumerated Map paths against iterator substitution, not concurrent or callback-driven collection content changes. Set iterable construction and other array iteration paths remain outside this phase. Trusted initialization and filesystem TOCTOU limitations remain. GO-13 HOLD / DENY; no merge or deployment.
