@@ -2983,3 +2983,42 @@ test('accessor preparation refuses proxy setters without invoking any getter or 
   assert.equal(reads, 0);
   assert.equal(traps, 0);
 });
+
+test('stat predicate lineage gate refuses a later predicate changed by the first callback', () => {
+  let calls = 0;
+  const symbolic = () => { calls++; return false; };
+  const stat = {
+    isFile() { Object.setPrototypeOf(symbolic, null); return true; },
+    isSymbolicLink: symbolic,
+  };
+  assert.throws(() => validateTestTreeStatType(stat, 'file'), /predicate prototype lineage changed/);
+  assert.equal(calls, 0);
+});
+
+test('Dirent predicate lineage gate detects changes to an earlier predicate', () => {
+  const directory = () => false;
+  const entry = {
+    isDirectory: directory,
+    isFile() { Object.setPrototypeOf(directory, null); return true; },
+  };
+  assert.throws(() => validateTestTreeEntryShape(entry), /predicate prototype lineage changed/);
+});
+
+test('predicate lineage gate detects mutation during the final optional predicate', () => {
+  const file = () => true;
+  const stat = {
+    isFile: file,
+    isSymbolicLink: () => false,
+    isDirectory() { Object.setPrototypeOf(file, Object.create(Function.prototype)); return false; },
+  };
+  assert.throws(() => validateTestTreeStatType(stat, 'file'), /predicate prototype lineage changed/);
+});
+
+test('predicate lineage gate preserves stable custom and optional predicate prototypes', () => {
+  const file = () => true;
+  Object.setPrototypeOf(file, null);
+  const stat = { isFile: file, isSymbolicLink: () => false };
+  assert.equal(validateTestTreeStatType(stat, 'file'), true);
+  assert.deepEqual(validateTestTreeEntryShape({ isFile: file, isDirectory: () => false }),
+    { directory: false, file: true, symbolicLink: false });
+});
