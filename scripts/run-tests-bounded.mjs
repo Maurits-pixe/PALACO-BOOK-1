@@ -339,10 +339,14 @@ function invokeCheckedTypePredicate(predicate, metadata) {
 }
 
 function snapshotTypePredicates(metadata) {
+  // Prepare all descriptors before any accessor can change another property.
+  const directory = captureIdentityDescriptor(metadata, 'isDirectory');
+  const file = captureIdentityDescriptor(metadata, 'isFile');
+  const symbolic = captureIdentityDescriptor(metadata, 'isSymbolicLink');
   return {
-    isDirectory: readCheckedMetadataProperty(metadata, 'isDirectory'),
-    isFile: readCheckedMetadataProperty(metadata, 'isFile'),
-    isSymbolicLink: readCheckedMetadataProperty(metadata, 'isSymbolicLink'),
+    isDirectory: readIdentityDescriptor(metadata, directory),
+    isFile: readIdentityDescriptor(metadata, file),
+    isSymbolicLink: readIdentityDescriptor(metadata, symbolic),
   };
 }
 
