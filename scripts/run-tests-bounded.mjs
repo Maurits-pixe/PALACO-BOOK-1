@@ -486,12 +486,11 @@ export function captureDependencyManifestIdentities(inspect) {
   for (let index = 0, length = DEPENDENCY_MANIFEST_PATHS.length; index < length; index++) {
     const path = DEPENDENCY_MANIFEST_PATHS[index];
     const stat = inspect(path);
-    if (!validatePinnedStatPredicates(stat, 'file')) {
+    const identity = captureStatIdentity(stat, 'file');
+    if (identity === null) {
       throw new Error('Cannot pin dependency manifest identity: ' + path);
     }
-    const dev = readCheckedMetadataProperty(stat, 'dev');
-    const ino = readCheckedMetadataProperty(stat, 'ino');
-    const nlink = readCheckedMetadataProperty(stat, 'nlink');
+    const { dev, ino, nlink } = identity;
     if (nlink !== 1 || !isSafeIdentityInteger(dev) || !isSafeIdentityInteger(ino) ||
         dev < 0 || ino <= 0) {
       throw new Error('Cannot pin dependency manifest identity: ' + path);
@@ -588,11 +587,11 @@ export function captureSecurityDirectoryIdentities(inspect) {
   for (let index = 0, length = SECURITY_DIRECTORY_PATHS.length; index < length; index++) {
     const path = SECURITY_DIRECTORY_PATHS[index];
     const stat = inspect(path);
-    if (!validatePinnedStatPredicates(stat, 'directory')) {
+    const identity = captureStatIdentity(stat, 'directory');
+    if (identity === null) {
       throw new Error('Cannot pin security directory identity: ' + path);
     }
-    const dev = readCheckedMetadataProperty(stat, 'dev');
-    const ino = readCheckedMetadataProperty(stat, 'ino');
+    const { dev, ino } = identity;
     if (!isSafeIdentityInteger(dev) || !isSafeIdentityInteger(ino) ||
         dev < 0 || ino <= 0) {
       throw new Error('Cannot pin security directory identity: ' + path);
@@ -637,12 +636,11 @@ export function captureSecuritySourceIdentities(paths, inspect) {
   for (let index = 0, length = paths.length; index < length; index++) {
     const path = paths[index];
     const stat = inspect(path);
-    if (!validatePinnedStatPredicates(stat, 'file')) {
+    const identity = captureStatIdentity(stat, 'file');
+    if (identity === null) {
       throw new Error('Cannot pin tracked security source identity: ' + path);
     }
-    const dev = readCheckedMetadataProperty(stat, 'dev');
-    const ino = readCheckedMetadataProperty(stat, 'ino');
-    const nlink = readCheckedMetadataProperty(stat, 'nlink');
+    const { dev, ino, nlink } = identity;
     if (nlink !== 1 || !isSafeIdentityInteger(dev) || !isSafeIdentityInteger(ino) ||
         dev < 0 || ino <= 0) {
       throw new Error('Cannot pin tracked security source identity: ' + path);
@@ -1188,12 +1186,11 @@ export function captureMandatoryTestIdentities(planned, inspect) {
   const identities = new IdentityMap();
   for (const { name } of planned) {
     const stat = inspect(name);
-    if (!validatePinnedStatPredicates(stat, 'file')) {
+    const identity = captureStatIdentity(stat, 'file');
+    if (identity === null) {
       throw new Error('Cannot pin mandatory test file identity: ' + name);
     }
-    const dev = readCheckedMetadataProperty(stat, 'dev');
-    const ino = readCheckedMetadataProperty(stat, 'ino');
-    const nlink = readCheckedMetadataProperty(stat, 'nlink');
+    const { dev, ino, nlink } = identity;
     if (nlink !== 1 || !isSafeIdentityInteger(dev) || !isSafeIdentityInteger(ino) ||
         dev < 0 || ino <= 0) {
       throw new Error('Cannot pin mandatory test file identity: ' + name);
