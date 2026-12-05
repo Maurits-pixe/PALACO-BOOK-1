@@ -3022,3 +3022,71 @@ test('predicate lineage gate preserves stable custom and optional predicate prot
   assert.deepEqual(validateTestTreeEntryShape({ isFile: file, isDirectory: () => false }),
     { directory: false, file: true, symbolicLink: false });
 });
+
+test('predicate descriptor preparation preserves original data methods across getter mutation', () => {
+  for (const validate of [
+    metadata => validateTestTreeStatType(metadata, 'file'),
+    metadata => validateTestTreeEntryShape(metadata),
+  ]) {
+    let replacements = 0;
+    const metadata = {
+      get isDirectory() {
+        this.isFile = () => { replacements++; return true; };
+        return () => false;
+      },
+      isFile: () => false,
+      isSymbolicLink: () => false,
+    };
+    const result = validate(metadata);
+    assert.equal(typeof result === 'boolean' ? result : result.file, false);
+    assert.equal(replacements, 0);
+  }
+});
+
+test('predicate preparation pins later getter before earlier accessor replaces it', () => {
+  let originalReads = 0;
+  let replacementReads = 0;
+  const metadata = {
+    get isDirectory() {
+      Object.defineProperty(this, 'isFile', {
+        configurable: true, get() { replacementReads++; return () => true; },
+      });
+      return () => false;
+    },
+    get isFile() { originalReads++; return () => false; },
+    isSymbolicLink: () => false,
+  };
+  assert.equal(validateTestTreeStatType(metadata, 'file'), false);
+  assert.equal(originalReads, 1);
+  assert.equal(replacementReads, 0);
+});
+
+test('predicate descriptor preparation rejects later proxy getters before any accessor runs', () => {
+  let reads = 0;
+  let traps = 0;
+  const metadata = {
+    get isDirectory() { reads++; return () => false; },
+    isSymbolicLink: () => false,
+  };
+  Object.defineProperty(metadata, 'isFile', {
+    get: new Proxy(() => () => true, { apply() { traps++; return () => true; } }),
+  });
+  assert.throws(() => validateTestTreeStatType(metadata, 'file'), /Unsafe metadata accessor/);
+  assert.throws(() => validateTestTreeEntryShape(metadata), /Unsafe metadata accessor/);
+  assert.equal(reads, 0);
+  assert.equal(traps, 0);
+});
+
+test('predicate descriptor preparation preserves absent optional methods despite accessor injection', () => {
+  let calls = 0;
+  const entry = {
+    get isDirectory() {
+      this.isSymbolicLink = () => { calls++; return true; };
+      return () => false;
+    },
+    isFile: () => true,
+  };
+  assert.deepEqual(validateTestTreeEntryShape(entry),
+    { directory: false, file: true, symbolicLink: false });
+  assert.equal(calls, 0);
+});
