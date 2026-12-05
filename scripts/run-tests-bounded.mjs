@@ -339,6 +339,9 @@ function invokeCheckedTypePredicate(predicate, metadata) {
 }
 
 function verifyTypePredicateDescriptors(metadata, descriptors) {
+  if (!sameMetadataLineage(metadata, descriptors.receiverLineage)) {
+    throw new Error('Test-tree predicate descriptor changed: receiver prototype lineage');
+  }
   if (!sameIdentityDescriptor(descriptors.directory, captureIdentityDescriptor(metadata, 'isDirectory')) ||
       !sameIdentityDescriptor(descriptors.file, captureIdentityDescriptor(metadata, 'isFile')) ||
       !sameIdentityDescriptor(descriptors.symbolic, captureIdentityDescriptor(metadata, 'isSymbolicLink'))) {
@@ -348,6 +351,7 @@ function verifyTypePredicateDescriptors(metadata, descriptors) {
 
 function snapshotTypePredicates(metadata) {
   const descriptors = freezeSnapshot({
+    receiverLineage: captureMetadataLineage(metadata),
     directory: captureIdentityDescriptor(metadata, 'isDirectory'),
     file: captureIdentityDescriptor(metadata, 'isFile'),
     symbolic: captureIdentityDescriptor(metadata, 'isSymbolicLink'),
