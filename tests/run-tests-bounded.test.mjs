@@ -2267,3 +2267,43 @@ test('portable entry name validation ignores overridden set methods', () => {
   assert.equal(intercepted, 0);
   assert.equal(names.size, 1);
 });
+
+test('identity verification ignores forged own size properties', () => {
+  const stat = { dev: 5, ino: 11, nlink: 1, isFile: () => true, isSymbolicLink: () => false };
+  const identities = captureDependencyManifestIdentities(() => stat);
+  Object.defineProperty(identities, 'size', { get() { throw new Error('untrusted size'); } });
+  assert.doesNotThrow(() => verifyDependencyManifestIdentities(() => stat, identities));
+  const incomplete = new Map([['package.json', { dev: 5, ino: 11 }]]);
+  Object.defineProperty(incomplete, 'size', { value: 2 });
+  assert.throws(() => verifyDependencyManifestIdentities(() => stat, incomplete), /inventory changed/);
+});
+
+test('collection brand checks reject prototype impostors before recording', () => {
+  const fakeMap = Object.create(Map.prototype);
+  const fakeSet = Object.create(Set.prototype);
+  const stat = { dev: 5, ino: 11, nlink: 1, isFile: () => true, isSymbolicLink: () => false };
+  assert.throws(() => recordTestTreeFileIdentity(fakeMap, '/root/file', stat), /Cannot pin/);
+  assert.throws(() => validateTestTreeEntryName('fixture.json', fakeSet));
+});
+
+test('collection constructors and size getters remain pinned after global replacement', () => {
+  const originalMap = globalThis.Map;
+  const originalSet = globalThis.Set;
+  const descriptor = Object.getOwnPropertyDescriptor(originalMap.prototype, 'size');
+  const stat = { dev: 5, ino: 11, nlink: 1, isFile: () => true, isSymbolicLink: () => false };
+  let identities;
+  try {
+    globalThis.Map = globalThis.Set = function () { throw new Error('untrusted constructor'); };
+    Object.defineProperty(originalMap.prototype, 'size', {
+      configurable: true, get() { throw new Error('untrusted size'); },
+    });
+    identities = captureDependencyManifestIdentities(() => stat);
+    verifyDependencyManifestIdentities(() => stat, identities);
+    validateTestTreeEntryName('fixture.json', new originalSet());
+  } finally {
+    globalThis.Map = originalMap;
+    globalThis.Set = originalSet;
+    Object.defineProperty(originalMap.prototype, 'size', descriptor);
+  }
+  assert.equal(identities.size, 2);
+});
