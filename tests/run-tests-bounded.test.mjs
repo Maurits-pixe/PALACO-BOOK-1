@@ -2621,3 +2621,37 @@ test('recursive scan rejects a name getter that introduces a proxy chain', () =>
   assert.throws(() => validateNestedFilesystemTests('/root', () => [entry]), /Unsafe metadata prototype chain/);
   assert.equal(traps, 0);
 });
+
+test('numeric metadata access rejects callable proxy getters before invocation', () => {
+  let traps = 0;
+  const stat = { ino: 11, isDirectory: () => true, isSymbolicLink: () => false };
+  Object.defineProperty(stat, 'dev', { get: new Proxy(() => 5, {
+    apply() { traps++; return 5; },
+  }) });
+  assert.throws(() => captureTestRootIdentity(stat), /Unsafe metadata accessor/);
+  assert.equal(traps, 0);
+});
+
+test('numeric metadata getter cannot introduce an unchecked proxy prototype', () => {
+  let traps = 0;
+  const proxy = new Proxy({}, { get() { traps++; throw new Error('untrusted metadata read'); } });
+  const stat = {
+    get dev() { Object.setPrototypeOf(this, proxy); return 5; },
+    ino: 11, isDirectory: () => true, isSymbolicLink: () => false,
+  };
+  assert.throws(() => captureTestRootIdentity(stat), /Unsafe metadata prototype chain/);
+  assert.equal(traps, 0);
+});
+
+test('predicate invocation rejects a newly introduced proxy chain before another predicate runs', () => {
+  let traps = 0;
+  let calls = 0;
+  const proxy = new Proxy({}, { get() { traps++; throw new Error('untrusted metadata read'); } });
+  const stat = {
+    isFile() { Object.setPrototypeOf(this, proxy); return true; },
+    isSymbolicLink() { calls++; return false; },
+  };
+  assert.throws(() => validateTestTreeStatType(stat, 'file'), /Unsafe metadata prototype chain/);
+  assert.equal(traps, 0);
+  assert.equal(calls, 0);
+});
