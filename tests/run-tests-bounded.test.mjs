@@ -3392,3 +3392,57 @@ test('unified root verification detects predicate substitution during numeric ex
     ino: 11, isDirectory: () => true, isSymbolicLink: () => false,
   }, { dev: 5, ino: 11 }), /predicate descriptor changed/);
 });
+
+test('expected identity baseline rejects reference mutation during inspection', () => {
+  const cases = [
+    [DEPENDENCY_MANIFEST_PATHS, 'file', (inspect, map) => verifyDependencyManifestIdentities(inspect, map)],
+    [SECURITY_DIRECTORY_PATHS, 'directory', (inspect, map) => verifySecurityDirectoryIdentities(inspect, map)],
+    [['case.test.mjs'], 'file', (inspect, map) => verifyMandatoryTestIdentities([{ name: 'case.test.mjs' }], inspect, map)],
+  ];
+  for (const [paths, kind, verify] of cases) {
+    const baseline = { dev: 5, ino: 11 };
+    const identities = new Map(paths.map(path => [path, baseline]));
+    assert.throws(() => verify(() => {
+      baseline.ino = 99;
+      return { dev: 5, ino: 99, nlink: 1,
+        isFile: () => kind === 'file', isDirectory: () => kind === 'directory',
+        isSymbolicLink: () => false };
+    }, identities), /identity changed/);
+  }
+});
+
+test('tracked source baseline precedes preflight inspection', () => {
+  const baseline = { dev: 5, ino: 11 };
+  const identities = new Map([['scripts/example.mjs', baseline]]);
+  assert.throws(() => verifySecuritySourceIdentities(['scripts/example.mjs'], path => {
+    baseline.ino = 99;
+    return { dev: 5, ino: 99, nlink: 1, isDirectory: () => path === 'scripts',
+      isFile: () => path !== 'scripts', isSymbolicLink: () => false };
+  }, identities), /identity changed/);
+});
+
+test('expected baseline reconciliation rejects same-size map replacement', () => {
+  const identities = new Map([['case.test.mjs', { dev: 5, ino: 11 }]]);
+  assert.throws(() => verifyMandatoryTestIdentities([{ name: 'case.test.mjs' }], () => {
+    identities.set('case.test.mjs', { dev: 5, ino: 11 });
+    return { dev: 5, ino: 11, nlink: 1, isFile: () => true, isSymbolicLink: () => false };
+  }, identities), /inventory changed/);
+});
+
+test('root baseline rejects mutation during observed predicate execution', () => {
+  const expected = { dev: 5, ino: 11 };
+  assert.throws(() => verifyTestRootIdentity({
+    dev: 5, ino: 99,
+    isDirectory() { expected.ino = 99; return true; },
+    isSymbolicLink: () => false,
+  }, expected), /identity changed/);
+});
+
+test('root baseline reconciliation rejects persistent mutation even if captured values match', () => {
+  const expected = { dev: 5, ino: 11 };
+  assert.throws(() => verifyTestRootIdentity({
+    dev: 5, ino: 11,
+    isDirectory() { expected.ino = 99; return true; },
+    isSymbolicLink: () => false,
+  }, expected), /identity descriptor changed/);
+});
