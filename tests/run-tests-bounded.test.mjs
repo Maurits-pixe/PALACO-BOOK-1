@@ -3721,3 +3721,47 @@ test('recursive scanner reads each file identity field once per inspection', () 
   }), null, null, () => {}));
   assert.deepEqual(reads, { dev: 2, ino: 2, nlink: 2 });
 });
+
+test('recursive observers receive frozen validated identity snapshots without rereading metadata', () => {
+  const entry = { name: 'data.json', isDirectory: () => false, isFile: () => true };
+  const reads = { dir: 0, file: 0 };
+  const dir = () => ({ dev: 5, get ino() { reads.dir++; return 10; },
+    isDirectory: () => true, isSymbolicLink: () => false });
+  const file = () => ({ dev: 5, get ino() { reads.file++; return 11; }, nlink: 1,
+    isFile: () => true, isSymbolicLink: () => false });
+  let observed = 0;
+  validateNestedFilesystemTests('/root', () => [entry], file, dir,
+    (path, metadata, identity) => {
+      assert.equal(path, '/root');
+      assert.notEqual(metadata, identity);
+      assert.ok(Object.isFrozen(identity));
+      assert.deepEqual(identity, { dev: 5, ino: 10, nlink: undefined });
+      observed++;
+    },
+    (path, metadata, identity) => {
+      assert.equal(path, '/root/data.json');
+      assert.notEqual(metadata, identity);
+      assert.ok(Object.isFrozen(identity));
+      assert.deepEqual(identity, { dev: 5, ino: 11, nlink: 1 });
+      observed++;
+    });
+  assert.equal(observed, 2);
+  assert.deepEqual(reads, { dir: 2, file: 2 });
+});
+
+test('observer identity snapshots retain captured values after source metadata mutation', () => {
+  const entry = { name: 'data.json', isDirectory: () => false, isFile: () => true };
+  let snapshot;
+  let inspections = 0;
+  validateNestedFilesystemTests('/root', () => [entry], () => {
+    inspections++;
+    return { dev: 5, ino: 11, nlink: 1, isFile: () => true, isSymbolicLink: () => false };
+  }, null, null, (_path, metadata, identity) => {
+    snapshot = identity;
+    metadata.ino = 99;
+    assert.equal(snapshot.ino, 11);
+    assert.throws(() => { snapshot.ino = 99; }, TypeError);
+  });
+  assert.equal(inspections, 2);
+  assert.equal(snapshot.ino, 11);
+});
