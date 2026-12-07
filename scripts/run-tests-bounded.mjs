@@ -423,8 +423,11 @@ function verifyNumericDescriptors(metadata, numeric) {
 }
 
 // Type-only preflight requires link count, not device/inode metadata.
-function classifyLinkedFile(metadata) {
-  if (!metadata || typeof metadata !== 'object' || !hasSafeMetadataPrototypeChain(metadata)) return 'invalid';
+function classifyLinkedFile(metadata, strictType = false) {
+  if (!metadata || typeof metadata !== 'object' || !hasSafeMetadataPrototypeChain(metadata)) {
+    if (strictType) requireScannerTypeResult('invalid');
+    return 'invalid';
+  }
   const numeric = freezeSnapshot({
     dev: null, ino: null, nlink: captureIdentityDescriptor(metadata, 'nlink'),
   });
@@ -433,11 +436,20 @@ function classifyLinkedFile(metadata) {
     nlink = readIdentityDescriptor(metadata, numeric.nlink);
     verifyPredicateTransaction(metadata, context);
   });
+  if (strictType) requireScannerTypeResult(result);
   return result === 'accepted' && nlink !== 1 ? 'link-count' : result;
 }
 
-function captureStatIdentity(metadata, kind) {
-  if (!metadata || typeof metadata !== 'object' || !hasSafeMetadataPrototypeChain(metadata)) return null;
+function requireScannerTypeResult(result) {
+  if (result === 'invalid') throw new Error('Invalid test-tree filesystem type metadata');
+  if (result === 'contradictory') throw new Error('Contradictory test-tree filesystem type metadata');
+}
+
+function captureStatIdentity(metadata, kind, strictType = false) {
+  if (!metadata || typeof metadata !== 'object' || !hasSafeMetadataPrototypeChain(metadata)) {
+    if (strictType) requireScannerTypeResult('invalid');
+    return null;
+  }
   const numeric = freezeSnapshot({
     dev: captureIdentityDescriptor(metadata, 'dev'),
     ino: captureIdentityDescriptor(metadata, 'ino'),
@@ -454,6 +466,7 @@ function captureStatIdentity(metadata, kind) {
     reconcile();
     identity = freezeSnapshot({ dev, ino, nlink });
   });
+  if (strictType) requireScannerTypeResult(result);
   return result === 'accepted' ? identity : null;
 }
 
@@ -1176,11 +1189,11 @@ export function validateNestedFilesystemTests(
     let entryIdentity = null;
     if (inspectDirectory) {
       entryMetadata = inspectDirectory(directory);
-      if (!validateTestTreeStatType(entryMetadata, 'directory')) {
+      entryIdentity = captureStatIdentity(entryMetadata, 'directory', true);
+      if (entryIdentity === null) {
         throw new Error('Test-tree directory became an unsafe filesystem entry');
       }
       // Pin the original values before an observer can mutate its metadata.
-      entryIdentity = { dev: readCheckedMetadataProperty(entryMetadata, 'dev'), ino: readCheckedMetadataProperty(entryMetadata, 'ino') };
       if (onDirectory) onDirectory(directory, entryMetadata);
     }
     const seenNames = new IdentitySet();
@@ -1215,20 +1228,18 @@ export function validateNestedFilesystemTests(
           // to the same inode, including otherwise innocuous fixture names.
           const path = childPath;
           const stat = inspectFile(path);
-          if (!validateTestTreeStatType(stat, 'file') || readCheckedMetadataProperty(stat, 'nlink') !== 1) {
+          const originalIdentity = onFile ? captureStatIdentity(stat, 'file', true) : null;
+          if (onFile ? originalIdentity === null || originalIdentity.nlink !== 1
+            : classifyLinkedFile(stat, true) !== 'accepted') {
             throw new Error('Test-tree regular file must have exactly one hard link');
           }
           if (onFile) {
-            const originalIdentity = {
-              dev: readCheckedMetadataProperty(stat, 'dev'), ino: readCheckedMetadataProperty(stat, 'ino'), nlink: readCheckedMetadataProperty(stat, 'nlink'),
-            };
             onFile(path, stat);
             // Reject a file swapped while its identity was being recorded.
             const exitStat = inspectFile(path);
-            if (!validateTestTreeStatType(exitStat, 'file') ||
-                readCheckedMetadataProperty(exitStat, 'nlink') !== originalIdentity.nlink ||
-                readCheckedMetadataProperty(exitStat, 'dev') !== originalIdentity.dev ||
-                readCheckedMetadataProperty(exitStat, 'ino') !== originalIdentity.ino) {
+            const exitIdentity = captureStatIdentity(exitStat, 'file', true);
+            if (exitIdentity === null || exitIdentity.nlink !== originalIdentity.nlink ||
+                exitIdentity.dev !== originalIdentity.dev || exitIdentity.ino !== originalIdentity.ino) {
               throw new Error('Test-tree file identity changed during inspection');
             }
           }
@@ -1239,9 +1250,9 @@ export function validateNestedFilesystemTests(
     // Re-check that we examined the same directory inode.
     if (inspectDirectory) {
       const exitMetadata = inspectDirectory(directory);
-      if (!validateTestTreeStatType(exitMetadata, 'directory') ||
-          readCheckedMetadataProperty(exitMetadata, 'dev') !== entryIdentity.dev ||
-          readCheckedMetadataProperty(exitMetadata, 'ino') !== entryIdentity.ino) {
+      const exitIdentity = captureStatIdentity(exitMetadata, 'directory', true);
+      if (exitIdentity === null || exitIdentity.dev !== entryIdentity.dev ||
+          exitIdentity.ino !== entryIdentity.ino) {
         throw new Error('Test-tree directory identity changed during enumeration');
       }
     }
