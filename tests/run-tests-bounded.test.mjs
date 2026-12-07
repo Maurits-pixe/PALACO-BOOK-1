@@ -3615,3 +3615,30 @@ test('repeated private baseline measurement retains independent scalar samples',
   }
   console.log('Private baseline repeated timing (diagnostic only):', JSON.stringify(trials));
 });
+
+test('private baseline performance summary matches raw sample extrema and median', async () => {
+  const { summarizePrivateBaselinePerformance } = await import('../scripts/run-tests-bounded.mjs');
+  const report = summarizePrivateBaselinePerformance();
+  assert.ok(Object.isFrozen(report));
+  assert.ok(Object.isFrozen(report.trials));
+  assert.ok(Object.isFrozen(report.summaries));
+  assert.equal(report.trials.length, 3);
+  assert.deepEqual(report.summaries.map(summary => summary.size), [100, 1000, 4000]);
+  for (const [index, summary] of report.summaries.entries()) {
+    assert.ok(Object.isFrozen(summary));
+    assert.equal(summary.trials, 3);
+    for (const key of ['issuanceMs', 'mutationMs', 'verificationMs']) {
+      const expected = report.trials.map(trial => trial[index][key]).sort((a, b) => a - b);
+      assert.ok(Object.isFrozen(summary[key]));
+      assert.deepEqual(summary[key], { min: expected[0], median: expected[1], max: expected[2] });
+      assert.ok(expected.every(value => Number.isFinite(value) && value >= 0));
+    }
+    assert.equal(summary.verificationMedianUsPerIdentity,
+      summary.verificationMs.median * 1000 / summary.size);
+    for (const trial of report.trials) {
+      assert.equal(trial[index].inspections, summary.size);
+      assert.equal(trial[index].rejected, true);
+    }
+  }
+  console.log('Private baseline statistical report (diagnostic only):', JSON.stringify(report));
+});
