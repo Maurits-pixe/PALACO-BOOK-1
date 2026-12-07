@@ -1403,6 +1403,49 @@ function checkTestSourceIntegrity(
   }
 }
 
+// Fixed synthetic inputs only: never expose private maps, records or trust tokens.
+export function measurePrivateBaselineIsolation() {
+  const results = [];
+  for (const size of [100, 1000, 4000]) {
+    const source = new IdentityMap();
+    const planned = [];
+    for (let index = 0; index < size; index++) {
+      const name = 'synthetic-' + index + '.test.mjs';
+      planned.push({ name });
+      applyPredicate(mapSet, source, [name, { dev: 5, ino: index + 1 }]);
+    }
+    const start = process.hrtime.bigint();
+    const sealed = sealRunnerBaseline(source);
+    const issued = process.hrtime.bigint();
+    // Alter every public source record after issuance.
+    for (let index = 0; index < size; index++) {
+      applyPredicate(mapGet, source, [planned[index].name]).ino = size + index + 1;
+    }
+    let inspections = 0;
+    verifyMandatoryTestIdentities(planned, () => {
+      inspections++;
+      return { dev: 5, ino: inspections, nlink: 1,
+        isFile: () => true, isSymbolicLink: () => false };
+    }, sealed);
+    const verified = process.hrtime.bigint();
+    let rejected = false;
+    try {
+      verifyMandatoryTestIdentities(planned, () => ({
+        dev: 5, ino: size + 1, nlink: 1,
+        isFile: () => true, isSymbolicLink: () => false,
+      }), sealed);
+    } catch (error) {
+      if (error.message !== 'Mandatory test file identity changed: synthetic-0.test.mjs') throw error;
+      rejected = true;
+    }
+    if (!rejected || inspections !== size) throw new Error('Private baseline isolation probe failed');
+    results.push(freezeSnapshot({ size, inspections, rejected,
+      issuanceMs: Number(issued - start) / 1e6,
+      verificationAndMutationMs: Number(verified - issued) / 1e6 }));
+  }
+  return freezeSnapshot(results);
+}
+
 export function main() {
   let planned;
   let checkoutHead;
