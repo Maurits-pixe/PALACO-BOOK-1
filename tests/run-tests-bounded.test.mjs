@@ -3642,3 +3642,37 @@ test('private baseline performance summary matches raw sample extrema and median
   }
   console.log('Private baseline statistical report (diagnostic only):', JSON.stringify(report));
 });
+
+test('linked file preflight rejects link-count mutation during predicate execution', () => {
+  const stat = () => ({
+    nlink: 2,
+    isFile() { this.nlink = 1; return true; },
+    isSymbolicLink: () => false,
+  });
+  assert.throws(() => validateDependencyManifestTypes(stat), /numeric metadata descriptor changed/);
+  assert.throws(() => validateTestFileTypes([{ name: 'case.test.mjs' }], stat), /numeric metadata descriptor changed/);
+  assert.throws(() => validateSecuritySourceTypes(['scripts/example.mjs'], path =>
+    path === 'scripts' ? { isDirectory: () => true, isSymbolicLink: () => false } : stat()),
+    /numeric metadata descriptor changed/);
+});
+
+test('linked file preflight rejects predicate replacement during link-count extraction', () => {
+  const stat = () => ({
+    get nlink() { this.isFile = () => false; return 1; },
+    isFile: () => true, isSymbolicLink: () => false,
+  });
+  assert.throws(() => validateDependencyManifestTypes(stat), /predicate descriptor changed/);
+  assert.throws(() => validateTestFileTypes([{ name: 'case.test.mjs' }], stat), /predicate descriptor changed/);
+});
+
+test('linked file preflight reads link count once and leaves unused identity getters untouched', () => {
+  let reads = 0;
+  const stat = () => ({
+    get dev() { throw new Error('unexpected dev read'); },
+    get ino() { throw new Error('unexpected ino read'); },
+    get nlink() { reads++; return 1; },
+    isFile: () => true, isSymbolicLink: () => false,
+  });
+  assert.doesNotThrow(() => validateTestFileTypes([{ name: 'case.test.mjs' }], stat));
+  assert.equal(reads, 1);
+});
