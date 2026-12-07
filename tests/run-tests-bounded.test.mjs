@@ -3548,3 +3548,33 @@ test('public capture maps retain the bounded baseline verification policy', () =
   }, identities), /baseline reconciliation budget exceeded/);
   assert.equal(inspections, 0);
 });
+
+test('external maps cannot forge private baseline membership via WeakSet prototype replacement', () => {
+  const planned = [{ name: 'case.test.mjs' }];
+  const identities = new Map([['case.test.mjs', { dev: 5, ino: 11 }]]);
+  const original = WeakSet.prototype.has;
+  let intercepted = 0;
+  let error;
+  try {
+    WeakSet.prototype.has = () => { intercepted++; return true; };
+    try {
+      verifyMandatoryTestIdentities(planned, () => {
+        identities.set('case.test.mjs', { dev: 5, ino: 11 });
+        return { dev: 5, ino: 11, nlink: 1, isFile: () => true, isSymbolicLink: () => false };
+      }, identities);
+    } catch (caught) { error = caught; }
+  } finally { WeakSet.prototype.has = original; }
+  assert.match(error?.message ?? '', /identity inventory changed/);
+  assert.equal(intercepted, 0);
+});
+
+test('public baseline lookalikes retain external descriptor reconciliation', () => {
+  const expected = { dev: 5, ino: 11 };
+  const identities = new Map([['case.test.mjs', expected]]);
+  identities.privateRunner = true;
+  identities.values = identities;
+  assert.throws(() => verifyMandatoryTestIdentities([{ name: 'case.test.mjs' }], () => {
+    expected.ino = 99;
+    return { dev: 5, ino: 11, nlink: 1, isFile: () => true, isSymbolicLink: () => false };
+  }, identities), /identity descriptor changed/);
+});
