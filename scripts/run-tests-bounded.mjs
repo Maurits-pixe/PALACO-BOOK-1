@@ -503,7 +503,29 @@ export function captureDependencyManifestIdentities(inspect) {
 // Keep baseline preparation and reconciliation identical across verification routes.
 // Bound aggregate record checks, not just individual inventory size.
 const MAX_BASELINE_RECORD_CHECKS = 2_000_000;
+// Only main's unexposed copies qualify. Object.freeze(Map) is not sufficient.
+const privateRunnerBaselines = new WeakSet();
+const privateBaselineAdd = WeakSet.prototype.add;
+const privateBaselineHas = WeakSet.prototype.has;
+function sealRunnerBaseline(identities) {
+  const snapshot = snapshotIdentityInventory(identities);
+  const sealed = new IdentityMap();
+  for (const iterator = openIdentityIterator(snapshot);;) {
+    const step = nextIdentityEntry(iterator);
+    if (step.done) break;
+    const value = step.value[1];
+    applyPredicate(mapSet, sealed, [step.value[0], freezeSnapshot({
+      __proto__: null, dev: value.dev, ino: value.ino,
+    })]);
+  }
+  applyPredicate(privateBaselineAdd, privateRunnerBaselines, [sealed]);
+  return sealed;
+}
+
 function prepareExpectedIdentityBaseline(identities) {
+  if (applyPredicate(privateBaselineHas, privateRunnerBaselines, [identities])) {
+    return freezeSnapshot({ privateRunner: true, values: identities });
+  }
   const size = mapSize(identities);
   if ((size + 1) * (2 * size + 2) > MAX_BASELINE_RECORD_CHECKS) {
     throw new Error('Expected identity baseline reconciliation budget exceeded');
@@ -517,6 +539,7 @@ function prepareExpectedIdentityBaseline(identities) {
 }
 
 function reconcileExpectedIdentityBaseline(context) {
+  if (hasOwnInventoryProperty(context, 'privateRunner') && context.privateRunner === true) return;
   const cost = mapSize(context.membership) + 1;
   if (context.budget.remaining < cost) {
     throw new Error('Expected identity baseline reconciliation budget exceeded');
@@ -1393,16 +1416,16 @@ export function main() {
     pinnedTestDirectories = treeSnapshot.directories;
     pinnedTestFiles = treeSnapshot.files;
     pinnedTestRoot = captureTestRootIdentity(lstatSync(resolve('tests')));
-    pinnedIdentities = captureMandatoryTestIdentities(planned,
-      (name) => lstatSync(resolve('tests', name)));
+    pinnedIdentities = sealRunnerBaseline(captureMandatoryTestIdentities(planned,
+      (name) => lstatSync(resolve('tests', name))));
     checkoutHead = readCheckoutHead();
     checkTestSourceIntegrity(checkoutHead);
-    pinnedDependencyIdentities = captureDependencyManifestIdentities(
-      (path) => lstatSync(resolve(path)));
-    pinnedSecurityIdentities = captureSecuritySourceIdentities(
-      readTrackedSecurityPaths(), (path) => lstatSync(resolve(path)));
-    pinnedSecurityDirectories = captureSecurityDirectoryIdentities(
-      (path) => lstatSync(resolve(path)));
+    pinnedDependencyIdentities = sealRunnerBaseline(captureDependencyManifestIdentities(
+      (path) => lstatSync(resolve(path))));
+    pinnedSecurityIdentities = sealRunnerBaseline(captureSecuritySourceIdentities(
+      readTrackedSecurityPaths(), (path) => lstatSync(resolve(path))));
+    pinnedSecurityDirectories = sealRunnerBaseline(captureSecurityDirectoryIdentities(
+      (path) => lstatSync(resolve(path))));
   } catch (error) {
     console.error('Test discovery FAILED:', error.message);
     return 2;
