@@ -3578,3 +3578,19 @@ test('public baseline lookalikes retain external descriptor reconciliation', () 
     return { dev: 5, ino: 11, nlink: 1, isFile: () => true, isSymbolicLink: () => false };
   }, identities), /identity descriptor changed/);
 });
+
+test('private baseline probe verifies isolation at 100, 1000 and 4000 records', async () => {
+  const { measurePrivateBaselineIsolation } = await import('../scripts/run-tests-bounded.mjs');
+  const results = measurePrivateBaselineIsolation();
+  assert.deepEqual(results.map(({ size, inspections, rejected }) => ({ size, inspections, rejected })),
+    [100, 1000, 4000].map(size => ({ size, inspections: size, rejected: true })));
+  assert.ok(Object.isFrozen(results));
+  for (const result of results) {
+    assert.ok(Object.isFrozen(result));
+    assert.deepEqual(Object.keys(result).sort(),
+      ['inspections', 'issuanceMs', 'rejected', 'size', 'verificationAndMutationMs']);
+    assert.ok(Number.isFinite(result.issuanceMs) && result.issuanceMs >= 0);
+    assert.ok(Number.isFinite(result.verificationAndMutationMs) && result.verificationAndMutationMs >= 0);
+  }
+  console.log('Private baseline timing (diagnostic only):', JSON.stringify(results));
+});
