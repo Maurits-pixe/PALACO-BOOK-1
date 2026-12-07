@@ -1187,6 +1187,26 @@ export function validateTestTreePathLength(path) {
 
 // Recursively inspect real subdirectories; never traverse symlink targets.
 // Even untracked nested test files must fail rather than disappear from CI.
+// Capture the complete directory membership before running any entry callbacks.
+function snapshotScannerEntries(entries, remaining) {
+  if (isInventoryProxy(entries) || !isInventoryArray(entries)) {
+    throw new Error('Invalid test-tree directory inventory');
+  }
+  const length = entries.length;
+  if (length > remaining) throw new Error('Nested tests scan exceeded entry limit');
+  const snapshot = [];
+  for (let index = 0; index < length; index++) {
+    const descriptor = ownDescriptor(entries, index);
+    if (!descriptor || !hasOwnInventoryProperty(descriptor, 'value')) {
+      throw new Error('Invalid test-tree directory inventory');
+    }
+    defineInventoryProperty(snapshot, index, {
+      __proto__: null, value: descriptor.value, enumerable: true, writable: false, configurable: false,
+    });
+  }
+  return freezeSnapshot(snapshot);
+}
+
 export function validateNestedFilesystemTests(
   root, readEntries, inspectFile = null, inspectDirectory = null,
   onDirectory = null, onFile = null
@@ -1211,9 +1231,11 @@ export function validateNestedFilesystemTests(
       if (onDirectory) onDirectory(directory, entryMetadata, entryIdentity);
     }
     const seenNames = new IdentitySet();
-    for (const entry of readEntries(directory)) {
-      inspected += 1;
-      if (inspected > 10000) throw new Error('Nested tests scan exceeded entry limit');
+    const entries = snapshotScannerEntries(readEntries(directory), 10000 - inspected);
+    inspected += entries.length;
+    const validatedEntries = [];
+    for (let index = 0; index < entries.length; index++) {
+      const entry = entries[index];
       // Read the potentially accessor-backed name once; use that validated value.
       if (!entry || typeof entry !== 'object' || !hasSafeMetadataPrototypeChain(entry)) {
         throw new Error('Invalid test-tree directory entry type metadata');
@@ -1223,6 +1245,16 @@ export function validateNestedFilesystemTests(
       const childPath = join(directory, name);
       validateTestTreePathLength(childPath);
       const entryType = validateTestTreeEntryShape(entry);
+      defineInventoryProperty(validatedEntries, index, {
+        __proto__: null, enumerable: true, writable: false, configurable: false,
+        value: freezeSnapshot({ __proto__: null, name, childPath,
+          directory: entryType.directory, file: entryType.file, symbolicLink: entryType.symbolicLink }),
+      });
+    }
+    freezeSnapshot(validatedEntries);
+    for (let index = 0; index < validatedEntries.length; index++) {
+      const entryType = validatedEntries[index];
+      const { name, childPath } = entryType;
       // Links can conceal test sources outside the examined tree.
       // Treat them as policy violations instead of skipping the target.
       if (entryType.symbolicLink) {
