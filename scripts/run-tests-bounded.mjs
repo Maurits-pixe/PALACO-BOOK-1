@@ -864,6 +864,13 @@ export function recordTestTreeDirectoryIdentity(identities, path, metadata) {
     throw new Error('Cannot pin test-tree directory identity: ' + path);
   }
   const identity = captureStatIdentity(metadata, 'directory');
+  recordCapturedTestTreeDirectoryIdentity(identities, path, identity);
+}
+
+function recordCapturedTestTreeDirectoryIdentity(identities, path, identity) {
+  if (!isIdentityMap(identities) || typeof path !== 'string') {
+    throw new Error('Cannot pin test-tree directory identity: ' + path);
+  }
   if (identity === null || applyPredicate(mapHas, identities, [path])) {
     throw new Error('Cannot pin test-tree directory identity: ' + path);
   }
@@ -912,6 +919,13 @@ export function recordTestTreeFileIdentity(identities, path, metadata) {
     throw new Error('Cannot pin test-tree file identity: ' + path);
   }
   const identity = captureStatIdentity(metadata, 'file');
+  recordCapturedTestTreeFileIdentity(identities, path, identity);
+}
+
+function recordCapturedTestTreeFileIdentity(identities, path, identity) {
+  if (!isIdentityMap(identities) || typeof path !== 'string') {
+    throw new Error('Cannot pin test-tree file identity: ' + path);
+  }
   if (identity === null || applyPredicate(mapHas, identities, [path])) {
     throw new Error('Cannot pin test-tree file identity: ' + path);
   }
@@ -1002,10 +1016,10 @@ function checkTestInventory(
   const scannedFiles = new IdentityMap();
   validateNestedFilesystemTests(resolve('tests'), (directory) =>
     readdirSync(directory, { withFileTypes: true }), lstatSync, lstatSync,
-    (directory, metadata) =>
-      recordTestTreeDirectoryIdentity(scannedDirectories, directory, metadata),
-    (path, metadata) =>
-      recordTestTreeFileIdentity(scannedFiles, path, metadata));
+    (directory, _metadata, identity) =>
+      recordCapturedTestTreeDirectoryIdentity(scannedDirectories, directory, identity),
+    (path, _metadata, identity) =>
+      recordCapturedTestTreeFileIdentity(scannedFiles, path, identity));
   verifyUniqueTestTreeInodes(scannedDirectories, scannedFiles);
   if (pinnedDirectories) {
     verifyTestTreeDirectoryIdentities(pinnedDirectories, scannedDirectories);
@@ -1194,7 +1208,7 @@ export function validateNestedFilesystemTests(
         throw new Error('Test-tree directory became an unsafe filesystem entry');
       }
       // Pin the original values before an observer can mutate its metadata.
-      if (onDirectory) onDirectory(directory, entryMetadata);
+      if (onDirectory) onDirectory(directory, entryMetadata, entryIdentity);
     }
     const seenNames = new IdentitySet();
     for (const entry of readEntries(directory)) {
@@ -1234,7 +1248,7 @@ export function validateNestedFilesystemTests(
             throw new Error('Test-tree regular file must have exactly one hard link');
           }
           if (onFile) {
-            onFile(path, stat);
+            onFile(path, stat, originalIdentity);
             // Reject a file swapped while its identity was being recorded.
             const exitStat = inspectFile(path);
             const exitIdentity = captureStatIdentity(exitStat, 'file', true);
