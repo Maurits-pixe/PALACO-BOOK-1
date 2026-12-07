@@ -501,16 +501,27 @@ export function captureDependencyManifestIdentities(inspect) {
 }
 
 // Keep baseline preparation and reconciliation identical across verification routes.
+// Bound aggregate record checks, not just individual inventory size.
+const MAX_BASELINE_RECORD_CHECKS = 2_000_000;
 function prepareExpectedIdentityBaseline(identities) {
+  const size = mapSize(identities);
+  if ((size + 1) * (2 * size + 2) > MAX_BASELINE_RECORD_CHECKS) {
+    throw new Error('Expected identity baseline reconciliation budget exceeded');
+  }
   const membership = snapshotIdentityInventory(identities);
   const descriptors = snapshotIdentityDescriptors(membership, 'reference');
   const values = snapshotIdentityValues(descriptors);
-  const context = freezeSnapshot({ identities, membership, descriptors, values });
+  const context = freezeSnapshot({ identities, membership, descriptors, values, budget: { remaining: MAX_BASELINE_RECORD_CHECKS } });
   reconcileExpectedIdentityBaseline(context);
   return context;
 }
 
 function reconcileExpectedIdentityBaseline(context) {
+  const cost = mapSize(context.membership) + 1;
+  if (context.budget.remaining < cost) {
+    throw new Error('Expected identity baseline reconciliation budget exceeded');
+  }
+  context.budget.remaining -= cost;
   verifyIdentityDescriptors(context.descriptors);
   verifyIdentityInventoryMembership(context.identities, context.membership);
 }
@@ -572,7 +583,7 @@ export function validateSecuritySourceTypes(paths, inspect) {
   validateSecuritySourceSnapshot(snapshotSecurityPaths(paths), inspect);
 }
 
-function validateSecuritySourceSnapshot(paths, inspect) {
+function validateSecuritySourceSnapshot(paths, inspect, reconcile = null) {
   for (let index = 0, length = paths.length; index < length; index++) {
     const path = paths[index];
     if (!SECURITY_SOURCE_PATHS.some((root) => path.startsWith(root + '/')) ||
@@ -582,14 +593,18 @@ function validateSecuritySourceSnapshot(paths, inspect) {
     const parts = path.split('/');
     for (let i = 1; i < parts.length; i++) {
       const parent = inspect(parts.slice(0, i).join('/'));
+      if (reconcile !== null) reconcile();
       if (!validatePinnedStatPredicates(parent, 'directory')) {
         throw new Error('Security source parent is not a regular directory');
       }
+      if (reconcile !== null) reconcile();
     }
     const file = inspect(path);
+    if (reconcile !== null) reconcile();
     if (!validatePinnedStatPredicates(file, 'file') || readCheckedMetadataProperty(file, 'nlink') !== 1) {
       throw new Error('Tracked security source is not a singly linked regular file');
     }
+    if (reconcile !== null) reconcile();
   }
 }
 
@@ -679,7 +694,7 @@ export function verifySecuritySourceIdentities(paths, inspect, identities) {
     throw new Error('Tracked security source identity inventory changed');
   }
   const baseline = prepareExpectedIdentityBaseline(identities);
-  validateSecuritySourceSnapshot(paths, inspect);
+  validateSecuritySourceSnapshot(paths, inspect, () => reconcileExpectedIdentityBaseline(baseline));
   reconcileExpectedIdentityBaseline(baseline);
   for (let index = 0, length = paths.length; index < length; index++) {
     const path = paths[index];
