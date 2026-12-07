@@ -3522,3 +3522,29 @@ test('tracked source preflight stops after a parent predicate mutates baseline',
   }, identities), /identity descriptor changed/);
   assert.equal(inspections, 1);
 });
+
+test('frozen public capture maps do not qualify as private runner baselines', () => {
+  const planned = [{ name: 'case.test.mjs' }];
+  const stat = () => ({
+    dev: 5, ino: 11, nlink: 1, isFile: () => true, isSymbolicLink: () => false,
+  });
+  const identities = Object.freeze(captureMandatoryTestIdentities(planned, stat));
+  assert.throws(() => verifyMandatoryTestIdentities(planned, () => {
+    identities.set('case.test.mjs', Object.freeze({ dev: 5, ino: 11 }));
+    return stat();
+  }, identities), /identity inventory changed/);
+});
+
+test('public capture maps retain the bounded baseline verification policy', () => {
+  const planned = Array.from({ length: 1000 }, (_, i) => ({ name: 'case-' + i + '.test.mjs' }));
+  const stat = () => ({
+    dev: 5, ino: 11, nlink: 1, isFile: () => true, isSymbolicLink: () => false,
+  });
+  const identities = captureMandatoryTestIdentities(planned, stat);
+  let inspections = 0;
+  assert.throws(() => verifyMandatoryTestIdentities(planned, () => {
+    inspections++;
+    return stat();
+  }, identities), /baseline reconciliation budget exceeded/);
+  assert.equal(inspections, 0);
+});
