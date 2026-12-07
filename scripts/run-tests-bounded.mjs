@@ -509,8 +509,12 @@ const privateBaselineAdd = WeakSet.prototype.add;
 const privateBaselineHas = WeakSet.prototype.has;
 function sealRunnerBaseline(identities) {
   const snapshot = snapshotIdentityInventory(identities);
+  const descriptors = snapshotIdentityDescriptors(snapshot, 'reference');
+  const values = snapshotIdentityValues(descriptors);
+  verifyIdentityDescriptors(descriptors);
+  verifyIdentityInventoryMembership(identities, snapshot);
   const sealed = new IdentityMap();
-  for (const iterator = openIdentityIterator(snapshot);;) {
+  for (const iterator = openIdentityIterator(values);;) {
     const step = nextIdentityEntry(iterator);
     if (step.done) break;
     const value = step.value[1];
