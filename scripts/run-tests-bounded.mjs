@@ -500,21 +500,34 @@ export function captureDependencyManifestIdentities(inspect) {
   return identities;
 }
 
+// Keep baseline preparation and reconciliation identical across verification routes.
+function prepareExpectedIdentityBaseline(identities) {
+  const membership = snapshotIdentityInventory(identities);
+  const descriptors = snapshotIdentityDescriptors(membership, 'reference');
+  const values = snapshotIdentityValues(descriptors);
+  const context = freezeSnapshot({ identities, membership, descriptors, values });
+  reconcileExpectedIdentityBaseline(context);
+  return context;
+}
+
+function reconcileExpectedIdentityBaseline(context) {
+  verifyIdentityDescriptors(context.descriptors);
+  verifyIdentityInventoryMembership(context.identities, context.membership);
+}
+
 export function verifyDependencyManifestIdentities(inspect, identities) {
   if (!(isIdentityMap(identities)) ||
       mapSize(identities) !== DEPENDENCY_MANIFEST_PATHS.length) {
     throw new Error('Dependency manifest identity inventory changed');
   }
-  const baseline = snapshotIdentityInventory(identities);
-  const descriptors = snapshotIdentityDescriptors(baseline, 'reference');
-  const values = snapshotIdentityValues(descriptors);
-  verifyIdentityDescriptors(descriptors);
-  verifyIdentityInventoryMembership(identities, baseline);
+  const baseline = prepareExpectedIdentityBaseline(identities);
   for (let index = 0, length = DEPENDENCY_MANIFEST_PATHS.length; index < length; index++) {
     const path = DEPENDENCY_MANIFEST_PATHS[index];
-    const expected = applyPredicate(mapGet, values, [path]);
+    const expected = applyPredicate(mapGet, baseline.values, [path]);
     const stat = inspect(path);
+    reconcileExpectedIdentityBaseline(baseline);
     const identity = captureStatIdentity(stat, 'file');
+    reconcileExpectedIdentityBaseline(baseline);
     if (!expected || identity === null) {
       throw new Error('Dependency manifest identity changed: ' + path);
     }
@@ -527,8 +540,7 @@ export function verifyDependencyManifestIdentities(inspect, identities) {
       throw new Error('Dependency manifest identity changed: ' + path);
     }
   }
-  verifyIdentityDescriptors(descriptors);
-  verifyIdentityInventoryMembership(identities, baseline);
+  reconcileExpectedIdentityBaseline(baseline);
 }
 
 // Ensure tracked executable/policy files are ordinary, singly linked files.
@@ -612,16 +624,14 @@ export function verifySecurityDirectoryIdentities(inspect, identities) {
       mapSize(identities) !== SECURITY_DIRECTORY_PATHS.length) {
     throw new Error('Security directory identity inventory changed');
   }
-  const baseline = snapshotIdentityInventory(identities);
-  const descriptors = snapshotIdentityDescriptors(baseline, 'reference');
-  const values = snapshotIdentityValues(descriptors);
-  verifyIdentityDescriptors(descriptors);
-  verifyIdentityInventoryMembership(identities, baseline);
+  const baseline = prepareExpectedIdentityBaseline(identities);
   for (let index = 0, length = SECURITY_DIRECTORY_PATHS.length; index < length; index++) {
     const path = SECURITY_DIRECTORY_PATHS[index];
-    const expected = applyPredicate(mapGet, values, [path]);
+    const expected = applyPredicate(mapGet, baseline.values, [path]);
     const stat = inspect(path);
+    reconcileExpectedIdentityBaseline(baseline);
     const identity = captureStatIdentity(stat, 'directory');
+    reconcileExpectedIdentityBaseline(baseline);
     if (!expected || identity === null) {
       throw new Error('Security directory identity changed: ' + path);
     }
@@ -634,8 +644,7 @@ export function verifySecurityDirectoryIdentities(inspect, identities) {
       throw new Error('Security directory identity changed: ' + path);
     }
   }
-  verifyIdentityDescriptors(descriptors);
-  verifyIdentityInventoryMembership(identities, baseline);
+  reconcileExpectedIdentityBaseline(baseline);
 }
 
 // Device/inode pins detect same-content replacements of tracked policy files.
@@ -669,17 +678,16 @@ export function verifySecuritySourceIdentities(paths, inspect, identities) {
       countDistinctSecurityPaths(paths) !== paths.length) {
     throw new Error('Tracked security source identity inventory changed');
   }
-  const baseline = snapshotIdentityInventory(identities);
-  const descriptors = snapshotIdentityDescriptors(baseline, 'reference');
-  const values = snapshotIdentityValues(descriptors);
-  verifyIdentityDescriptors(descriptors);
-  verifyIdentityInventoryMembership(identities, baseline);
+  const baseline = prepareExpectedIdentityBaseline(identities);
   validateSecuritySourceSnapshot(paths, inspect);
+  reconcileExpectedIdentityBaseline(baseline);
   for (let index = 0, length = paths.length; index < length; index++) {
     const path = paths[index];
-    const original = applyPredicate(mapGet, values, [path]);
+    const original = applyPredicate(mapGet, baseline.values, [path]);
     const stat = inspect(path);
+    reconcileExpectedIdentityBaseline(baseline);
     const identity = captureStatIdentity(stat, 'file');
+    reconcileExpectedIdentityBaseline(baseline);
     if (!original || identity === null) {
       throw new Error('Tracked security source identity changed: ' + path);
     }
@@ -692,8 +700,7 @@ export function verifySecuritySourceIdentities(paths, inspect, identities) {
       throw new Error('Tracked security source identity changed: ' + path);
     }
   }
-  verifyIdentityDescriptors(descriptors);
-  verifyIdentityInventoryMembership(identities, baseline);
+  reconcileExpectedIdentityBaseline(baseline);
 }
 
 function readTrackedSecurityPaths() {
@@ -1226,15 +1233,13 @@ export function verifyMandatoryTestIdentities(planned, inspect, identities) {
   if (!(isIdentityMap(identities)) || mapSize(identities) !== planned.length) {
     throw new Error('Mandatory test file identity inventory changed');
   }
-  const baseline = snapshotIdentityInventory(identities);
-  const descriptors = snapshotIdentityDescriptors(baseline, 'reference');
-  const values = snapshotIdentityValues(descriptors);
-  verifyIdentityDescriptors(descriptors);
-  verifyIdentityInventoryMembership(identities, baseline);
+  const baseline = prepareExpectedIdentityBaseline(identities);
   for (const { name } of planned) {
-    const expected = applyPredicate(mapGet, values, [name]);
+    const expected = applyPredicate(mapGet, baseline.values, [name]);
     const stat = inspect(name);
+    reconcileExpectedIdentityBaseline(baseline);
     const identity = captureStatIdentity(stat, 'file');
+    reconcileExpectedIdentityBaseline(baseline);
     if (!expected || identity === null) {
       throw new Error('Mandatory test file identity changed: ' + name);
     }
@@ -1247,8 +1252,7 @@ export function verifyMandatoryTestIdentities(planned, inspect, identities) {
       throw new Error('Mandatory test file identity changed: ' + name);
     }
   }
-  verifyIdentityDescriptors(descriptors);
-  verifyIdentityInventoryMembership(identities, baseline);
+  reconcileExpectedIdentityBaseline(baseline);
 }
 
 // The tests directory itself must not redirect discovery through a symlink.
@@ -1276,10 +1280,8 @@ export function verifyTestRootIdentity(metadata, expected) {
   }
   const baseline = new IdentityMap();
   applyPredicate(mapSet, baseline, ['root', expected]);
-  const descriptors = snapshotIdentityDescriptors(baseline, 'reference');
-  const values = snapshotIdentityValues(descriptors);
-  verifyIdentityDescriptors(descriptors);
-  const reference = applyPredicate(mapGet, values, ['root']);
+  const context = prepareExpectedIdentityBaseline(baseline);
+  const reference = applyPredicate(mapGet, context.values, ['root']);
   const identity = captureStatIdentity(metadata, 'directory');
   if (identity === null) throw new Error('Tests root is not a regular directory');
   const expectedDev = reference.dev;
@@ -1290,7 +1292,7 @@ export function verifyTestRootIdentity(metadata, expected) {
       ino !== expectedIno) {
     throw new Error('Tests root identity changed');
   }
-  verifyIdentityDescriptors(descriptors);
+  reconcileExpectedIdentityBaseline(context);
 }
 
 // Compare working test sources with the checked-out commit, including staged
