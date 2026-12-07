@@ -414,12 +414,26 @@ function invokePredicateTransaction(metadata, context, predicate) {
 
 // Numeric identity capture shares the original predicate transaction.
 function verifyNumericDescriptors(metadata, numeric) {
-  if (!sameIdentityDescriptor(numeric.dev, captureIdentityDescriptor(metadata, 'dev')) ||
-      !sameIdentityDescriptor(numeric.ino, captureIdentityDescriptor(metadata, 'ino')) ||
+  if ((numeric.dev !== null && !sameIdentityDescriptor(numeric.dev, captureIdentityDescriptor(metadata, 'dev'))) ||
+      (numeric.ino !== null && !sameIdentityDescriptor(numeric.ino, captureIdentityDescriptor(metadata, 'ino'))) ||
       (numeric.nlink !== null &&
        !sameIdentityDescriptor(numeric.nlink, captureIdentityDescriptor(metadata, 'nlink')))) {
     throw new Error('Test-tree numeric metadata descriptor changed');
   }
+}
+
+// Type-only preflight requires link count, not device/inode metadata.
+function classifyLinkedFile(metadata) {
+  if (!metadata || typeof metadata !== 'object' || !hasSafeMetadataPrototypeChain(metadata)) return 'invalid';
+  const numeric = freezeSnapshot({
+    dev: null, ino: null, nlink: captureIdentityDescriptor(metadata, 'nlink'),
+  });
+  let nlink;
+  const result = classifyStatPredicates(metadata, 'file', numeric, context => {
+    nlink = readIdentityDescriptor(metadata, numeric.nlink);
+    verifyPredicateTransaction(metadata, context);
+  });
+  return result === 'accepted' && nlink !== 1 ? 'link-count' : result;
 }
 
 function captureStatIdentity(metadata, kind) {
@@ -474,7 +488,7 @@ export function validateDependencyManifestTypes(inspect) {
   for (let index = 0, length = DEPENDENCY_MANIFEST_PATHS.length; index < length; index++) {
     const path = DEPENDENCY_MANIFEST_PATHS[index];
     const metadata = inspect(path);
-    if (!validatePinnedStatPredicates(metadata, 'file') || readCheckedMetadataProperty(metadata, 'nlink') !== 1) {
+    if (classifyLinkedFile(metadata) !== 'accepted') {
       throw new Error('Dependency manifest is not a singly linked regular file: ' + path);
     }
   }
@@ -628,7 +642,7 @@ function validateSecuritySourceSnapshot(paths, inspect, reconcile = null) {
     }
     const file = inspect(path);
     if (reconcile !== null) reconcile();
-    if (!validatePinnedStatPredicates(file, 'file') || readCheckedMetadataProperty(file, 'nlink') !== 1) {
+    if (classifyLinkedFile(file) !== 'accepted') {
       throw new Error('Tracked security source is not a singly linked regular file');
     }
     if (reconcile !== null) reconcile();
@@ -1239,10 +1253,11 @@ export function validateNestedFilesystemTests(
 export function validateTestFileTypes(planned, inspect) {
   for (const { name } of planned) {
     const metadata = inspect(name);
-    if (!validatePinnedStatPredicates(metadata, 'file')) {
+    const classification = classifyLinkedFile(metadata);
+    if (classification !== 'accepted' && classification !== 'link-count') {
       throw new Error('Test entry is not a regular file: ' + name);
     }
-    if (readCheckedMetadataProperty(metadata, 'nlink') !== 1) {
+    if (classification === 'link-count') {
       throw new Error('Mandatory test file must have exactly one hard link: ' + name);
     }
   }
