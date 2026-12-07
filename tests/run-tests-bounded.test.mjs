@@ -3407,7 +3407,7 @@ test('expected identity baseline rejects reference mutation during inspection', 
       return { dev: 5, ino: 99, nlink: 1,
         isFile: () => kind === 'file', isDirectory: () => kind === 'directory',
         isSymbolicLink: () => false };
-    }, identities), /identity changed/);
+    }, identities), /identity (?:descriptor )?changed/);
   }
 });
 
@@ -3418,7 +3418,7 @@ test('tracked source baseline precedes preflight inspection', () => {
     baseline.ino = 99;
     return { dev: 5, ino: 99, nlink: 1, isDirectory: () => path === 'scripts',
       isFile: () => path !== 'scripts', isSymbolicLink: () => false };
-  }, identities), /identity changed/);
+  }, identities), /identity (?:descriptor )?changed/);
 });
 
 test('expected baseline reconciliation rejects same-size map replacement', () => {
@@ -3435,7 +3435,7 @@ test('root baseline rejects mutation during observed predicate execution', () =>
     dev: 5, ino: 99,
     isDirectory() { expected.ino = 99; return true; },
     isSymbolicLink: () => false,
-  }, expected), /identity changed/);
+  }, expected), /identity (?:descriptor )?changed/);
 });
 
 test('root baseline reconciliation rejects persistent mutation even if captured values match', () => {
@@ -3445,4 +3445,42 @@ test('root baseline reconciliation rejects persistent mutation even if captured 
     isDirectory() { expected.ino = 99; return true; },
     isSymbolicLink: () => false,
   }, expected), /identity descriptor changed/);
+});
+
+test('baseline transaction stops before predicates after an inspection mutates the reference', () => {
+  let calls = 0;
+  const baseline = { dev: 5, ino: 11 };
+  const identities = new Map(DEPENDENCY_MANIFEST_PATHS.map(path => [path, baseline]));
+  assert.throws(() => verifyDependencyManifestIdentities(() => {
+    baseline.ino = 99;
+    return { dev: 5, ino: 11, nlink: 1,
+      isFile() { calls++; return true; }, isSymbolicLink: () => false };
+  }, identities), /identity descriptor changed/);
+  assert.equal(calls, 0);
+});
+
+test('baseline transaction stops before a subsequent inspection can restore a changed reference', () => {
+  let inspections = 0;
+  const baseline = { dev: 5, ino: 11 };
+  const identities = new Map([['a.test.mjs', baseline], ['b.test.mjs', { dev: 5, ino: 12 }]]);
+  assert.throws(() => verifyMandatoryTestIdentities(
+    [{ name: 'a.test.mjs' }, { name: 'b.test.mjs' }], () => {
+      inspections++;
+      return { dev: 5, ino: inspections === 1 ? 11 : 12, nlink: 1,
+        isFile() { baseline.ino = inspections === 1 ? 99 : 11; return true; },
+        isSymbolicLink: () => false };
+    }, identities), /identity descriptor changed/);
+  assert.equal(inspections, 1);
+});
+
+test('baseline transaction reconciles descriptors without rereading stable reference getters', () => {
+  let reads = 0;
+  const identities = new Map([['a.test.mjs', {
+    get dev() { reads++; return 5; },
+    get ino() { reads++; return 11; },
+  }]]);
+  assert.doesNotThrow(() => verifyMandatoryTestIdentities([{ name: 'a.test.mjs' }], () => ({
+    dev: 5, ino: 11, nlink: 1, isFile: () => true, isSymbolicLink: () => false,
+  }), identities));
+  assert.equal(reads, 2);
 });
