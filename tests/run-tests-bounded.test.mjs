@@ -3765,3 +3765,53 @@ test('observer identity snapshots retain captured values after source metadata m
   assert.equal(inspections, 2);
   assert.equal(snapshot.ino, 11);
 });
+
+test('recursive scanner ignores caller iterator overrides and pins directory membership', () => {
+  const entries = [
+    { name: 'first.json', isDirectory: () => false, isFile: () => true },
+    { name: 'second.json', isDirectory: () => false, isFile: () => true },
+  ];
+  entries[Symbol.iterator] = function* () {};
+  const paths = [];
+  validateNestedFilesystemTests('/root', () => entries, path => {
+    paths.push(path);
+    entries.length = 0;
+    return { nlink: 1, isFile: () => true, isSymbolicLink: () => false };
+  });
+  assert.deepEqual(paths, ['/root/first.json', '/root/second.json']);
+});
+
+test('recursive scanner pins later entry names and types before file inspection', () => {
+  const later = { name: 'second.json', isDirectory: () => false, isFile: () => true };
+  const entries = [{ name: 'first.json', isDirectory: () => false, isFile: () => true }, later];
+  const paths = [];
+  validateNestedFilesystemTests('/root', () => entries, path => {
+    paths.push(path);
+    later.name = 'replacement.json';
+    later.isFile = () => false;
+    return { nlink: 1, isFile: () => true, isSymbolicLink: () => false };
+  });
+  assert.deepEqual(paths, ['/root/first.json', '/root/second.json']);
+});
+
+test('recursive scanner refuses accessor and sparse enumeration slots without executing getters', () => {
+  let reads = 0;
+  const accessor = [];
+  Object.defineProperty(accessor, 0, { get() { reads++; return {}; } });
+  for (const entries of [accessor, new Array(1)]) {
+    assert.throws(() => validateNestedFilesystemTests('/root', () => entries),
+      /Invalid test-tree directory inventory/);
+  }
+  assert.equal(reads, 0);
+});
+
+test('recursive scanner refuses enumeration proxies without invoking traps', () => {
+  let traps = 0;
+  const entries = new Proxy([], {
+    get() { traps++; throw new Error('unexpected get'); },
+    getOwnPropertyDescriptor() { traps++; throw new Error('unexpected descriptor'); },
+  });
+  assert.throws(() => validateNestedFilesystemTests('/root', () => entries),
+    /Invalid test-tree directory inventory/);
+  assert.equal(traps, 0);
+});
