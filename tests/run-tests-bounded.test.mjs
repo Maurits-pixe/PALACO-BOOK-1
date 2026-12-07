@@ -3588,9 +3588,30 @@ test('private baseline probe verifies isolation at 100, 1000 and 4000 records', 
   for (const result of results) {
     assert.ok(Object.isFrozen(result));
     assert.deepEqual(Object.keys(result).sort(),
-      ['inspections', 'issuanceMs', 'rejected', 'size', 'verificationAndMutationMs']);
+      ['inspections', 'issuanceMs', 'mutationMs', 'rejected', 'size', 'verificationMs']);
     assert.ok(Number.isFinite(result.issuanceMs) && result.issuanceMs >= 0);
-    assert.ok(Number.isFinite(result.verificationAndMutationMs) && result.verificationAndMutationMs >= 0);
+    assert.ok(Number.isFinite(result.mutationMs) && result.mutationMs >= 0);
+    assert.ok(Number.isFinite(result.verificationMs) && result.verificationMs >= 0);
   }
   console.log('Private baseline timing (diagnostic only):', JSON.stringify(results));
+});
+
+test('repeated private baseline measurement retains independent scalar samples', async () => {
+  const { measureRepeatedPrivateBaselineIsolation } = await import('../scripts/run-tests-bounded.mjs');
+  const trials = measureRepeatedPrivateBaselineIsolation();
+  assert.ok(Object.isFrozen(trials));
+  assert.equal(trials.length, 3);
+  assert.notEqual(trials[0], trials[1]);
+  for (const trial of trials) {
+    assert.ok(Object.isFrozen(trial));
+    assert.deepEqual(trial.map(({ size, inspections, rejected }) => ({ size, inspections, rejected })),
+      [100, 1000, 4000].map(size => ({ size, inspections: size, rejected: true })));
+    for (const sample of trial) {
+      assert.ok(Object.isFrozen(sample));
+      for (const key of ['issuanceMs', 'mutationMs', 'verificationMs']) {
+        assert.ok(Number.isFinite(sample[key]) && sample[key] >= 0);
+      }
+    }
+  }
+  console.log('Private baseline repeated timing (diagnostic only):', JSON.stringify(trials));
 });
