@@ -1457,6 +1457,26 @@ export function measureRepeatedPrivateBaselineIsolation() {
   return freezeSnapshot(samples);
 }
 
+// Summarize fixed diagnostic trials without exposing private identity state.
+export function summarizePrivateBaselinePerformance() {
+  const trials = measureRepeatedPrivateBaselineIsolation();
+  const summaries = [];
+  for (let index = 0; index < 3; index++) {
+    const size = trials[0][index].size;
+    const summarize = key => {
+      const samples = [trials[0][index][key], trials[1][index][key], trials[2][index][key]];
+      samples.sort((a, b) => a - b);
+      return freezeSnapshot({ min: samples[0], median: samples[1], max: samples[2] });
+    };
+    const issuanceMs = summarize('issuanceMs');
+    const mutationMs = summarize('mutationMs');
+    const verificationMs = summarize('verificationMs');
+    summaries.push(freezeSnapshot({ size, trials: 3, issuanceMs, mutationMs, verificationMs,
+      verificationMedianUsPerIdentity: verificationMs.median * 1000 / size }));
+  }
+  return freezeSnapshot({ trials, summaries: freezeSnapshot(summaries) });
+}
+
 export function main() {
   let planned;
   let checkoutHead;
