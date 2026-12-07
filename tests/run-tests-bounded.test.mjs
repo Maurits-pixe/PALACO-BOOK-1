@@ -3676,3 +3676,48 @@ test('linked file preflight reads link count once and leaves unused identity get
   assert.doesNotThrow(() => validateTestFileTypes([{ name: 'case.test.mjs' }], stat));
   assert.equal(reads, 1);
 });
+
+test('recursive scanner refuses numeric descriptor mutation during directory entry classification', () => {
+  let reads = 0;
+  assert.throws(() => validateNestedFilesystemTests('/root', () => { reads++; return []; },
+    null, () => ({
+      dev: 5, ino: 11,
+      isDirectory() { this.ino = 99; return true; },
+      isSymbolicLink: () => false,
+    })), /numeric metadata descriptor changed/);
+  assert.equal(reads, 0);
+});
+
+test('recursive scanner refuses file link-count mutation without an observer', () => {
+  const entry = { name: 'data.json', isDirectory: () => false, isFile: () => true };
+  assert.throws(() => validateNestedFilesystemTests('/root', () => [entry], () => ({
+    nlink: 2, isFile() { this.nlink = 1; return true; }, isSymbolicLink: () => false,
+  })), /numeric metadata descriptor changed/);
+});
+
+test('recursive scanner refuses numeric descriptor mutation during file exit classification', () => {
+  const entry = { name: 'data.json', isDirectory: () => false, isFile: () => true };
+  let inspections = 0;
+  assert.throws(() => validateNestedFilesystemTests('/root', () => [entry], () => {
+    inspections++;
+    const exit = inspections === 2;
+    return {
+      dev: 5, ino: exit ? 99 : 11, nlink: 1,
+      isFile() { if (exit) this.ino = 11; return true; },
+      isSymbolicLink: () => false,
+    };
+  }, null, null, () => {}), /numeric metadata descriptor changed/);
+  assert.equal(inspections, 2);
+});
+
+test('recursive scanner reads each file identity field once per inspection', () => {
+  const entry = { name: 'data.json', isDirectory: () => false, isFile: () => true };
+  const reads = { dev: 0, ino: 0, nlink: 0 };
+  assert.doesNotThrow(() => validateNestedFilesystemTests('/root', () => [entry], () => ({
+    get dev() { reads.dev++; return 5; },
+    get ino() { reads.ino++; return 11; },
+    get nlink() { reads.nlink++; return 1; },
+    isFile: () => true, isSymbolicLink: () => false,
+  }), null, null, () => {}));
+  assert.deepEqual(reads, { dev: 2, ino: 2, nlink: 2 });
+});
