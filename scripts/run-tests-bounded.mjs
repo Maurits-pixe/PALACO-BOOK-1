@@ -1421,6 +1421,7 @@ export function measurePrivateBaselineIsolation() {
     for (let index = 0; index < size; index++) {
       applyPredicate(mapGet, source, [planned[index].name]).ino = size + index + 1;
     }
+    const mutated = process.hrtime.bigint();
     let inspections = 0;
     verifyMandatoryTestIdentities(planned, () => {
       inspections++;
@@ -1441,9 +1442,19 @@ export function measurePrivateBaselineIsolation() {
     if (!rejected || inspections !== size) throw new Error('Private baseline isolation probe failed');
     results.push(freezeSnapshot({ size, inspections, rejected,
       issuanceMs: Number(issued - start) / 1e6,
-      verificationAndMutationMs: Number(verified - issued) / 1e6 }));
+      mutationMs: Number(mutated - issued) / 1e6,
+      verificationMs: Number(verified - mutated) / 1e6 }));
   }
   return freezeSnapshot(results);
+}
+
+// Repeat the fixed probe; report scalar samples rather than a timing threshold.
+export function measureRepeatedPrivateBaselineIsolation() {
+  const samples = [];
+  for (let trial = 0; trial < 3; trial++) {
+    samples.push(measurePrivateBaselineIsolation());
+  }
+  return freezeSnapshot(samples);
 }
 
 export function main() {
