@@ -3484,3 +3484,41 @@ test('baseline transaction reconciles descriptors without rereading stable refer
   }), identities));
   assert.equal(reads, 2);
 });
+
+test('baseline reconciliation budget rejects oversized verification before inspection or getters', () => {
+  let reads = 0;
+  let inspections = 0;
+  const planned = Array.from({ length: 1000 }, (_, i) => ({ name: 'case-' + i + '.test.mjs' }));
+  const identities = new Map(planned.map(({ name }) => [name, {
+    get dev() { reads++; return 5; }, ino: 11,
+  }]));
+  assert.throws(() => verifyMandatoryTestIdentities(planned, () => {
+    inspections++;
+    throw new Error('unexpected inspection');
+  }, identities), /baseline reconciliation budget exceeded/);
+  assert.equal(reads, 0);
+  assert.equal(inspections, 0);
+});
+
+test('tracked source preflight stops before a later inspection can restore baseline mutation', () => {
+  let inspections = 0;
+  const reference = { dev: 5, ino: 11 };
+  const identities = new Map([['scripts/nested/example.mjs', reference]]);
+  assert.throws(() => verifySecuritySourceIdentities(['scripts/nested/example.mjs'], () => {
+    inspections++;
+    reference.ino = inspections === 1 ? 99 : 11;
+    return { isDirectory: () => true, isSymbolicLink: () => false };
+  }, identities), /identity descriptor changed/);
+  assert.equal(inspections, 1);
+});
+
+test('tracked source preflight stops after a parent predicate mutates baseline', () => {
+  let inspections = 0;
+  const reference = { dev: 5, ino: 11 };
+  const identities = new Map([['scripts/example.mjs', reference]]);
+  assert.throws(() => verifySecuritySourceIdentities(['scripts/example.mjs'], () => {
+    inspections++;
+    return { isDirectory() { reference.ino = 99; return true; }, isSymbolicLink: () => false };
+  }, identities), /identity descriptor changed/);
+  assert.equal(inspections, 1);
+});
