@@ -8,6 +8,7 @@ import { resolve, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { types as utilTypes } from 'node:util';
 import { createHash } from 'node:crypto';
+import { openSync, closeSync, fsyncSync, fstatSync, readSync, linkSync, constants as fsConstants } from 'node:fs';
 
 // Pin the intrinsic invocation operation before metadata callbacks execute.
 const applyPredicate = Reflect.apply;
@@ -1804,6 +1805,69 @@ export function verifyDetachedScanEvidence(envelope, manifest, commitment, expec
       hashText('PALACO-BOOK1-TRANSACTION-SHA256-V1\0', commitment) !== expectedDigest) invalid();
   return freezeSnapshot({ __proto__: null, integrity: 'VERIFIED', claimedSource: sourceMatch[1],
     custody: 'UNVERIFIED', authorization: 'DENY' });
+}
+
+// Storage is opt-in and requires a caller-controlled trusted directory.
+// Publish without replacing an existing evidence record.
+const MAX_STORED_EVIDENCE_BYTES = 13000000;
+export function persistDetachedScanEvidence(directory, envelope, manifest, commitment, expectedDigest) {
+  verifyDetachedScanEvidence(envelope, manifest, commitment, expectedDigest);
+  const bytes = Buffer.from(envelope + commitment + manifest, 'utf8');
+  if (bytes.length > MAX_STORED_EVIDENCE_BYTES) throw new Error('Stored evidence exceeds byte limit');
+  const root = realpathSync(directory);
+  const staging = mkdtempSync(join(root, '.palaco-evidence-'));
+  const temporary = join(staging, 'record');
+  const destination = join(root, expectedDigest + '.evidence');
+  try {
+    const fd = openSync(temporary, 'wx', 0o600);
+    try {
+      writeFileSync(fd, bytes);
+      fsyncSync(fd);
+    } finally { closeSync(fd); }
+    // A hard link publishes a fully written file atomically and never overwrites.
+    linkSync(temporary, destination);
+    const directoryFd = openSync(root, 'r');
+    try { fsyncSync(directoryFd); } finally { closeSync(directoryFd); }
+    return destination;
+  } finally { rmSync(staging, { recursive: true, force: true }); }
+}
+
+export function readPersistedScanEvidence(directory, expectedDigest) {
+  if (typeof expectedDigest !== 'string' || expectedDigest.length !== 64 ||
+      !portableMatches(resourceDigestPattern, expectedDigest)) throw new Error('Invalid stored evidence digest');
+  if (typeof fsConstants.O_NOFOLLOW !== 'number' || typeof fsConstants.O_NONBLOCK !== 'number') {
+    throw new Error('Safe evidence file opening unavailable');
+  }
+  const path = join(realpathSync(directory), expectedDigest + '.evidence');
+  const fd = openSync(path, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
+  let text;
+  try {
+    const before = fstatSync(fd);
+    if (!before.isFile() || before.size < 1 || before.size > MAX_STORED_EVIDENCE_BYTES) {
+      throw new Error('Invalid stored evidence file');
+    }
+    const bytes = Buffer.alloc(before.size + 1);
+    let used = 0;
+    while (used < bytes.length) {
+      const n = readSync(fd, bytes, used, bytes.length - used, null);
+      if (n === 0) break;
+      used += n;
+    }
+    const after = fstatSync(fd);
+    if (used !== before.size || after.size !== before.size ||
+        after.mtimeMs !== before.mtimeMs || after.ctimeMs !== before.ctimeMs) {
+      throw new Error('Stored evidence changed during read');
+    }
+    text = bytes.subarray(0, used).toString('utf8');
+    if (!Buffer.from(text, 'utf8').equals(bytes.subarray(0, used))) {
+      throw new Error('Invalid stored evidence UTF-8');
+    }
+  } finally { closeSync(fd); }
+  const prefix = applyPredicate(executionRegExpExec,
+    /^(PALACO-BOOK1-RESOURCE-V1\nentries=[0-9]{1,5}\ndescriptorChecks=[0-9]{1,7}\npathUnits=[0-9]{1,7}\n)(PALACO-BOOK1-TRANSACTION-V1\nsource=(?:NATIVE_SCAN|EXTERNAL_SCAN)\nresource=[0-9a-f]{64}\nfilesystem=[0-9a-f]{64}\n)/, [text]);
+  if (!prefix) throw new Error('Invalid stored evidence framing');
+  return verifyDetachedScanEvidence(prefix[1],
+    applyPredicate(executionStringSlice, text, [prefix[0].length]), prefix[2], expectedDigest);
 }
 
 // All native execution evidence checks are mandatory and ordered.
