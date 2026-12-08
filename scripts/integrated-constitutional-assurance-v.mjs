@@ -25,6 +25,31 @@ function tuple(input,n){
   if(out.length!==n)throw new Error('Invalid assurance tuple');
   return out;
 }
+// Phase 241: validate primitive fields before any cryptographic or filesystem work.
+function hex(v,n=64){
+  if(typeof v!=='string'||v.length!==n||!/^[0-9a-f]+$/.test(v))throw new Error('Invalid assurance hex field');
+}
+function envelope(v,max){
+  if(typeof v!=='string'||v.length<1||v.length>max||Buffer.byteLength(v)>max)
+    throw new Error('Invalid assurance envelope size');
+}
+function generation(v){
+  if(!Number.isSafeInteger(v)||v<1)throw new Error('Invalid assurance generation');
+}
+function validateFields(registry,checkpoint,revocation,independence,storage,history,bundles,spent,transition,issuance){
+  envelope(registry[0],50000);hex(registry[1]);generation(registry[2]);hex(registry[3],88);hex(registry[4]);hex(registry[5],128);
+  for(const [row,max] of [[checkpoint,1024],[revocation,700000]]){
+    envelope(row[0],max);hex(row[1]);envelope(row[2],max);hex(row[3],128);
+  }
+  envelope(independence[0],50000);hex(independence[1]);hex(independence[2],128);hex(independence[3],88);hex(independence[4]);
+  envelope(storage[0],1024);hex(storage[1]);generation(storage[2]);hex(storage[3],128);
+  for(const ids of [history,bundles,spent]){
+    const seen=new Set();
+    for(const id of ids){hex(id);if(seen.has(id))throw new Error('Duplicate assurance inventory identity');seen.add(id);}
+  }
+  hex(transition);
+  for(const row of issuance){envelope(row[0],2048);hex(row[1]);hex(row[2],128);}
+}
 const CONDITIONS=Object.freeze(['EXTERNAL_PIN_AUTHENTICITY_AND_FRESHNESS','REAL_WORLD_INDEPENDENCE',
   'OBSERVED_ISSUANCE_AND_SOURCE_CUSTODY','DURABLE_EXTERNAL_ROLLBACK_PROTECTION',
   'ATOMIC_SNAPSHOT_AND_CRASH_DURABILITY','MEASURED_RESOURCE_AND_PLATFORM_ASSURANCE',
@@ -43,6 +68,7 @@ export function buildIntegratedAssuranceV(directory,input){
   const transition=own(input,'transitionFingerprint');
   const issuance=list(own(input,'issuance'),64).map(row=>tuple(row,3));
   if(issuance.length!==spent.length)throw new Error('Issuance coverage mismatch');
+  validateFields(registry,checkpoint,revocation,independence,storage,history,bundles,spent,transition,issuance);
   const base=validateAggregateInventoryBudget(history,bundles,spent);
   // Reserve repeated history verification and signed envelope parsing for each issuance.
   const reads=base.reads+(issuance.length+1)*history.length;
