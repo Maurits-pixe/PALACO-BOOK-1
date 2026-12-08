@@ -4668,3 +4668,35 @@ test('phase 197: equal-length cross-kind path collisions cannot satisfy native r
   assert.equal(reconcile('/root', directories, new Map([['/root/b', null]]), evidence), true);
   assert.throws(() => reconcile('/root', directories, new Map([['/root/a', null]]), evidence), /resource mismatch/);
 });
+
+test('phase 198: equal-length substitutions fail exact scan membership verification', async () => {
+  const { createScanResourceTransaction: create, executeScanResourceTransaction: execute,
+    verifyScanInventoryMembership: verify } = await import('../scripts/run-tests-bounded.mjs');
+  const transaction = create();
+  const evidence = execute(transaction, '/root', () => [
+    { name: 'alpha.json', isDirectory: () => false, isFile: () => true },
+    { name: 'bravo.json', isDirectory: () => false, isFile: () => true },
+  ]);
+  const directories = new Map([['/root', null]]);
+  const files = new Map([['/root/alpha.json', null], ['/root/bravo.json', null]]);
+  assert.equal(verify(transaction, evidence, directories, files), true);
+  assert.throws(() => verify(transaction, evidence, directories,
+    new Map([['/root/alpha.json', null], ['/root/delta.json', null]])), /membership mismatch/);
+  assert.throws(() => verify(transaction, evidence,
+    new Map([['/root', null], ['/root/alpha.json', null]]),
+    new Map([['/root/bravo.json', null]])), /membership mismatch/);
+  assert.throws(() => verify(transaction, evidence, directories, new Map()), /membership mismatch/);
+});
+
+test('phase 198: historical membership evidence cannot cross scan transactions', async () => {
+  const { createScanResourceTransaction: create, executeScanResourceTransaction: execute,
+    verifyScanInventoryMembership: verify } = await import('../scripts/run-tests-bounded.mjs');
+  const first = create(), second = create();
+  const a = execute(first, '/root', () => []);
+  const b = execute(second, '/root', () => []);
+  const directories = new Map([['/root', null]]);
+  assert.equal(verify(first, a, directories, new Map()), true);
+  assert.equal(verify(second, b, directories, new Map()), true);
+  assert.throws(() => verify(first, b, directories, new Map()), /transaction mismatch/);
+  assert.throws(() => verify(second, a, directories, new Map()), /transaction mismatch/);
+});
