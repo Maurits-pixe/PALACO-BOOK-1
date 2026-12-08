@@ -4819,3 +4819,39 @@ test('phase 202: malformed digest and noncanonical envelope fail closed', async 
   assert.throws(() => verify(envelope.replace('entries=0', 'entries=00'), expected),
     /Invalid test-tree resource envelope/);
 });
+
+test('phase 203: canonical manifest is independent of enumeration order and commits identities', async () => {
+  const { createHash } = await import('node:crypto');
+  const { createScanResourceTransaction: create, executeScanResourceTransaction: execute,
+    encodeScanFilesystemManifest: encode, digestScanFilesystemManifest: digest } =
+    await import('../scripts/run-tests-bounded.mjs');
+  const scan = (names, changed = false) => {
+    const tx = create();
+    const evidence = execute(tx, '/root', () => names.map(name => ({
+      name, isDirectory: () => false, isFile: () => true,
+    })), path => ({ dev: 1, ino: path.endsWith('a.json') ? (changed ? 4 : 2) : 3,
+      nlink: 1, isFile: () => true, isSymbolicLink: () => false }),
+    () => ({ dev: 1, ino: 1, isDirectory: () => true, isSymbolicLink: () => false }),
+    () => {}, () => {});
+    return { tx, evidence };
+  };
+  const a = scan(['a.json', 'b.json']);
+  const b = scan(['b.json', 'a.json']);
+  const c = scan(['a.json', 'b.json'], true);
+  const expected = 'PALACO-BOOK1-FILESYSTEM-V1\ncount=3\nD:5:/root:1:1:-\nF:12:/root/a.json:1:2:1\nF:12:/root/b.json:1:3:1\n';
+  assert.equal(encode(a.tx, a.evidence), expected);
+  assert.equal(encode(b.tx, b.evidence), expected);
+  assert.equal(digest(a.tx, a.evidence), createHash('sha256')
+    .update('PALACO-BOOK1-FILESYSTEM-SHA256-V1\0' + expected, 'utf8').digest('hex'));
+  assert.equal(digest(a.tx, a.evidence), digest(b.tx, b.evidence));
+  assert.notEqual(digest(a.tx, a.evidence), digest(c.tx, c.evidence));
+  assert.throws(() => encode(a.tx, b.evidence), /transaction mismatch/);
+});
+
+test('phase 203: manifest export rejects incomplete captured identities', async () => {
+  const { createScanResourceTransaction: create, executeScanResourceTransaction: execute,
+    encodeScanFilesystemManifest: encode } = await import('../scripts/run-tests-bounded.mjs');
+  const tx = create();
+  const evidence = execute(tx, '/root', () => []);
+  assert.throws(() => encode(tx, evidence), /Incomplete test-tree filesystem manifest/);
+});
