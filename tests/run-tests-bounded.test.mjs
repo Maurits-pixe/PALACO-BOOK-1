@@ -4479,3 +4479,33 @@ test('phase 191: independent path accounting reconciles exact scan-wide ceiling 
     /cumulative path resource budget exceeded/);
   assert.equal(inspections, 1200);
 });
+
+test('phase 192: successful scan returns immutable reconciled resource evidence', () => {
+  const root = '/root';
+  const entry = name => ({ name, isDirectory: () => false, isFile: () => true });
+  const result = validateNestedFilesystemTests(root, () => [entry('a.json'), entry('b.json')]);
+  assert.equal(Object.getPrototypeOf(result), null);
+  assert.ok(Object.isFrozen(result));
+  for (const key of ['entries', 'descriptorChecks', 'pathUnits']) {
+    const counter = result[key];
+    assert.ok(Object.isFrozen(counter));
+    assert.equal(Object.getPrototypeOf(counter), null);
+    assert.equal(counter.limit, counter.used + counter.remaining);
+  }
+  assert.equal(result.entries.used, 2);
+  assert.equal(result.pathUnits.used, root.length + '/root/a.json'.length + '/root/b.json'.length);
+  assert.equal(result.descriptorChecks.used, 8);
+  assert.throws(() => { result.pathUnits.remaining = 0; }, TypeError);
+});
+
+test('phase 192: independent scans start with fresh resource counters', () => {
+  const scan = () => validateNestedFilesystemTests('/root', () => []);
+  const first = scan();
+  const second = scan();
+  assert.notEqual(first, second);
+  assert.notEqual(first.pathUnits, second.pathUnits);
+  assert.deepEqual(first, second);
+  assert.equal(second.pathUnits.used, 5);
+  assert.equal(second.entries.used, 0);
+  assert.equal(second.descriptorChecks.used, 0);
+});
