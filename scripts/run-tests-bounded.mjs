@@ -1681,6 +1681,52 @@ export function verifyScanFilesystemIdentities(transaction, evidence, directorie
   return true;
 }
 
+// Export the exact captured identities, not caller-provided inventory values.
+// Path framing uses UTF-16 code-unit lengths; paths have already passed scan validation.
+export function encodeScanFilesystemManifest(transaction, evidence) {
+  verifyScanResourceTransaction(transaction, evidence);
+  const membership = applyPredicate(scanTransactionGet, privateScanMembership, [evidence]);
+  const identities = applyPredicate(scanTransactionGet, privateScanIdentities, [evidence]);
+  const invalid = () => { throw new Error('Incomplete test-tree filesystem manifest'); };
+  if (!membership || !identities || mapSize(membership) !== mapSize(identities) ||
+      mapSize(membership) !== evidence.entries.used + 1) invalid();
+  const paths = [];
+  const iterator = openIdentityIterator(membership);
+  for (let index = 0; index < mapSize(membership); index++) {
+    const step = nextIdentityEntry(iterator);
+    if (step.done) invalid();
+    appendExecutionValue(paths, step.value[0]);
+  }
+  if (!nextIdentityEntry(iterator).done) invalid();
+  applyPredicate(sortExecutionNames, paths, []);
+  let manifest = 'PALACO-BOOK1-FILESYSTEM-V1\ncount=' + paths.length + '\n';
+  let units = 0;
+  for (let index = 0; index < paths.length; index++) {
+    const path = paths[index];
+    const kind = applyPredicate(mapGet, membership, [path]);
+    const identity = applyPredicate(mapGet, identities, [path]);
+    validateTestTreePathLength(path);
+    if (!identity || !isSafeIdentityInteger(identity.dev) || identity.dev < 0 ||
+        !isSafeIdentityInteger(identity.ino) || identity.ino <= 0 ||
+        (kind !== 'directory' && kind !== 'file') ||
+        (kind === 'file' && identity.nlink !== 1)) invalid();
+    if (path.length > MAX_INVENTORY_CODE_UNITS - units) invalid();
+    units += path.length;
+    manifest += (kind === 'directory' ? 'D' : 'F') + ':' + path.length + ':' + path +
+      ':' + identity.dev + ':' + identity.ino + ':' + (kind === 'file' ? '1' : '-') + '\n';
+  }
+  if (units !== evidence.pathUnits.used) invalid();
+  return manifest;
+}
+
+export function digestScanFilesystemManifest(transaction, evidence) {
+  const manifest = encodeScanFilesystemManifest(transaction, evidence);
+  const hash = createHash('sha256');
+  applyPredicate(resourceHashUpdate, hash, ['PALACO-BOOK1-FILESYSTEM-SHA256-V1\0', 'utf8']);
+  applyPredicate(resourceHashUpdate, hash, [manifest, 'utf8']);
+  return applyPredicate(resourceHashDigest, hash, ['hex']);
+}
+
 // All native execution evidence checks are mandatory and ordered.
 export function verifyNativeExecutionEvidence(transaction, root, directories, files, evidence) {
   verifyNativeScanResourceTransaction(transaction, evidence);
