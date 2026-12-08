@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Fail closed and identify the exact test file that stalls CI.
 // All .test.mjs and .test.ts files are mandatory; no retries or skips.
-import { readdirSync, lstatSync } from 'node:fs';
+import { readdirSync, lstatSync, mkdtempSync, writeFileSync, rmSync, realpathSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { spawnSync, execFileSync } from 'node:child_process';
 import { resolve, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -1627,6 +1628,46 @@ export function summarizePrivateBaselinePerformance() {
       verificationMedianUsPerIdentity: verificationMs.median * 1000 / size }));
   }
   return freezeSnapshot({ trials, summaries: freezeSnapshot(summaries) });
+}
+
+// Fixed native fixtures only; callers cannot supply a reader, path or observer.
+export function measureNativeScannerIsolation() {
+  const root = mkdtempSync(join(realpathSync(tmpdir()), 'palaco-native-scan-'));
+  const samples = [];
+  try {
+    let created = 0;
+    for (const size of [100, 1000, 4000]) {
+      for (; created < size; created++) {
+        writeFileSync(join(root, 'fixture-' + created + '.json'), '', { flag: 'wx' });
+      }
+      const directories = new IdentityMap();
+      const files = new IdentityMap();
+      const start = process.hrtime.bigint();
+      scanNestedFilesystemTests(root, readPrivateScannerEntries, lstatSync, lstatSync,
+        (path, _metadata, identity) => recordCapturedTestTreeDirectoryIdentity(directories, path, identity),
+        (path, _metadata, identity) => recordCapturedTestTreeFileIdentity(files, path, identity));
+      verifyUniqueTestTreeInodes(directories, files);
+      const elapsedMs = Number(process.hrtime.bigint() - start) / 1e6;
+      if (mapSize(files) !== size || mapSize(directories) !== 1) {
+        throw new Error('Native scanner fixture inventory mismatch');
+      }
+      let externalBudgetRejected = false;
+      if (size === 4000) {
+        try {
+          validateNestedFilesystemTests(root, path => readdirSync(path, { withFileTypes: true }));
+        } catch (error) {
+          if (error.message !== 'Test-tree enumeration descriptor reconciliation budget exceeded') throw error;
+          externalBudgetRejected = true;
+        }
+        if (!externalBudgetRejected) throw new Error('External scanner unexpectedly bypassed reconciliation budget');
+      }
+      samples.push(freezeSnapshot({ size, files: mapSize(files), directories: mapSize(directories),
+        elapsedMs, externalBudgetRejected }));
+    }
+    return freezeSnapshot(samples);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 }
 
 export function main() {
