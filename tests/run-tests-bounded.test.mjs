@@ -5298,3 +5298,49 @@ test('phase 213: canonical cumulative revocations and malformed inputs', async (
   assert.throws(() => encode(accessor), /Invalid witness revocation/);
   assert.equal(calls, 0);
 });
+
+test('phase 214: dual-consent succession binds both rosters and preserves revocations', async () => {
+  const { generateKeyPairSync, sign, createHash } = await import('node:crypto');
+  const { encodeTrustedWitnessRoster: roster, decodeTrustedWitnessRoster: decode,
+    digestTrustedWitnessRoster: digest, encodeWitnessRevocations: rev,
+    digestWitnessRevocations: revDigest, encodeWitnessSuccession: message,
+    verifyWitnessSuccession: verify } = await import('../scripts/run-tests-bounded.mjs');
+  const keys = new Map();
+  const witness = () => {
+    const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+    const der = publicKey.export({ format: 'der', type: 'spki' });
+    const fingerprint = createHash('sha256').update('PALACO-BOOK1-CHECKPOINT-KEY-SHA256-V1\0').update(der).digest('hex');
+    keys.set(fingerprint, privateKey);
+    return { publicKeyHex: der.toString('hex'), fingerprint };
+  };
+  const a = witness(), b = witness(), c = witness(), d = witness();
+  const old = roster([a,b]), next = roster([c,d]);
+  const prior = rev(['a'.repeat(64)]), later = rev(['a'.repeat(64), a.fingerprint]);
+  const oldPin = digest(old), oldRev = revDigest(prior);
+  const signatures = (encoded, role, target = next, updated = later) =>
+    decode(encoded).map(m => sign(null, Buffer.from(message(2, oldPin, digest(target),
+      oldRev, revDigest(updated), role, m.fingerprint)), keys.get(m.fingerprint)).toString('hex'));
+  const outgoing = signatures(old, 'OUTGOING'), incoming = signatures(next, 'INCOMING');
+  const result = verify(2, old, oldPin, next, prior, oldRev, later, outgoing, incoming);
+  assert.equal(result.succession, 'VERIFIED');
+  assert.equal(result.authorization, 'DENY');
+  assert.equal(result.rosterDigest, digest(next));
+  assert.throws(() => verify(3, old, oldPin, next, prior, oldRev, later, outgoing, incoming), /Invalid witness succession/);
+  assert.throws(() => verify(2, old, oldPin, next, prior, oldRev, later, incoming, outgoing), /Invalid witness succession/);
+  assert.throws(() => verify(2, old, '0'.repeat(64), next, prior, oldRev, later, outgoing, incoming), /Invalid witness succession/);
+  const dropped = rev([a.fingerprint]);
+  assert.throws(() => verify(2, old, oldPin, next, prior, oldRev, dropped,
+    signatures(old, 'OUTGOING', next, dropped), signatures(next, 'INCOMING', next, dropped)), /Invalid witness succession/);
+  const revokedNext = rev(['a'.repeat(64), c.fingerprint]);
+  assert.throws(() => verify(2, old, oldPin, next, prior, oldRev, revokedNext,
+    signatures(old, 'OUTGOING', next, revokedNext), signatures(next, 'INCOMING', next, revokedNext)), /Invalid witness succession/);
+});
+
+test('phase 214: succession encoding rejects malformed generations and roles', async () => {
+  const { encodeWitnessSuccession: encode } = await import('../scripts/run-tests-bounded.mjs');
+  const a = 'a'.repeat(64), b = 'b'.repeat(64);
+  assert.throws(() => encode(0, a, b, a, b, 'OUTGOING', a), /Invalid witness succession/);
+  assert.throws(() => encode(1, a, a, a, b, 'OUTGOING', a), /Invalid witness succession/);
+  assert.throws(() => encode(1, a, b, a, b, 'UNKNOWN', a), /Invalid witness succession/);
+  assert.throws(() => encode(1, a, b, a, b, 'INCOMING', 'A'.repeat(64)), /Invalid witness succession/);
+});
