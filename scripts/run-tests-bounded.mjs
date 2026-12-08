@@ -7,9 +7,14 @@ import { spawnSync, execFileSync } from 'node:child_process';
 import { resolve, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { types as utilTypes } from 'node:util';
+import { createHash } from 'node:crypto';
 
 // Pin the intrinsic invocation operation before metadata callbacks execute.
 const applyPredicate = Reflect.apply;
+const resourceHashProbe = createHash('sha256');
+const resourceHashUpdate = resourceHashProbe.update;
+const resourceHashDigest = resourceHashProbe.digest;
+applyPredicate(resourceHashDigest, resourceHashProbe, ['hex']);
 const isSafeIdentityInteger = Number.isSafeInteger;
 const freezeSnapshot = Object.freeze;
 const resourceIsFrozen = Object.isFrozen;
@@ -1524,6 +1529,29 @@ export function decodeScanResourceEnvelope(envelope) {
   });
   verifyScanResourceEvidence(evidence);
   return evidence;
+}
+
+// Integrity against a separately trusted digest, not a signature or custody proof.
+const resourceDigestDomain = 'PALACO-BOOK1-RESOURCE-SHA256-V1\0';
+const resourceDigestPattern = /^[0-9a-f]{64}$/;
+
+export function digestScanResourceEnvelope(envelope) {
+  decodeScanResourceEnvelope(envelope);
+  const hash = createHash('sha256');
+  applyPredicate(resourceHashUpdate, hash, [resourceDigestDomain, 'utf8']);
+  applyPredicate(resourceHashUpdate, hash, [envelope, 'utf8']);
+  return applyPredicate(resourceHashDigest, hash, ['hex']);
+}
+
+export function verifyScanResourceEnvelopeDigest(envelope, expectedDigest) {
+  if (typeof expectedDigest !== 'string' || expectedDigest.length !== 64 ||
+      !portableMatches(resourceDigestPattern, expectedDigest)) {
+    throw new Error('Invalid test-tree resource digest');
+  }
+  if (digestScanResourceEnvelope(envelope) !== expectedDigest) {
+    throw new Error('Test-tree resource digest mismatch');
+  }
+  return true;
 }
 
 // Membership authenticates object identity within this module instance only.
