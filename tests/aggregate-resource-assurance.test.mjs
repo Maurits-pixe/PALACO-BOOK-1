@@ -5,7 +5,9 @@ import { inspectCrashRecovery } from '../scripts/crash-recovery-assurance.mjs';
 
 test('phase 239 bounds aggregate bytes, reads, signatures and replay passes before filesystem access',()=>{
   const base=validateAggregateResourceBudget(1,1,1);
-  assert.equal(base.reads,6);
+  // Two base incident reads, two bundle incident reads, one base spent read,
+  // one bundle spent read and one full-state read.
+  assert.equal(base.reads,7);
   assert.equal(base.signatures,5);
   assert.equal(base.authorization,'DENY');
   assert.equal(base.recoveryExecution,'BLOCKED');
