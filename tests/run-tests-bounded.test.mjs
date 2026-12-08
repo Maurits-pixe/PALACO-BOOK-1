@@ -4554,3 +4554,36 @@ test('phase 193: evidence verification refuses getters, proxies and extra fields
   ]) assert.throws(() => verifyScanResourceEvidence(value), /Invalid test-tree resource evidence/);
   assert.equal(calls, 0);
 });
+
+test('phase 194: custody distinguishes issued external evidence from identical detached copies', async () => {
+  const { verifyScanResourceEvidence, verifyScanResourceEvidenceCustody } = await import('../scripts/run-tests-bounded.mjs');
+  const actual = validateNestedFilesystemTests('/root', () => []);
+  assert.equal(verifyScanResourceEvidenceCustody(actual), 'EXTERNAL_SCAN');
+  const copy = Object.freeze(Object.assign(Object.create(null), actual));
+  assert.equal(verifyScanResourceEvidence(copy), true);
+  assert.throws(() => verifyScanResourceEvidenceCustody(copy), /Unregistered test-tree resource evidence/);
+  const another = validateNestedFilesystemTests('/root', () => []);
+  assert.notEqual(actual, another);
+  assert.equal(verifyScanResourceEvidenceCustody(another), 'EXTERNAL_SCAN');
+});
+
+test('phase 194: external reader cannot claim native custody and patched WeakSet methods cannot forge membership', async () => {
+  const { verifyScanResourceEvidenceCustody } = await import('../scripts/run-tests-bounded.mjs');
+  const reader = function readPrivateScannerEntries() { return []; };
+  reader.privateEnumeration = true;
+  const actual = validateNestedFilesystemTests('/root', reader, null, null, null, null, true);
+  const copy = Object.freeze(Object.assign(Object.create(null), actual));
+  const originalHas = WeakSet.prototype.has;
+  const originalAdd = WeakSet.prototype.add;
+  try {
+    WeakSet.prototype.has = () => true;
+    WeakSet.prototype.add = () => { throw new Error('Untrusted WeakSet method'); };
+    assert.equal(verifyScanResourceEvidenceCustody(actual), 'EXTERNAL_SCAN');
+    assert.throws(() => verifyScanResourceEvidenceCustody(copy), /Unregistered test-tree resource evidence/);
+    const fresh = validateNestedFilesystemTests('/root', reader);
+    assert.equal(verifyScanResourceEvidenceCustody(fresh), 'EXTERNAL_SCAN');
+  } finally {
+    WeakSet.prototype.has = originalHas;
+    WeakSet.prototype.add = originalAdd;
+  }
+});
