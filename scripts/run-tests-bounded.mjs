@@ -343,7 +343,7 @@ function verifyTypePredicateDescriptors(metadata, descriptors) {
   }
 }
 
-function snapshotTypePredicates(metadata, numeric = null) {
+function snapshotTypePredicates(metadata, numeric = null, boundary = null) {
   const descriptors = freezeSnapshot({
     receiverLineage: captureMetadataLineage(metadata),
     numeric,
@@ -375,16 +375,19 @@ function snapshotTypePredicates(metadata, numeric = null) {
     isDirectory = readIdentityDescriptor(metadata, descriptors.directory);
     directory = capture(isDirectory);
     reconcile();
+    if (boundary !== null) boundary();
   }
   if (descriptors.file.accessor) {
     isFile = readIdentityDescriptor(metadata, descriptors.file);
     file = capture(isFile);
     reconcile();
+    if (boundary !== null) boundary();
   }
   if (descriptors.symbolic.accessor) {
     isSymbolicLink = readIdentityDescriptor(metadata, descriptors.symbolic);
     symbolic = capture(isSymbolicLink);
     reconcile();
+    if (boundary !== null) boundary();
   }
   reconcile();
   return freezeSnapshot({ isDirectory, isFile, isSymbolicLink, descriptors,
@@ -1073,13 +1076,13 @@ export function validateTestTreeEntryName(name, seenNames) {
 }
 
 // Guard against incomplete or contradictory directory-entry metadata.
-export function validateTestTreeEntryShape(entry) {
+export function validateTestTreeEntryShape(entry, boundary = null) {
   if (!entry || typeof entry !== 'object' || !hasSafeMetadataPrototypeChain(entry)) {
     throw new Error('Invalid test-tree directory entry type metadata');
   }
   // Snapshot accessor-backed predicate references before checking or invoking.
   // Never validate one function only to invoke a different getter result.
-  const context = snapshotTypePredicates(entry);
+  const context = snapshotTypePredicates(entry, null, boundary);
   const { isDirectory, isFile, isSymbolicLink } = context;
   if (!isDirectTypePredicate(isDirectory) ||
       !isDirectTypePredicate(isFile) ||
@@ -1087,7 +1090,9 @@ export function validateTestTreeEntryShape(entry) {
     throw new Error('Invalid test-tree directory entry type metadata');
   }
   const directory = invokePredicateTransaction(entry, context, isDirectory);
+  if (boundary !== null) boundary();
   const file = invokePredicateTransaction(entry, context, isFile);
+  if (boundary !== null) boundary();
   if (typeof directory !== 'boolean' || typeof file !== 'boolean' ||
       (directory && file)) {
     throw new Error('Contradictory test-tree directory entry type metadata');
@@ -1096,6 +1101,7 @@ export function validateTestTreeEntryShape(entry) {
   // if it exists, its result must be a strict boolean, never a truthy alias.
   const symbolicLink = isSymbolicLink === undefined
     ? false : invokePredicateTransaction(entry, context, isSymbolicLink);
+  if (isSymbolicLink !== undefined && boundary !== null) boundary();
   if (typeof symbolicLink !== 'boolean') {
     throw new Error('Invalid test-tree symbolic-link type metadata');
   }
@@ -1253,6 +1259,7 @@ export function validateNestedFilesystemTests(
 ) {
   const pending = [{ directory: root, depth: 0 }];
   let inspected = 0;
+  let remainingDescriptorChecks = 2000000;
   while (pending.length > 0) {
     const { directory, depth } = pending.pop();
     if (depth > 20) throw new Error('Nested tests scan exceeded depth limit');
@@ -1274,6 +1281,17 @@ export function validateNestedFilesystemTests(
     const entries = snapshotScannerEntries(readEntries(directory), 10000 - inspected);
     inspected += entries.length;
     const records = captureScannerEntryDescriptors(entries);
+    // Reconcile all entries at executable metadata boundaries. Charge a
+    // scan-wide budget before invoking each additional full reconciliation.
+    const boundary = () => {
+      if (records.length > remainingDescriptorChecks) {
+        throw new Error('Test-tree enumeration descriptor reconciliation budget exceeded');
+      }
+      remainingDescriptorChecks -= records.length;
+      for (let index = 0; index < records.length; index++) {
+        verifyScannerEntryDescriptors(records[index]);
+      }
+    };
     const validatedEntries = [];
     for (let index = 0; index < entries.length; index++) {
       const record = records[index];
@@ -1284,11 +1302,12 @@ export function validateNestedFilesystemTests(
         throw new Error('Invalid test-tree directory entry type metadata');
       }
       const name = readIdentityDescriptor(entry, record.name);
+      if (record.name.accessor) boundary();
       verifyScannerEntryDescriptors(record);
       validateTestTreeEntryName(name, seenNames);
       const childPath = join(directory, name);
       validateTestTreePathLength(childPath);
-      const entryType = validateTestTreeEntryShape(entry);
+      const entryType = validateTestTreeEntryShape(entry, boundary);
       verifyScannerEntryDescriptors(record);
       defineInventoryProperty(validatedEntries, index, {
         __proto__: null, enumerable: true, writable: false, configurable: false,
