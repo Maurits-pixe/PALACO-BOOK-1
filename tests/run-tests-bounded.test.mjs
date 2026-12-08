@@ -5197,3 +5197,53 @@ test('phase 211: roster accessor and proxy records are rejected without invocati
   assert.throws(() => decode('x'.repeat(1401)), /Invalid canonical witness roster/);
   assert.throws(() => decode('PALACO-BOOK1-WITNESS-ROSTER-V1\ncount=1\n'), /Invalid canonical witness roster/);
 });
+
+test('phase 212: V2 checkpoint binds canonical roster and rejects roster substitution', async () => {
+  const { generateKeyPairSync, sign, createHash } = await import('node:crypto');
+  const { createEvidenceLedger: genesis, encodeTrustedWitnessRoster: encode,
+    decodeTrustedWitnessRoster: decode, digestTrustedWitnessRoster: digest,
+    encodeRosterBoundHistoricalCheckpoint: checkpoint,
+    encodeHistoricalEvidenceCheckpoint: legacy,
+    verifyRosterBoundHistoricalCheckpoint: verify } = await import('../scripts/run-tests-bounded.mjs');
+  const witness = () => {
+    const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+    const der = publicKey.export({ format: 'der', type: 'spki' });
+    return { privateKey, member: { publicKeyHex: der.toString('hex'), fingerprint: createHash('sha256')
+      .update('PALACO-BOOK1-CHECKPOINT-KEY-SHA256-V1\0').update(der).digest('hex') } };
+  };
+  const a = witness(), b = witness(), c = witness(), g = genesis();
+  const encoded = encode([a.member, b.member]), pin = digest(encoded);
+  assert.equal(pin, createHash('sha256').update('PALACO-BOOK1-WITNESS-ROSTER-SHA256-V1\0' + encoded).digest('hex'));
+  const keys = new Map([a,b,c].map(w => [w.member.fingerprint, w.privateKey]));
+  const signatures = decode(encoded).map(m => sign(null, Buffer.from(checkpoint(0, g.head, m.fingerprint, pin)),
+    keys.get(m.fingerprint)).toString('hex'));
+  assert.equal(verify('.', g.ledger, 0, g.head, encoded, pin, signatures).authorization, 'DENY');
+  const alternate = encode([a.member, c.member]);
+  assert.throws(() => verify('.', g.ledger, 0, g.head, alternate, pin, signatures), /Invalid roster-bound/);
+  const mixed = decode(alternate).map(m => sign(null, Buffer.from(checkpoint(0, g.head, m.fingerprint,
+    m.fingerprint === a.member.fingerprint ? pin : digest(alternate))), keys.get(m.fingerprint)).toString('hex'));
+  assert.throws(() => verify('.', g.ledger, 0, g.head, alternate, digest(alternate), mixed), /Invalid roster-bound/);
+  const old = decode(encoded).map(m => sign(null, Buffer.from(legacy(0, g.head, m.fingerprint)),
+    keys.get(m.fingerprint)).toString('hex'));
+  assert.throws(() => verify('.', g.ledger, 0, g.head, encoded, pin, old), /Invalid roster-bound/);
+  assert.throws(() => verify('.', g.ledger, 1, g.head, encoded, pin, signatures), /Invalid roster-bound/);
+});
+
+test('phase 212: malformed roster digest and signature accessors fail closed', async () => {
+  const { generateKeyPairSync, createHash } = await import('node:crypto');
+  const { createEvidenceLedger: genesis, encodeTrustedWitnessRoster: encode,
+    digestTrustedWitnessRoster: digest, encodeRosterBoundHistoricalCheckpoint: checkpoint,
+    verifyRosterBoundHistoricalCheckpoint: verify } = await import('../scripts/run-tests-bounded.mjs');
+  const member = () => {
+    const der = generateKeyPairSync('ed25519').publicKey.export({ format: 'der', type: 'spki' });
+    return { publicKeyHex: der.toString('hex'), fingerprint: createHash('sha256')
+      .update('PALACO-BOOK1-CHECKPOINT-KEY-SHA256-V1\0').update(der).digest('hex') };
+  };
+  const a = member(), encoded = encode([a, member()]), pin = digest(encoded), g = genesis();
+  assert.throws(() => checkpoint(0, g.head, a.fingerprint, 'A'.repeat(64)), /Invalid witness roster digest/);
+  let calls = 0;
+  const signatures = ['0'.repeat(128), '0'.repeat(128)];
+  Object.defineProperty(signatures, '0', { get() { calls++; return ''; } });
+  assert.throws(() => verify('.', g.ledger, 0, g.head, encoded, pin, signatures), /Invalid roster-bound/);
+  assert.equal(calls, 0);
+});
