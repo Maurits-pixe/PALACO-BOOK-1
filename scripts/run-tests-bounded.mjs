@@ -1983,6 +1983,59 @@ export function verifySignedHistoricalEvidenceCheckpoint(directory, ledger, coun
     integrity: 'VERIFIED', signature: 'VERIFIED', custody: 'UNVERIFIED', authorization: 'DENY' });
 }
 
+// The trust roster is supplied independently of the untrusted signatures.
+// Require every roster member to attest the identical checkpoint (2 to 8 keys).
+export function verifyHistoricalEvidenceWitnessQuorum(directory, ledger, count, head,
+  trustedRoster, signatures) {
+  const invalid = () => { throw new Error('Invalid historical checkpoint witness quorum'); };
+  if (isInventoryProxy(trustedRoster) || isInventoryProxy(signatures) ||
+      !isInventoryArray(trustedRoster) || !isInventoryArray(signatures) ||
+      trustedRoster.length < 2 || trustedRoster.length > 8 ||
+      signatures.length !== trustedRoster.length) invalid();
+  const pins = new IdentitySet();
+  const keys = new IdentitySet();
+  const snapshot = [];
+  function ownValue(record, name) {
+    if (!record || typeof record !== 'object' || isInventoryProxy(record)) invalid();
+    const descriptor = ownDescriptor(record, name);
+    if (!descriptor || !hasOwnInventoryProperty(descriptor, 'value')) invalid();
+    return descriptor.value;
+  }
+  for (let index = 0; index < trustedRoster.length; index++) {
+    const member = ownValue(trustedRoster, index);
+    const signature = ownValue(signatures, index);
+    const key = ownValue(member, 'publicKeyHex');
+    const fingerprint = ownValue(member, 'fingerprint');
+    if (typeof key !== 'string' || key.length !== 88 ||
+        !portableMatches(/^302a300506032b6570032100[0-9a-f]{64}$/, key) ||
+        typeof fingerprint !== 'string' || fingerprint.length !== 64 ||
+        !portableMatches(resourceDigestPattern, fingerprint) ||
+        typeof signature !== 'string' || signature.length !== 128 ||
+        !portableMatches(/^[0-9a-f]{128}$/, signature) ||
+        applyPredicate(setHas, pins, [fingerprint]) ||
+        applyPredicate(setHas, keys, [key])) invalid();
+    applyPredicate(setAdd, pins, [fingerprint]);
+    applyPredicate(setAdd, keys, [key]);
+    appendExecutionValue(snapshot, freezeSnapshot({ __proto__: null, key, fingerprint, signature }));
+  }
+  // Check all signatures before performing the potentially expensive ledger read.
+  for (let index = 0; index < snapshot.length; index++) {
+    const { key, fingerprint, signature } = snapshot[index];
+    const bytes = Buffer.from(key, 'hex');
+    const hash = createHash('sha256');
+    applyPredicate(resourceHashUpdate, hash, ['PALACO-BOOK1-CHECKPOINT-KEY-SHA256-V1\0', 'utf8']);
+    applyPredicate(resourceHashUpdate, hash, [bytes]);
+    if (applyPredicate(resourceHashDigest, hash, ['hex']) !== fingerprint) invalid();
+    const message = encodeHistoricalEvidenceCheckpoint(count, head, fingerprint);
+    const publicKey = createPublicKey({ key: bytes, format: 'der', type: 'spki' });
+    if (!verifySignature(null, Buffer.from(message, 'utf8'), publicKey, Buffer.from(signature, 'hex'))) invalid();
+  }
+  verifyHistoricalEvidenceLedger(directory, ledger, count, head);
+  return freezeSnapshot({ __proto__: null, count, head, witnesses: snapshot.length,
+    signatureQuorum: 'VERIFIED', independence: 'UNVERIFIED', custody: 'UNVERIFIED',
+    authorization: 'DENY' });
+}
+
 // All native execution evidence checks are mandatory and ordered.
 export function verifyNativeExecutionEvidence(transaction, root, directories, files, evidence) {
   verifyNativeScanResourceTransaction(transaction, evidence);
