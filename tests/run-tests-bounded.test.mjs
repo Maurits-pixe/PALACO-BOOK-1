@@ -4855,3 +4855,43 @@ test('phase 203: manifest export rejects incomplete captured identities', async 
   const evidence = execute(tx, '/root', () => []);
   assert.throws(() => encode(tx, evidence), /Incomplete test-tree filesystem manifest/);
 });
+
+test('phase 204: transaction commitment binds both digests and source under independent domain', async () => {
+  const { createHash } = await import('node:crypto');
+  const { createScanResourceTransaction: create, executeScanResourceTransaction: execute,
+    encodeScanResourceEnvelope: resource, digestScanResourceEnvelope: resourceDigest,
+    digestScanFilesystemManifest: filesystemDigest, encodeScanTransactionCommitment: encode,
+    digestScanTransactionCommitment: digest, verifyScanTransactionCommitment: verify } =
+    await import('../scripts/run-tests-bounded.mjs');
+  const scan = ino => {
+    const tx = create();
+    const evidence = execute(tx, '/root', () => [], null,
+      () => ({ dev: 1, ino, isDirectory: () => true, isSymbolicLink: () => false }));
+    return { tx, evidence };
+  };
+  const a = scan(1), b = scan(2), c = scan(1);
+  const expected = 'PALACO-BOOK1-TRANSACTION-V1\nsource=EXTERNAL_SCAN\nresource=' +
+    resourceDigest(resource(a.tx, a.evidence)) + '\nfilesystem=' +
+    filesystemDigest(a.tx, a.evidence) + '\n';
+  assert.equal(encode(a.tx, a.evidence), expected);
+  const reference = createHash('sha256')
+    .update('PALACO-BOOK1-TRANSACTION-SHA256-V1\0' + expected, 'utf8').digest('hex');
+  assert.equal(digest(a.tx, a.evidence), reference);
+  assert.equal(verify(a.tx, a.evidence, reference), true);
+  assert.throws(() => verify(b.tx, b.evidence, reference), /transaction digest mismatch/);
+  assert.throws(() => encode(a.tx, b.evidence), /transaction mismatch/);
+  // Identical content is deliberately not a unique transaction nonce.
+  assert.equal(digest(c.tx, c.evidence), reference);
+});
+
+test('phase 204: commitment rejects incomplete evidence and malformed reference digests', async () => {
+  const { createScanResourceTransaction: create, executeScanResourceTransaction: execute,
+    digestScanTransactionCommitment: digest, verifyScanTransactionCommitment: verify } =
+    await import('../scripts/run-tests-bounded.mjs');
+  const tx = create();
+  const evidence = execute(tx, '/root', () => []);
+  assert.throws(() => digest(tx, evidence), /Incomplete test-tree filesystem manifest/);
+  for (const invalid of ['a'.repeat(63), 'A'.repeat(64), 'g'.repeat(64), null]) {
+    assert.throws(() => verify(tx, evidence, invalid), /Invalid test-tree transaction digest/);
+  }
+});
