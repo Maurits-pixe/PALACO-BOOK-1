@@ -846,10 +846,10 @@ function snapshotPlanArray(values, limit, errorMessage) {
   return freezeSnapshot(snapshot);
 }
 
-function snapshotPlanStrings(values, limit, errorMessage) {
+function snapshotPlanStrings(values, limit, errorMessage, maxStringLength = 4095) {
   const snapshot = snapshotPlanArray(values, limit, errorMessage);
   for (let index = 0; index < snapshot.length; index++) {
-    if (typeof snapshot[index] !== 'string') throw new Error(errorMessage);
+    if (typeof snapshot[index] !== 'string' || snapshot[index].length > maxStringLength) throw new Error(errorMessage);
   }
   return snapshot;
 }
@@ -870,7 +870,7 @@ function snapshotMandatoryTestNames(planned) {
     const record = records[index];
     if (!record || typeof record !== 'object' || isInventoryProxy(record)) throw new Error(errorMessage);
     const slot = ownDescriptor(record, 'name');
-    if (!slot || !hasOwnInventoryProperty(slot, 'value') || typeof slot.value !== 'string' ||
+    if (!slot || !hasOwnInventoryProperty(slot, 'value') || typeof slot.value !== 'string' || slot.value.length > 255 ||
         !hasExecutionTestSuffix(slot.value)) throw new Error(errorMessage);
     validateTestTreeEntryName(slot.value, seen);
     defineInventoryProperty(names, index, {
@@ -891,11 +891,11 @@ function snapshotExecutionPlan(planned) {
     const nameSlot = ownDescriptor(record, 'name');
     const argsSlot = ownDescriptor(record, 'args');
     if (!nameSlot || !argsSlot || !hasOwnInventoryProperty(nameSlot, 'value') ||
-        !hasOwnInventoryProperty(argsSlot, 'value') || typeof nameSlot.value !== 'string' ||
+        !hasOwnInventoryProperty(argsSlot, 'value') || typeof nameSlot.value !== 'string' || nameSlot.value.length > 255 ||
         !hasExecutionTestSuffix(nameSlot.value)) throw new Error(errorMessage);
     const name = nameSlot.value;
     validateTestTreeEntryName(name, seen);
-    const args = snapshotPlanStrings(argsSlot.value, 4, errorMessage);
+    const args = snapshotPlanStrings(argsSlot.value, 4, errorMessage, 261);
     const canonical = canonicalTestArguments(name);
     if (args.length !== canonical.length) throw new Error(errorMessage);
     for (let arg = 0; arg < canonical.length; arg++) {
@@ -910,13 +910,15 @@ function snapshotExecutionPlan(planned) {
 }
 
 export function planTestFiles(filenames) {
-  const inventory = snapshotPlanStrings(filenames, 10000, 'Test filename inventory is unavailable');
+  const inventory = snapshotPlanStrings(filenames, 10000, 'Test filename inventory is unavailable', 255);
   const names = [];
+  const seen = new IdentitySet();
   let js = false;
   let ts = false;
   for (let index = 0; index < inventory.length; index++) {
     const name = inventory[index];
     if (!hasExecutionTestSuffix(name)) continue;
+    validateTestTreeEntryName(name, seen);
     if (isTypeScriptExecutionName(name)) ts = true;
     else js = true;
     appendExecutionValue(names, name);
@@ -1177,7 +1179,7 @@ export function hasUnpairedUtf16Surrogate(value) {
 
 export function validateTestTreeEntryName(name, seenNames) {
   // Reject names which can resolve differently on Windows or macOS.
-  if (typeof name !== 'string' || name.length === 0 ||
+  if (typeof name !== 'string' || name.length === 0 || name.length > 255 ||
       name === '.' || name === '..' || applyPredicate(executionStringIncludes, name, ['/']) ||
       applyPredicate(executionStringIncludes, name, ['\\']) || portableMatches(/[<>:"|?*]/, name) ||
       portableMatches(/[\x00-\x1f\x7f-\x9f]/, name) ||
