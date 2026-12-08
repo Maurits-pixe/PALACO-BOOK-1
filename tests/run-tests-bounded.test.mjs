@@ -5036,3 +5036,34 @@ test('phase 207: ledger anchors and canonical bounds fail closed', async () => {
   assert.throws(() => verify('.', g.ledger, 0, 'a'.repeat(64)), /Invalid historical/);
   assert.throws(() => verify('.', 'x'.repeat(210001), 0, g.head), /Invalid historical/);
 });
+
+test('phase 208: pinned Ed25519 checkpoint signature binds historical count and head', async () => {
+  const { generateKeyPairSync, sign, createHash } = await import('node:crypto');
+  const { createEvidenceLedger: genesis, encodeHistoricalEvidenceCheckpoint: encode,
+    verifySignedHistoricalEvidenceCheckpoint: verify } = await import('../scripts/run-tests-bounded.mjs');
+  const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+  const der = publicKey.export({ format: 'der', type: 'spki' });
+  const fingerprint = createHash('sha256').update('PALACO-BOOK1-CHECKPOINT-KEY-SHA256-V1\0').update(der).digest('hex');
+  const g = genesis();
+  const message = 'PALACO-BOOK1-CHECKPOINT-ED25519-V1\0count=0\nhead=' + g.head + '\nsigner=' + fingerprint + '\n';
+  assert.equal(encode(0, g.head, fingerprint), message);
+  const signature = sign(null, Buffer.from(message), privateKey).toString('hex');
+  const result = verify('.', g.ledger, 0, g.head, der.toString('hex'), fingerprint, signature);
+  assert.equal(result.signature, 'VERIFIED');
+  assert.equal(result.authorization, 'DENY');
+  assert.throws(() => verify('.', g.ledger, 1, g.head, der.toString('hex'), fingerprint, signature), /signature mismatch/);
+  assert.throws(() => verify('.', g.ledger, 0, g.head, der.toString('hex'), 'f'.repeat(64), signature), /signer mismatch/);
+  assert.throws(() => verify('.', g.ledger + '\n', 0, g.head, der.toString('hex'), fingerprint, signature), /Invalid historical evidence ledger/);
+  const altered = (signature[0] === '0' ? '1' : '0') + signature.slice(1);
+  assert.throws(() => verify('.', g.ledger, 0, g.head, der.toString('hex'), fingerprint, altered), /signature mismatch/);
+});
+
+test('phase 208: malformed keys and checkpoint values are rejected', async () => {
+  const { createEvidenceLedger: genesis, encodeHistoricalEvidenceCheckpoint: encode,
+    verifySignedHistoricalEvidenceCheckpoint: verify } = await import('../scripts/run-tests-bounded.mjs');
+  const g = genesis(), fingerprint = 'a'.repeat(64);
+  assert.throws(() => encode(-0, g.head, fingerprint), /Invalid historical/);
+  assert.throws(() => encode(1001, g.head, fingerprint), /Invalid historical/);
+  assert.throws(() => encode(0, fingerprint, fingerprint), /Invalid historical/);
+  assert.throws(() => verify('.', g.ledger, 0, g.head, 'a'.repeat(88), fingerprint, '0'.repeat(128)), /key or signature/);
+});
