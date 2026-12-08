@@ -2689,6 +2689,45 @@ export function decodeGovernanceReviewEnvelope(encoded) {
     authorization: 'DENY' });
 }
 
+// A detached digest proves integrity against its supplied anchor, not provenance.
+export function digestGovernanceReviewEnvelope(encoded) {
+  decodeGovernanceReviewEnvelope(encoded);
+  const hash = createHash('sha256');
+  applyPredicate(resourceHashUpdate, hash, ['PALACO-BOOK1-GOVERNANCE-REVIEW-SHA256-V1\0', 'utf8']);
+  applyPredicate(resourceHashUpdate, hash, [encoded, 'utf8']);
+  return applyPredicate(resourceHashDigest, hash, ['hex']);
+}
+
+export function verifyGovernanceReviewCommitment(encoded, expectedDigest) {
+  if (typeof expectedDigest !== 'string' || expectedDigest.length !== 64 ||
+      !portableMatches(resourceDigestPattern, expectedDigest) ||
+      digestGovernanceReviewEnvelope(encoded) !== expectedDigest) {
+    throw new Error('Governance review commitment mismatch');
+  }
+  const review = decodeGovernanceReviewEnvelope(encoded);
+  return freezeSnapshot({ __proto__: null, ...review, digest: expectedDigest,
+    integrity: 'VERIFIED_AGAINST_SUPPLIED_DIGEST', sourceEvidence: 'UNVERIFIED',
+    custody: 'UNVERIFIED', authorization: 'DENY' });
+}
+
+// Reproduce the review from source inputs and compare the entire canonical envelope.
+// This rechecks a current observation, not custody of a past observation.
+export function reverifyGovernanceReviewCommitment(encoded, expectedDigest,
+  directory, previous, expectedPreviousDigest, left, right, trustedNow,
+  timePublicKeyHex, leftOutgoing, leftIncoming, rightOutgoing, rightIncoming,
+  selectedNextDigest, trustedChallenge, recoveryPublicKeyHex, expectedRecoveryFingerprint, recoverySignature) {
+  const detached = verifyGovernanceReviewCommitment(encoded, expectedDigest);
+  const live = reviewSovereignGovernance(directory, previous, expectedPreviousDigest,
+    left, right, trustedNow, timePublicKeyHex, leftOutgoing, leftIncoming, rightOutgoing, rightIncoming,
+    selectedNextDigest, trustedChallenge, recoveryPublicKeyHex, expectedRecoveryFingerprint, recoverySignature);
+  if (encodeGovernanceReviewEnvelope(live) !== encoded) {
+    throw new Error('Governance review source reproduction mismatch');
+  }
+  return freezeSnapshot({ __proto__: null, ...detached, sourceEvidence: 'REVERIFIED',
+    observation: 'REPRODUCED', custody: 'UNVERIFIED', independence: 'UNVERIFIED',
+    recoveryExecution: 'BLOCKED', authorization: 'DENY' });
+}
+
 // All native execution evidence checks are mandatory and ordered.
 export function verifyNativeExecutionEvidence(transaction, root, directories, files, evidence) {
   verifyNativeScanResourceTransaction(transaction, evidence);
