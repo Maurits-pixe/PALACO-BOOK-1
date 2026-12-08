@@ -570,6 +570,8 @@ export function captureDependencyManifestIdentities(inspect) {
 const MAX_BASELINE_RECORD_CHECKS = 2_000_000;
 // Only main's unexposed copies qualify. Object.freeze(Map) is not sufficient.
 const privateRunnerBaselines = new WeakSet();
+const privateNativeScanEvidence = new WeakSet();
+const privateExternalScanEvidence = new WeakSet();
 const privateBaselineAdd = WeakSet.prototype.add;
 const privateBaselineHas = WeakSet.prototype.has;
 function sealRunnerBaseline(identities) {
@@ -1490,6 +1492,18 @@ export function verifyScanResourceEvidence(evidence) {
   return true;
 }
 
+// Membership authenticates object identity within this module instance only.
+export function verifyScanResourceEvidenceCustody(evidence) {
+  verifyScanResourceEvidence(evidence);
+  if (applyPredicate(privateBaselineHas, privateNativeScanEvidence, [evidence])) {
+    return 'NATIVE_SCAN';
+  }
+  if (applyPredicate(privateBaselineHas, privateExternalScanEvidence, [evidence])) {
+    return 'EXTERNAL_SCAN';
+  }
+  throw new Error('Unregistered test-tree resource evidence');
+}
+
 function scanNestedFilesystemTests(
   root, readEntries, inspectFile, inspectDirectory, onDirectory, onFile
 ) {
@@ -1609,6 +1623,7 @@ function scanNestedFilesystemTests(
   const evidence = freezeSnapshot({ __proto__: null, entries: entryBudget.evidence(),
     descriptorChecks: descriptorBudget.evidence(), pathUnits: pathBudget.evidence() });
   verifyScanResourceEvidence(evidence);
+  applyPredicate(privateBaselineAdd, privateEnumeration ? privateNativeScanEvidence : privateExternalScanEvidence, [evidence]);
   return evidence;
 }
 
