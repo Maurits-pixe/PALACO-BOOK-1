@@ -2414,6 +2414,31 @@ export function verifyMonotonicGovernanceAdvance(directory, previous, expectedPr
     continuity: 'VERIFIED', freshness: verified.freshness, authorization: 'DENY' });
 }
 
+// Compare independently verified sibling advances; never select a winning branch.
+export function compareVerifiedGovernanceAdvances(directory, previous, expectedPreviousDigest,
+  left, right, trustedNow, timePublicKeyHex, leftOutgoing, leftIncoming, rightOutgoing, rightIncoming) {
+  const a = verifyMonotonicGovernanceAdvance(directory, previous, expectedPreviousDigest,
+    left, trustedNow, timePublicKeyHex, leftOutgoing, leftIncoming);
+  const b = verifyMonotonicGovernanceAdvance(directory, previous, expectedPreviousDigest,
+    right, trustedNow, timePublicKeyHex, rightOutgoing, rightIncoming);
+  if (a.previousDigest !== b.previousDigest || a.generation !== b.generation) {
+    throw new Error('Incomparable verified governance advances');
+  }
+  const first = a.digest < b.digest ? a.digest : b.digest;
+  const second = a.digest < b.digest ? b.digest : a.digest;
+  const conflict = first !== second;
+  const hash = createHash('sha256');
+  applyPredicate(resourceHashUpdate, hash, ['PALACO-BOOK1-GOVERNANCE-COMPARISON-SHA256-V1\0', 'utf8']);
+  applyPredicate(resourceHashUpdate, hash, ['previous=' + a.previousDigest +
+    '\ngeneration=' + a.generation + '\nfirst=' + first + '\nsecond=' + second + '\n', 'utf8']);
+  const comparisonDigest = applyPredicate(resourceHashDigest, hash, ['hex']);
+  return freezeSnapshot({ __proto__: null, previousDigest: a.previousDigest,
+    generation: a.generation, firstDigest: first, secondDigest: second,
+    comparisonDigest, verdict: conflict ? 'SPLIT_VIEW' : 'MATCH',
+    disposition: conflict ? 'QUARANTINE_REQUIRED' : 'NO_CONFLICT_OBSERVED',
+    independence: 'UNVERIFIED', authorization: 'DENY' });
+}
+
 // All native execution evidence checks are mandatory and ordered.
 export function verifyNativeExecutionEvidence(transaction, root, directories, files, evidence) {
   verifyNativeScanResourceTransaction(transaction, evidence);
