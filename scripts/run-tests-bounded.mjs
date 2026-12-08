@@ -8,7 +8,7 @@ import { resolve, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { types as utilTypes } from 'node:util';
 import { createHash, createPublicKey, verify as verifySignature } from 'node:crypto';
-import { openSync, closeSync, fsyncSync, fstatSync, readSync, linkSync, constants as fsConstants } from 'node:fs';
+import { openSync, closeSync, fsyncSync, fstatSync, readSync, linkSync, renameSync, unlinkSync, constants as fsConstants } from 'node:fs';
 
 // Pin the intrinsic invocation operation before metadata callbacks execute.
 const applyPredicate = Reflect.apply;
@@ -2437,6 +2437,103 @@ export function compareVerifiedGovernanceAdvances(directory, previous, expectedP
     comparisonDigest, verdict: conflict ? 'SPLIT_VIEW' : 'MATCH',
     disposition: conflict ? 'QUARANTINE_REQUIRED' : 'NO_CONFLICT_OBSERVED',
     independence: 'UNVERIFIED', authorization: 'DENY' });
+}
+
+// Trusted local directory, cooperating writers only. A crash may leave a lock;
+// never remove a stale lock automatically. The head is a digest anchor, not authority.
+function readGovernanceHead(root) {
+  if (typeof fsConstants.O_NOFOLLOW !== 'number' || typeof fsConstants.O_NONBLOCK !== 'number') {
+    throw new Error('Safe governance head opening unavailable');
+  }
+  const fd = openSync(join(root, 'governance.head'), fsConstants.O_RDONLY |
+    fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.size !== 65) throw new Error('Invalid stored governance head');
+    const bytes = Buffer.alloc(66);
+    let used = 0;
+    while (used < bytes.length) {
+      const n = readSync(fd, bytes, used, bytes.length - used, null);
+      if (n === 0) break;
+      used += n;
+    }
+    const after = fstatSync(fd);
+    if (used !== 65 || after.size !== stat.size || after.mtimeMs !== stat.mtimeMs ||
+        after.ctimeMs !== stat.ctimeMs) throw new Error('Invalid stored governance head');
+    const text = bytes.subarray(0, used).toString('latin1');
+    if (!portableMatches(/^[0-9a-f]{64}\n$/, text)) throw new Error('Invalid stored governance head');
+    return applyPredicate(executionStringSlice, text, [0, 64]);
+  } finally { closeSync(fd); }
+}
+
+function syncGovernanceDirectory(root) {
+  const fd = openSync(root, 'r');
+  try { fsyncSync(fd); } finally { closeSync(fd); }
+}
+
+function publishGovernanceHead(root, digest, initialize) {
+  const staging = mkdtempSync(join(root, '.palaco-governance-'));
+  const temporary = join(staging, 'head');
+  try {
+    const fd = openSync(temporary, 'wx', 0o600);
+    try {
+      writeFileSync(fd, digest + '\n', 'utf8');
+      fsyncSync(fd);
+    } finally { closeSync(fd); }
+    const target = join(root, 'governance.head');
+    if (initialize) linkSync(temporary, target);
+    else renameSync(temporary, target);
+    syncGovernanceDirectory(root);
+  } finally { rmSync(staging, { recursive: true, force: true }); }
+}
+
+function withGovernanceWriter(root, operation) {
+  const lock = join(root, 'governance.lock');
+  const fd = openSync(lock, 'wx', 0o600);
+  try {
+    fsyncSync(fd);
+    syncGovernanceDirectory(root);
+    return operation();
+  } finally {
+    closeSync(fd);
+    unlinkSync(lock);
+    syncGovernanceDirectory(root);
+  }
+}
+
+export function initializeGovernanceHead(directory, trustedInitialDigest) {
+  if (typeof trustedInitialDigest !== 'string' || trustedInitialDigest.length !== 64 ||
+      !portableMatches(resourceDigestPattern, trustedInitialDigest)) {
+    throw new Error('Invalid initial governance anchor');
+  }
+  const root = realpathSync(directory);
+  return withGovernanceWriter(root, () => {
+    publishGovernanceHead(root, trustedInitialDigest, true);
+    return freezeSnapshot({ __proto__: null, digest: trustedInitialDigest, authorization: 'DENY' });
+  });
+}
+
+export function readGovernanceAnchor(directory) {
+  return readGovernanceHead(realpathSync(directory));
+}
+
+export function compareAndSwapGovernanceHead(directory, previous, expectedPreviousDigest,
+  next, trustedNow, timePublicKeyHex, outgoingSignatures, incomingSignatures) {
+  const root = realpathSync(directory);
+  return withGovernanceWriter(root, () => {
+    if (readGovernanceHead(root) !== expectedPreviousDigest) {
+      throw new Error('Stored governance anchor mismatch');
+    }
+    const verified = verifyMonotonicGovernanceAdvance(root, previous, expectedPreviousDigest,
+      next, trustedNow, timePublicKeyHex, outgoingSignatures, incomingSignatures);
+    if (readGovernanceHead(root) !== expectedPreviousDigest) {
+      throw new Error('Stored governance anchor mismatch');
+    }
+    publishGovernanceHead(root, verified.digest, false);
+    return freezeSnapshot({ __proto__: null, previousDigest: verified.previousDigest,
+      digest: verified.digest, generation: verified.generation, storage: 'PUBLISHED',
+      continuity: verified.continuity, authorization: 'DENY' });
+  });
 }
 
 // All native execution evidence checks are mandatory and ordered.
