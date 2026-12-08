@@ -4086,3 +4086,52 @@ test('metadata consumers reject duplicate planned names before inspection', () =
   assert.throws(() => validateTestFileTypes(planned, inspect), /Invalid or duplicate/);
   assert.equal(calls, 0);
 });
+
+test('execution inventory ignores replaced array pipeline methods and JSON serialization', () => {
+  const names = ['beta.test.ts', 'alpha.test.mjs'];
+  const tracked = ['tests/beta.test.ts', 'tests/alpha.test.mjs'];
+  const methods = ['filter', 'sort', 'some', 'map', 'push'];
+  const originals = methods.map(key => Array.prototype[key]);
+  const stringify = JSON.stringify;
+  let calls = 0;
+  let planned;
+  try {
+    for (const key of methods) Array.prototype[key] = () => { calls++; throw new Error('unexpected array method'); };
+    JSON.stringify = () => { calls++; throw new Error('unexpected serialization'); };
+    planned = planTestFiles(names);
+    validateTestInventorySnapshot(planned, names, tracked);
+  } finally {
+    for (let index = 0; index < methods.length; index++) Array.prototype[methods[index]] = originals[index];
+    JSON.stringify = stringify;
+  }
+  assert.equal(calls, 0);
+  assert.deepEqual(planned.map(item => item.name), ['alpha.test.mjs', 'beta.test.ts']);
+});
+
+test('execution argument reconstruction ignores replaced suffix method', () => {
+  const original = String.prototype.endsWith;
+  let calls = 0;
+  let planned;
+  try {
+    String.prototype.endsWith = () => { calls++; return false; };
+    planned = planTestFiles(['alpha.test.mjs', 'beta.test.ts']);
+  } finally {
+    String.prototype.endsWith = original;
+  }
+  assert.equal(calls, 0);
+  assert.deepEqual(planned[1].args, ['--import', 'tsx', '--test', 'tests/beta.test.ts']);
+});
+
+test('execution planner uses captured regular expression execution', () => {
+  const original = RegExp.prototype.exec;
+  let calls = 0;
+  let planned;
+  try {
+    RegExp.prototype.exec = () => { calls++; return null; };
+    planned = planTestFiles(['ignore.txt', 'alpha.test.mjs', 'beta.test.ts']);
+  } finally {
+    RegExp.prototype.exec = original;
+  }
+  assert.equal(calls, 0);
+  assert.deepEqual(planned.map(item => item.name), ['alpha.test.mjs', 'beta.test.ts']);
+});
