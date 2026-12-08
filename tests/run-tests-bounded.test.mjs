@@ -5697,3 +5697,52 @@ test('phase 220: sovereign review binds verified siblings and independent recove
     assert.throws(() => run(), /Invalid recovery attestation/);
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });
+
+test('phase 221: canonical review envelope derives verdict and does not claim source custody', async () => {
+  const { createHash } = await import('node:crypto');
+  const { encodeGovernanceReviewEnvelope: encode, decodeGovernanceReviewEnvelope: decode } =
+    await import('../scripts/run-tests-bounded.mjs');
+  const previousDigest = 'a'.repeat(64), firstDigest = 'b'.repeat(64), secondDigest = 'c'.repeat(64);
+  const comparisonDigest = createHash('sha256')
+    .update('PALACO-BOOK1-GOVERNANCE-COMPARISON-SHA256-V1\0previous=' + previousDigest +
+      '\ngeneration=2\nfirst=' + firstDigest + '\nsecond=' + secondDigest + '\n').digest('hex');
+  const review = { generation: 2, previousDigest, firstDigest, secondDigest, comparisonDigest,
+    selectedNextDigest: firstDigest, observedDigest: previousDigest, lockPresent: true,
+    authorization: 'ALLOW', sourceEvidence: 'VERIFIED', comparisonVerdict: 'MATCH' };
+  const encoded = encode(review), result = decode(encoded);
+  assert.equal(encode(result), encoded);
+  assert.equal(result.comparisonVerdict, 'SPLIT_VIEW');
+  assert.equal(result.recoveryDisposition, 'PREVIOUS_HEAD');
+  assert.equal(result.disposition, 'QUARANTINE_REQUIRED');
+  assert.equal(result.sourceEvidence, 'UNVERIFIED');
+  assert.equal(result.custody, 'UNVERIFIED');
+  assert.equal(result.authorization, 'DENY');
+  assert.ok(Object.isFrozen(result));
+  assert.equal(Object.getPrototypeOf(result), null);
+  assert.throws(() => encode({ ...review, comparisonDigest: 'd'.repeat(64) }), /Invalid governance review envelope/);
+  assert.throws(() => encode({ ...review, selectedNextDigest: 'd'.repeat(64) }), /Invalid governance review envelope/);
+  assert.throws(() => encode({ ...review, firstDigest: secondDigest, secondDigest: firstDigest }), /Invalid governance review envelope/);
+  assert.throws(() => decode(encoded + '\n'), /Invalid governance review envelope/);
+  assert.throws(() => decode(encoded.replace('generation=2', 'generation=02')), /Invalid governance review envelope/);
+  assert.throws(() => decode(encoded.replace('lock=1', 'lock=true')), /Invalid governance review envelope/);
+});
+
+test('phase 221: matching states still require review and malformed descriptors fail closed', async () => {
+  const { createHash } = await import('node:crypto');
+  const { encodeGovernanceReviewEnvelope: encode, decodeGovernanceReviewEnvelope: decode } =
+    await import('../scripts/run-tests-bounded.mjs');
+  const previousDigest = 'a'.repeat(64), firstDigest = 'b'.repeat(64);
+  const comparisonDigest = createHash('sha256')
+    .update('PALACO-BOOK1-GOVERNANCE-COMPARISON-SHA256-V1\0previous=' + previousDigest +
+      '\ngeneration=2\nfirst=' + firstDigest + '\nsecond=' + firstDigest + '\n').digest('hex');
+  const review = { generation: 2, previousDigest, firstDigest, secondDigest: firstDigest, comparisonDigest,
+    selectedNextDigest: firstDigest, observedDigest: firstDigest, lockPresent: false };
+  assert.equal(decode(encode(review)).disposition, 'REVIEW_REQUIRED');
+  assert.equal(decode(encode({ ...review, observedDigest: 'c'.repeat(64) })).disposition, 'QUARANTINE_REQUIRED');
+  let calls = 0;
+  const accessor = { ...review, get generation() { calls++; return 2; } };
+  assert.throws(() => encode(accessor), /Invalid governance review envelope/);
+  assert.throws(() => encode(new Proxy(review, { getOwnPropertyDescriptor() { calls++; return undefined; } })), /Invalid governance review envelope/);
+  assert.equal(calls, 0);
+  assert.throws(() => decode('x'.repeat(601)), /Invalid governance review envelope/);
+});
