@@ -5571,3 +5571,66 @@ test('phase 218: governance head rejects malformed content and symbolic links', 
     assert.throws(() => read(directory), /ELOOP/);
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });
+
+test('phase 219: recovery attestation binds observed head, lock and independent challenge', async () => {
+  const { mkdtempSync, rmSync, writeFileSync, existsSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { generateKeyPairSync, sign, createHash } = await import('node:crypto');
+  const { initializeGovernanceHead: initialize, observeGovernanceRecovery: observe,
+    encodeGovernanceRecoveryAttestation: encode, verifyGovernanceRecoveryAttestation: verify } =
+    await import('../scripts/run-tests-bounded.mjs');
+  const directory = mkdtempSync(join(tmpdir(), 'palaco-recovery-test-'));
+  try {
+    const previous = 'a'.repeat(64), next = 'b'.repeat(64), challenge = 'c'.repeat(64);
+    const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+    const der = publicKey.export({ format: 'der', type: 'spki' });
+    const pin = createHash('sha256').update('PALACO-BOOK1-CHECKPOINT-KEY-SHA256-V1\0').update(der).digest('hex');
+    initialize(directory, previous);
+    const lock = join(directory, 'governance.lock');
+    writeFileSync(lock, '', { flag: 'wx' });
+    const message = encode(previous, next, previous, true, challenge, pin);
+    const signature = sign(null, Buffer.from(message), privateKey).toString('hex');
+    const run = (nonce = challenge, fingerprint = pin, sig = signature) =>
+      verify(directory, previous, next, nonce, der.toString('hex'), fingerprint, sig);
+    const result = run();
+    assert.equal(result.disposition, 'PREVIOUS_HEAD');
+    assert.equal(result.signature, 'VERIFIED');
+    assert.equal(result.writerDeath, 'UNVERIFIED');
+    assert.equal(result.recoveryExecution, 'BLOCKED');
+    assert.equal(result.authorization, 'DENY');
+    assert.ok(existsSync(lock));
+    assert.throws(() => run('d'.repeat(64)), /Invalid recovery attestation/);
+    assert.throws(() => run(challenge, 'd'.repeat(64)), /Invalid recovery attestation/);
+    rmSync(lock);
+    assert.throws(() => run(), /Invalid recovery attestation/);
+    writeFileSync(join(directory, 'governance.head'), next + '\n');
+    assert.equal(observe(directory, previous, next).disposition, 'NEXT_HEAD');
+    const nextSig = sign(null, Buffer.from(encode(previous, next, next, false, challenge, pin)), privateKey).toString('hex');
+    assert.equal(run(challenge, pin, nextSig).disposition, 'NEXT_HEAD');
+    assert.throws(() => run(), /Invalid recovery attestation/);
+    writeFileSync(join(directory, 'governance.head'), 'e'.repeat(64) + '\n');
+    assert.equal(observe(directory, previous, next).disposition, 'UNEXPECTED_HEAD');
+  } finally { rmSync(directory, { recursive: true, force: true }); }
+});
+
+test('phase 219: recovery rejects malformed locks and invalid anchors', async () => {
+  const { mkdtempSync, rmSync, writeFileSync, symlinkSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { initializeGovernanceHead: initialize, observeGovernanceRecovery: observe,
+    encodeGovernanceRecoveryAttestation: encode } = await import('../scripts/run-tests-bounded.mjs');
+  const directory = mkdtempSync(join(tmpdir(), 'palaco-recovery-lock-'));
+  try {
+    const a = 'a'.repeat(64), b = 'b'.repeat(64);
+    initialize(directory, a);
+    assert.throws(() => observe(directory, a, a), /Invalid governance recovery anchors/);
+    assert.throws(() => encode(a, b, a, 1, a, b), /Invalid recovery attestation/);
+    const lock = join(directory, 'governance.lock');
+    writeFileSync(lock, 'unexpected');
+    assert.throws(() => observe(directory, a, b), /Invalid governance recovery lock/);
+    rmSync(lock);
+    symlinkSync(join(directory, 'governance.head'), lock);
+    assert.throws(() => observe(directory, a, b), /Invalid governance recovery lock/);
+  } finally { rmSync(directory, { recursive: true, force: true }); }
+});
