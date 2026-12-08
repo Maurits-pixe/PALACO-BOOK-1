@@ -1755,6 +1755,57 @@ export function verifyScanTransactionCommitment(transaction, evidence, expectedD
   return true;
 }
 
+// Detached verification never consults or registers private scanner custody.
+export function verifyDetachedScanEvidence(envelope, manifest, commitment, expectedDigest) {
+  const invalid = () => { throw new Error('Invalid detached test-tree evidence'); };
+  const evidence = decodeScanResourceEnvelope(envelope);
+  if (typeof manifest !== 'string' || manifest.length > 4600000 ||
+      typeof commitment !== 'string' || commitment.length > 256 ||
+      typeof expectedDigest !== 'string' || expectedDigest.length !== 64 ||
+      !portableMatches(resourceDigestPattern, expectedDigest)) invalid();
+  const header = applyPredicate(executionRegExpExec, /^PALACO-BOOK1-FILESYSTEM-V1\ncount=([1-9][0-9]{0,4})\n/, [manifest]);
+  if (!header || +header[1] !== evidence.entries.used + 1) invalid();
+  const linePattern = /([DF]):([1-9][0-9]{0,3}):/y;
+  const tailPattern = /:(0|[1-9][0-9]{0,15}):([1-9][0-9]{0,15}):([1-])\n/y;
+  let offset = header[0].length, units = 0, previous = null;
+  let directories = 0;
+  for (let index = 0; index < +header[1]; index++) {
+    linePattern.lastIndex = offset;
+    const prefix = applyPredicate(executionRegExpExec, linePattern, [manifest]);
+    if (!prefix) invalid();
+    const length = +prefix[2];
+    const start = linePattern.lastIndex;
+    const path = applyPredicate(executionStringSlice, manifest, [start, start + length]);
+    if (path.length !== length || (previous !== null && path <= previous)) invalid();
+    validateTestTreePathLength(path);
+    previous = path;
+    units += length;
+    if (units > MAX_INVENTORY_CODE_UNITS) invalid();
+    tailPattern.lastIndex = start + length;
+    const tail = applyPredicate(executionRegExpExec, tailPattern, [manifest]);
+    if (!tail || !isSafeIdentityInteger(+tail[1]) || !isSafeIdentityInteger(+tail[2]) ||
+        tail[3] !== (prefix[1] === 'D' ? '-' : '1')) invalid();
+    if (prefix[1] === 'D') directories++;
+    offset = tailPattern.lastIndex;
+  }
+  if (offset !== manifest.length || units !== evidence.pathUnits.used || directories === 0) invalid();
+  const sourceMatch = applyPredicate(executionRegExpExec,
+    /^PALACO-BOOK1-TRANSACTION-V1\nsource=(NATIVE_SCAN|EXTERNAL_SCAN)\nresource=([0-9a-f]{64})\nfilesystem=([0-9a-f]{64})\n$/, [commitment]);
+  if (!sourceMatch || sourceMatch[0] !== commitment ||
+      (sourceMatch[1] === 'NATIVE_SCAN' && evidence.descriptorChecks.used !== 0)) invalid();
+  const hashText = (domain, value) => {
+    const hash = createHash('sha256');
+    applyPredicate(resourceHashUpdate, hash, [domain, 'utf8']);
+    applyPredicate(resourceHashUpdate, hash, [value, 'utf8']);
+    return applyPredicate(resourceHashDigest, hash, ['hex']);
+  };
+  if (digestScanResourceEnvelope(envelope) !== sourceMatch[2] ||
+      hashText('PALACO-BOOK1-FILESYSTEM-SHA256-V1\0', manifest) !== sourceMatch[3] ||
+      hashText('PALACO-BOOK1-TRANSACTION-SHA256-V1\0', commitment) !== expectedDigest) invalid();
+  return freezeSnapshot({ __proto__: null, integrity: 'VERIFIED', claimedSource: sourceMatch[1],
+    custody: 'UNVERIFIED', authorization: 'DENY' });
+}
+
 // All native execution evidence checks are mandatory and ordered.
 export function verifyNativeExecutionEvidence(transaction, root, directories, files, evidence) {
   verifyNativeScanResourceTransaction(transaction, evidence);
