@@ -5344,3 +5344,52 @@ test('phase 214: succession encoding rejects malformed generations and roles', a
   assert.throws(() => encode(1, a, b, a, b, 'UNKNOWN', a), /Invalid witness succession/);
   assert.throws(() => encode(1, a, b, a, b, 'INCOMING', 'A'.repeat(64)), /Invalid witness succession/);
 });
+
+test('phase 215: signed freshness binds governance and rejects expired or future checkpoints', async () => {
+  const { generateKeyPairSync, sign, createHash } = await import('node:crypto');
+  const { createEvidenceLedger: genesis, encodeTrustedWitnessRoster: roster,
+    decodeTrustedWitnessRoster: decode, digestTrustedWitnessRoster: rosterDigest,
+    encodeWitnessRevocations: rev, digestWitnessRevocations: revDigest,
+    encodeRosterBoundHistoricalCheckpoint: checkpoint, encodeCheckpointFreshness: freshness,
+    verifyFreshHistoricalCheckpoint: verify } = await import('../scripts/run-tests-bounded.mjs');
+  const keys = new Map();
+  const witness = () => {
+    const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+    const der = publicKey.export({ format: 'der', type: 'spki' });
+    const fingerprint = createHash('sha256').update('PALACO-BOOK1-CHECKPOINT-KEY-SHA256-V1\0').update(der).digest('hex');
+    keys.set(fingerprint, privateKey);
+    return { publicKeyHex: der.toString('hex'), fingerprint };
+  };
+  const a = witness(), b = witness(), t = witness(), g = genesis();
+  const encoded = roster([a,b]), pin = rosterDigest(encoded), revoked = rev([]), rp = revDigest(revoked);
+  const signatures = decode(encoded).map(m => sign(null, Buffer.from(checkpoint(0, g.head, m.fingerprint, pin)),
+    keys.get(m.fingerprint)).toString('hex'));
+  const timeSign = (who, r = rp) => sign(null, Buffer.from(freshness(2, 0, g.head, pin, r, 1000, 1300, who.fingerprint)),
+    keys.get(who.fingerprint)).toString('hex');
+  const sig = timeSign(t);
+  const run = (now, who = t, signature = sig, generation = 2, encodedRev = revoked, revPin = rp) =>
+    verify('.', g.ledger, 0, g.head, generation, encoded, pin, signatures, encodedRev, revPin,
+      1000, 1300, now, who.publicKeyHex, who.fingerprint, signature);
+  const result = run(1000);
+  assert.equal(result.freshness, 'VERIFIED_AGAINST_SUPPLIED_TIME');
+  assert.equal(result.authorization, 'DENY');
+  assert.equal(run(1299).generation, 2);
+  assert.throws(() => run(999), /Invalid checkpoint freshness/);
+  assert.throws(() => run(1300), /Invalid checkpoint freshness/);
+  assert.throws(() => run(1100, t, sig, 3), /Invalid checkpoint freshness/);
+  assert.throws(() => run(1100, a, timeSign(a)), /Invalid checkpoint freshness/);
+  const revokedTime = rev([t.fingerprint]), revokedPin = revDigest(revokedTime);
+  assert.throws(() => run(1100, t, timeSign(t, revokedPin), 2, revokedTime, revokedPin), /Invalid checkpoint freshness/);
+  assert.throws(() => run(1100, t, sig, 2, revokedTime, revokedPin), /Invalid checkpoint freshness/);
+});
+
+test('phase 215: freshness encoding requires bounded integer timestamps', async () => {
+  const { createEvidenceLedger: genesis, encodeCheckpointFreshness: encode } =
+    await import('../scripts/run-tests-bounded.mjs');
+  const g = genesis(), pin = 'a'.repeat(64);
+  assert.throws(() => encode(1, 0, g.head, pin, pin, 1000, 2801, pin), /Invalid checkpoint freshness/);
+  assert.throws(() => encode(1, 0, g.head, pin, pin, 1000, 1000, pin), /Invalid checkpoint freshness/);
+  assert.throws(() => encode(1, 0, g.head, pin, pin, 1000.5, 1200, pin), /Invalid checkpoint freshness/);
+  assert.throws(() => encode(0, 0, g.head, pin, pin, 1000, 1200, pin), /Invalid checkpoint freshness/);
+  assert.ok(encode(1, 0, g.head, pin, pin, 1000, 2800, pin).includes('expiresAt=2800'));
+});
