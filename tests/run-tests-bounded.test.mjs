@@ -4641,3 +4641,30 @@ test('phase 196: native transaction gate is exercised by fixed real filesystem p
   assert.deepEqual(samples.map(sample => sample.files), [100, 1000, 4000]);
   assert.ok(samples.every(sample => sample.directories === 1));
 });
+
+test('phase 197: independent native resource reconciliation checks counts and path units', async () => {
+  const { reconcileNativeInventoryResources: reconcile } = await import('../scripts/run-tests-bounded.mjs');
+  const record = values => Object.freeze(Object.assign(Object.create(null), values));
+  const counter = (limit, used) => record({ limit, used, remaining: limit - used });
+  const evidence = record({ entries: counter(10000, 2),
+    descriptorChecks: counter(2000000, 0), pathUnits: counter(4000000, 24) });
+  const directories = new Map([['/root', null], ['/root/a', null]]);
+  const files = new Map([['/root/a.json', null]]);
+  assert.equal(reconcile('/root', directories, files, evidence), true);
+  assert.throws(() => reconcile('/root', directories, new Map(), evidence), /resource mismatch/);
+  assert.throws(() => reconcile('/root', directories, new Map([['/root/longer.json', null]]), evidence), /resource mismatch/);
+  assert.throws(() => reconcile('/root', new Map([['/fake', null], ['/root/a', null]]), files, evidence), /resource mismatch/);
+  assert.throws(() => reconcile('/root', directories, files,
+    record({ ...evidence, descriptorChecks: counter(2000000, 1) })), /resource mismatch/);
+});
+
+test('phase 197: equal-length cross-kind path collisions cannot satisfy native reconciliation', async () => {
+  const { reconcileNativeInventoryResources: reconcile } = await import('../scripts/run-tests-bounded.mjs');
+  const record = values => Object.freeze(Object.assign(Object.create(null), values));
+  const counter = (limit, used) => record({ limit, used, remaining: limit - used });
+  const evidence = record({ entries: counter(10000, 2),
+    descriptorChecks: counter(2000000, 0), pathUnits: counter(4000000, 19) });
+  const directories = new Map([['/root', null], ['/root/a', null]]);
+  assert.equal(reconcile('/root', directories, new Map([['/root/b', null]]), evidence), true);
+  assert.throws(() => reconcile('/root', directories, new Map([['/root/a', null]]), evidence), /resource mismatch/);
+});
