@@ -1178,10 +1178,7 @@ function checkTestInventory(
       recordCapturedTestTreeDirectoryIdentity(scannedDirectories, directory, identity),
     (path, _metadata, identity) =>
       recordCapturedTestTreeFileIdentity(scannedFiles, path, identity));
-  verifyNativeScanResourceTransaction(transaction, evidence);
-  reconcileNativeInventoryResources(scanRoot, scannedDirectories, scannedFiles, evidence);
-  verifyScanFilesystemIdentities(transaction, evidence, scannedDirectories, scannedFiles);
-  verifyUniqueTestTreeInodes(scannedDirectories, scannedFiles);
+  verifyNativeExecutionEvidence(transaction, scanRoot, scannedDirectories, scannedFiles, evidence);
   if (pinnedDirectories) {
     verifyTestTreeDirectoryIdentities(pinnedDirectories, scannedDirectories);
   }
@@ -1631,6 +1628,17 @@ export function verifyScanFilesystemIdentities(transaction, evidence, directorie
   return true;
 }
 
+// All native execution evidence checks are mandatory and ordered.
+export function verifyNativeExecutionEvidence(transaction, root, directories, files, evidence) {
+  verifyNativeScanResourceTransaction(transaction, evidence);
+  reconcileNativeInventoryResources(root, directories, files, evidence);
+  verifyScanFilesystemIdentities(transaction, evidence, directories, files);
+  verifyUniqueTestTreeInodes(directories, files);
+  // Recheck identity values after inode reconciliation, which may inspect metadata.
+  verifyScanFilesystemIdentities(transaction, evidence, directories, files);
+  return true;
+}
+
 function scanNestedFilesystemTests(
   root, readEntries, inspectFile, inspectDirectory, onDirectory, onFile
 ) {
@@ -2035,10 +2043,7 @@ export function measureNativeScannerIsolation() {
       const evidence = executeScanResourceTransaction(transaction, root, readPrivateScannerEntries, lstatSync, lstatSync,
         (path, _metadata, identity) => recordCapturedTestTreeDirectoryIdentity(directories, path, identity),
         (path, _metadata, identity) => recordCapturedTestTreeFileIdentity(files, path, identity));
-      verifyNativeScanResourceTransaction(transaction, evidence);
-      reconcileNativeInventoryResources(root, directories, files, evidence);
-      verifyScanFilesystemIdentities(transaction, evidence, directories, files);
-      verifyUniqueTestTreeInodes(directories, files);
+      verifyNativeExecutionEvidence(transaction, root, directories, files, evidence);
       const elapsedMs = Number(process.hrtime.bigint() - start) / 1e6;
       if (mapSize(files) !== size || mapSize(directories) !== 1) {
         throw new Error('Native scanner fixture inventory mismatch');
