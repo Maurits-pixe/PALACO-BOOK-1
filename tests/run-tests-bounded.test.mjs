@@ -4416,3 +4416,66 @@ test('phase 190: a rejected scan does not poison the next independent scan', () 
   });
   assert.equal(inspections, 10);
 });
+
+test('phase 191: tracked inventory accepts exact UTF-16 budget and rejects one additional unit', () => {
+  const planned = planTestFiles(['alpha.test.mjs', 'beta.test.ts']);
+  const tracked = ['tests/alpha.test.mjs', 'tests/beta.test.ts'];
+  // Each supplementary character occupies two UTF-16 units, not one.
+  const filler = '😀'.repeat(2000);
+  const remaining = 4000000 - tracked.reduce((sum, path) => sum + path.length, 0) - 999 * filler.length;
+  const exact = [...tracked, ...Array(999).fill(filler), 'x'.repeat(remaining)];
+  assert.equal(exact.reduce((sum, path) => sum + path.length, 0), 4000000);
+  assert.doesNotThrow(() => validateTrackedTestInventory(planned, exact));
+  assert.throws(() => validateTrackedTestInventory(planned, [...exact, 'x']),
+    /inventory is unavailable/);
+});
+
+test('phase 191: execution name inventory accepts its exact independent scalar ceiling', () => {
+  const names = Array.from({ length: 4000 }, (_, index) => {
+    const suffix = index === 0 ? '.test.ts' : '.test.mjs';
+    return String(index).padStart(4, '0').padEnd(250 - suffix.length, 'a') + suffix;
+  });
+  assert.equal(names.reduce((sum, name) => sum + name.length, 0), 1000000);
+  assert.equal(planTestFiles(names).length, 4000);
+  assert.throws(() => planTestFiles([...names, 'extra.test.mjs']), /filename inventory is unavailable/);
+});
+
+test('phase 191: independent path accounting reconciles exact scan-wide ceiling and one-unit overflow', () => {
+  const root = '/' + Array(10).fill('r'.repeat(240)).join('/');
+  const directories = ['a', 'b', 'c', 'd'];
+  const names = directories.map(() => Array.from({ length: 400 }, (_, index) => 'fixture-' + index + '.json'));
+  const total = () => root.length + directories.reduce((sum, directory, index) => {
+    const prefix = root.length + 1 + directory.length;
+    return sum + prefix + names[index].reduce((subtotal, name) => subtotal + prefix + 1 + name.length, 0);
+  }, 0);
+  let remaining = 4000000 - total();
+  assert.ok(remaining > 0);
+  for (const list of names) {
+    for (let index = 0; index < list.length; index++) {
+      const extra = Math.min(remaining, 254 - list[index].length);
+      list[index] += 'x'.repeat(extra);
+      remaining -= extra;
+    }
+  }
+  assert.equal(remaining, 0);
+  assert.equal(total(), 4000000);
+  const reader = path => path === root
+    ? directories.map(name => ({ name, isDirectory: () => true, isFile: () => false }))
+    : names[directories.indexOf(path.slice(-1))].map(name => ({
+        name, isDirectory: () => false, isFile: () => true,
+      }));
+  let inspections = 0;
+  const inspect = () => {
+    inspections++;
+    return { nlink: 1, isFile: () => true, isSymbolicLink: () => false };
+  };
+  validateNestedFilesystemTests(root, reader, inspect);
+  assert.equal(inspections, 1600);
+  // Directory a is visited last by the scanner's LIFO traversal.
+  names[0][399] += 'x';
+  assert.equal(total(), 4000001);
+  inspections = 0;
+  assert.throws(() => validateNestedFilesystemTests(root, reader, inspect),
+    /cumulative path resource budget exceeded/);
+  assert.equal(inspections, 1200);
+});
