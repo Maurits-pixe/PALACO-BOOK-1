@@ -2728,6 +2728,63 @@ export function reverifyGovernanceReviewCommitment(encoded, expectedDigest,
     recoveryExecution: 'BLOCKED', authorization: 'DENY' });
 }
 
+// Quarantine publication requires live source reproduction, not a detached claim.
+export function persistGovernanceQuarantine(encoded, expectedDigest,
+  directory, previous, expectedPreviousDigest, left, right, trustedNow,
+  timePublicKeyHex, leftOutgoing, leftIncoming, rightOutgoing, rightIncoming,
+  selectedNextDigest, trustedChallenge, recoveryPublicKeyHex, expectedRecoveryFingerprint, recoverySignature) {
+  const root = realpathSync(directory);
+  const review = reverifyGovernanceReviewCommitment(encoded, expectedDigest,
+    root, previous, expectedPreviousDigest, left, right, trustedNow,
+    timePublicKeyHex, leftOutgoing, leftIncoming, rightOutgoing, rightIncoming,
+    selectedNextDigest, trustedChallenge, recoveryPublicKeyHex, expectedRecoveryFingerprint, recoverySignature);
+  if (review.disposition !== 'QUARANTINE_REQUIRED') throw new Error('Governance quarantine not required');
+  const staging = mkdtempSync(join(root, '.palaco-quarantine-'));
+  const temporary = join(staging, 'review');
+  const destination = join(root, expectedDigest + '.quarantine');
+  try {
+    const fd = openSync(temporary, 'wx', 0o600);
+    try {
+      writeFileSync(fd, encoded, 'utf8');
+      fsyncSync(fd);
+    } finally { closeSync(fd); }
+    linkSync(temporary, destination);
+    syncGovernanceDirectory(root);
+    return freezeSnapshot({ __proto__: null, digest: expectedDigest,
+      storage: 'PUBLISHED', disposition: 'QUARANTINE_REQUIRED',
+      recoveryExecution: 'BLOCKED', authorization: 'DENY' });
+  } finally { rmSync(staging, { recursive: true, force: true }); }
+}
+
+export function readGovernanceQuarantine(directory, expectedDigest) {
+  const invalid = () => { throw new Error('Invalid stored governance quarantine'); };
+  if (typeof expectedDigest !== 'string' || expectedDigest.length !== 64 ||
+      !portableMatches(resourceDigestPattern, expectedDigest)) invalid();
+  if (typeof fsConstants.O_NOFOLLOW !== 'number' || typeof fsConstants.O_NONBLOCK !== 'number') invalid();
+  const fd = openSync(join(realpathSync(directory), expectedDigest + '.quarantine'),
+    fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
+  let encoded;
+  try {
+    const before = fstatSync(fd);
+    if (!before.isFile() || before.size < 1 || before.size > 600) invalid();
+    const bytes = Buffer.alloc(before.size + 1);
+    let used = 0;
+    while (used < bytes.length) {
+      const n = readSync(fd, bytes, used, bytes.length - used, null);
+      if (n === 0) break;
+      used += n;
+    }
+    const after = fstatSync(fd);
+    if (used !== before.size || after.size !== before.size ||
+        after.mtimeMs !== before.mtimeMs || after.ctimeMs !== before.ctimeMs) invalid();
+    encoded = bytes.subarray(0, used).toString('latin1');
+  } finally { closeSync(fd); }
+  const verified = verifyGovernanceReviewCommitment(encoded, expectedDigest);
+  if (verified.disposition !== 'QUARANTINE_REQUIRED') invalid();
+  return freezeSnapshot({ __proto__: null, ...verified, storage: 'READ',
+    sourceEvidence: 'UNVERIFIED', custody: 'UNVERIFIED', authorization: 'DENY' });
+}
+
 // All native execution evidence checks are mandatory and ordered.
 export function verifyNativeExecutionEvidence(transaction, root, directories, files, evidence) {
   verifyNativeScanResourceTransaction(transaction, evidence);
