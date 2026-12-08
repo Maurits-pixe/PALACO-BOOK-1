@@ -2636,6 +2636,59 @@ export function reviewSovereignGovernance(directory, previous, expectedPreviousD
     authorization: 'DENY' });
 }
 
+// Detached review transport is structural evidence, never verified custody.
+export function encodeGovernanceReviewEnvelope(review) {
+  const invalid = () => { throw new Error('Invalid governance review envelope'); };
+  if (!review || typeof review !== 'object' || isInventoryProxy(review)) invalid();
+  const names = ['generation', 'previousDigest', 'comparisonDigest', 'firstDigest', 'secondDigest',
+    'selectedNextDigest', 'observedDigest', 'lockPresent'];
+  const values = { __proto__: null };
+  for (let i = 0; i < names.length; i++) {
+    const slot = ownDescriptor(review, names[i]);
+    if (!slot || !hasOwnInventoryProperty(slot, 'value')) invalid();
+    defineInventoryProperty(values, names[i], { __proto__: null, value: slot.value });
+  }
+  const v = values;
+  if (!isSafeIdentityInteger(v.generation) || v.generation < 2 || typeof v.lockPresent !== 'boolean') invalid();
+  for (let i = 1; i < 7; i++) {
+    const value = v[names[i]];
+    if (typeof value !== 'string' || value.length !== 64 || !portableMatches(resourceDigestPattern, value)) invalid();
+  }
+  if (v.firstDigest > v.secondDigest || v.previousDigest === v.firstDigest ||
+      v.previousDigest === v.secondDigest ||
+      (v.selectedNextDigest !== v.firstDigest && v.selectedNextDigest !== v.secondDigest)) invalid();
+  const hash = createHash('sha256');
+  applyPredicate(resourceHashUpdate, hash, ['PALACO-BOOK1-GOVERNANCE-COMPARISON-SHA256-V1\0', 'utf8']);
+  applyPredicate(resourceHashUpdate, hash, ['previous=' + v.previousDigest +
+    '\ngeneration=' + v.generation + '\nfirst=' + v.firstDigest + '\nsecond=' + v.secondDigest + '\n', 'utf8']);
+  if (applyPredicate(resourceHashDigest, hash, ['hex']) !== v.comparisonDigest) invalid();
+  return 'PALACO-BOOK1-GOVERNANCE-REVIEW-V1\ngeneration=' + v.generation +
+    '\nprevious=' + v.previousDigest + '\ncomparison=' + v.comparisonDigest +
+    '\nfirst=' + v.firstDigest + '\nsecond=' + v.secondDigest +
+    '\nselected=' + v.selectedNextDigest + '\nobserved=' + v.observedDigest +
+    '\nlock=' + (v.lockPresent ? '1' : '0') + '\n';
+}
+
+export function decodeGovernanceReviewEnvelope(encoded) {
+  const invalid = () => { throw new Error('Invalid governance review envelope'); };
+  if (typeof encoded !== 'string' || encoded.length > 600) invalid();
+  const m = applyPredicate(executionRegExpExec,
+    /^PALACO-BOOK1-GOVERNANCE-REVIEW-V1\ngeneration=([1-9][0-9]{0,15})\nprevious=([0-9a-f]{64})\ncomparison=([0-9a-f]{64})\nfirst=([0-9a-f]{64})\nsecond=([0-9a-f]{64})\nselected=([0-9a-f]{64})\nobserved=([0-9a-f]{64})\nlock=([01])\n$/, [encoded]);
+  if (!m || m[0] !== encoded) invalid();
+  const v = { __proto__: null, generation: +m[1], previousDigest: m[2], comparisonDigest: m[3],
+    firstDigest: m[4], secondDigest: m[5], selectedNextDigest: m[6], observedDigest: m[7],
+    lockPresent: m[8] === '1' };
+  if (encodeGovernanceReviewEnvelope(v) !== encoded) invalid();
+  const split = v.firstDigest !== v.secondDigest;
+  const recoveryDisposition = v.observedDigest === v.previousDigest ? 'PREVIOUS_HEAD' :
+    v.observedDigest === v.selectedNextDigest ? 'NEXT_HEAD' : 'UNEXPECTED_HEAD';
+  return freezeSnapshot({ __proto__: null, ...v, comparisonVerdict: split ? 'SPLIT_VIEW' : 'MATCH',
+    recoveryDisposition, disposition: split || recoveryDisposition === 'UNEXPECTED_HEAD' ?
+      'QUARANTINE_REQUIRED' : 'REVIEW_REQUIRED', structure: 'VERIFIED',
+    sourceEvidence: 'UNVERIFIED', custody: 'UNVERIFIED', recoveryExecution: 'BLOCKED',
+    authorization: 'DENY' });
+}
+
 // All native execution evidence checks are mandatory and ordered.
 export function verifyNativeExecutionEvidence(transaction, root, directories, files, evidence) {
   verifyNativeScanResourceTransaction(transaction, evidence);
