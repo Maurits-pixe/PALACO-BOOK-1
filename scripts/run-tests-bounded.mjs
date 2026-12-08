@@ -2055,6 +2055,60 @@ export function verifyIntegratedHistoricalEvidence(directory, ledger, count, hea
     custody: 'UNVERIFIED', freshness: 'UNVERIFIED', authorization: 'DENY' });
 }
 
+// Canonical roster transport does not establish governance authority.
+export function encodeTrustedWitnessRoster(roster) {
+  const invalid = () => { throw new Error('Invalid canonical witness roster'); };
+  if (isInventoryProxy(roster) || !isInventoryArray(roster) ||
+      roster.length < 2 || roster.length > 8) invalid();
+  const records = [];
+  const pins = new IdentitySet();
+  for (let index = 0; index < roster.length; index++) {
+    const slot = ownDescriptor(roster, index);
+    if (!slot || !hasOwnInventoryProperty(slot, 'value')) invalid();
+    const member = slot.value;
+    if (!member || typeof member !== 'object' || isInventoryProxy(member) ||
+        resourceOwnKeys(member).length !== 2) invalid();
+    const keySlot = ownDescriptor(member, 'publicKeyHex');
+    const pinSlot = ownDescriptor(member, 'fingerprint');
+    if (!keySlot || !pinSlot || !hasOwnInventoryProperty(keySlot, 'value') ||
+        !hasOwnInventoryProperty(pinSlot, 'value')) invalid();
+    const key = keySlot.value, pin = pinSlot.value;
+    if (typeof key !== 'string' || key.length !== 88 ||
+        !portableMatches(/^302a300506032b6570032100[0-9a-f]{64}$/, key) ||
+        typeof pin !== 'string' || pin.length !== 64 ||
+        !portableMatches(resourceDigestPattern, pin) || applyPredicate(setHas, pins, [pin])) invalid();
+    const hash = createHash('sha256');
+    applyPredicate(resourceHashUpdate, hash, ['PALACO-BOOK1-CHECKPOINT-KEY-SHA256-V1\0', 'utf8']);
+    applyPredicate(resourceHashUpdate, hash, [Buffer.from(key, 'hex')]);
+    if (applyPredicate(resourceHashDigest, hash, ['hex']) !== pin) invalid();
+    applyPredicate(setAdd, pins, [pin]);
+    appendExecutionValue(records, pin + ':' + key + '\n');
+  }
+  applyPredicate(sortExecutionNames, records, []);
+  let encoded = 'PALACO-BOOK1-WITNESS-ROSTER-V1\ncount=' + records.length + '\n';
+  for (let index = 0; index < records.length; index++) encoded += records[index];
+  return encoded;
+}
+
+export function decodeTrustedWitnessRoster(encoded) {
+  const invalid = () => { throw new Error('Invalid canonical witness roster'); };
+  if (typeof encoded !== 'string' || encoded.length > 1400) invalid();
+  const header = applyPredicate(executionRegExpExec, /^PALACO-BOOK1-WITNESS-ROSTER-V1\ncount=([2-8])\n/, [encoded]);
+  if (!header) invalid();
+  const pattern = /([0-9a-f]{64}):(302a300506032b6570032100[0-9a-f]{64})\n/y;
+  const roster = [];
+  let offset = header[0].length;
+  for (let index = 0; index < +header[1]; index++) {
+    pattern.lastIndex = offset;
+    const match = applyPredicate(executionRegExpExec, pattern, [encoded]);
+    if (!match) invalid();
+    appendExecutionValue(roster, freezeSnapshot({ __proto__: null, fingerprint: match[1], publicKeyHex: match[2] }));
+    offset = pattern.lastIndex;
+  }
+  if (offset !== encoded.length || encodeTrustedWitnessRoster(roster) !== encoded) invalid();
+  return freezeSnapshot(roster);
+}
+
 // All native execution evidence checks are mandatory and ordered.
 export function verifyNativeExecutionEvidence(transaction, root, directories, files, evidence) {
   verifyNativeScanResourceTransaction(transaction, evidence);
