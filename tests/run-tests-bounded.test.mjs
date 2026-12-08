@@ -4384,3 +4384,35 @@ test('recursive scanner accepts bounded cumulative paths across multiple directo
     });
   assert.equal(inspected.length, 2);
 });
+
+test('phase 190: descriptor budget persists across directories independently of path budget', () => {
+  const root = '/root';
+  const dir = name => ({ name, isDirectory: () => true, isFile: () => false });
+  const fixtures = () => Array.from({ length: 600 }, (_, index) => ({
+    name: 'fixture-' + index + '.json', isDirectory: () => false, isFile: () => true,
+  }));
+  const inspect = () => ({ nlink: 1, isFile: () => true, isSymbolicLink: () => false });
+  assert.doesNotThrow(() => validateNestedFilesystemTests(root, () => fixtures(), inspect));
+  let inspections = 0;
+  assert.throws(() => validateNestedFilesystemTests(root, path =>
+    path === root ? [dir('a'), dir('b'), dir('c'), dir('d')] : fixtures(), () => {
+      inspections++;
+      return inspect();
+    }), /enumeration descriptor reconciliation budget exceeded/);
+  assert.ok(inspections > 0 && inspections < 2400);
+  assert.equal(inspections % 600, 0);
+});
+
+test('phase 190: a rejected scan does not poison the next independent scan', () => {
+  const fixtures = count => Array.from({ length: count }, (_, index) => ({
+    name: 'fixture-' + index + '.json', isDirectory: () => false, isFile: () => true,
+  }));
+  assert.throws(() => validateNestedFilesystemTests('/root', () => fixtures(1001)),
+    /enumeration descriptor reconciliation budget exceeded/);
+  let inspections = 0;
+  validateNestedFilesystemTests('/root', () => fixtures(10), () => {
+    inspections++;
+    return { nlink: 1, isFile: () => true, isSymbolicLink: () => false };
+  });
+  assert.equal(inspections, 10);
+});
