@@ -5067,3 +5067,41 @@ test('phase 208: malformed keys and checkpoint values are rejected', async () =>
   assert.throws(() => encode(0, fingerprint, fingerprint), /Invalid historical/);
   assert.throws(() => verify('.', g.ledger, 0, g.head, 'a'.repeat(88), fingerprint, '0'.repeat(128)), /key or signature/);
 });
+
+test('phase 209: distinct pinned witnesses must sign the same checkpoint', async () => {
+  const { generateKeyPairSync, sign, createHash } = await import('node:crypto');
+  const { createEvidenceLedger: genesis, encodeHistoricalEvidenceCheckpoint: encode,
+    verifyHistoricalEvidenceWitnessQuorum: verify } = await import('../scripts/run-tests-bounded.mjs');
+  const g = genesis();
+  const witness = count => {
+    const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+    const der = publicKey.export({ format: 'der', type: 'spki' });
+    const fingerprint = createHash('sha256').update('PALACO-BOOK1-CHECKPOINT-KEY-SHA256-V1\0').update(der).digest('hex');
+    return { member: { publicKeyHex: der.toString('hex'), fingerprint },
+      signature: sign(null, Buffer.from(encode(count, g.head, fingerprint)), privateKey).toString('hex') };
+  };
+  const a = witness(0), b = witness(0), c = witness(1);
+  const roster = [a.member, b.member], signatures = [a.signature, b.signature];
+  const result = verify('.', g.ledger, 0, g.head, roster, signatures);
+  assert.equal(result.signatureQuorum, 'VERIFIED');
+  assert.equal(result.witnesses, 2);
+  assert.equal(result.independence, 'UNVERIFIED');
+  assert.equal(result.authorization, 'DENY');
+  assert.throws(() => verify('.', g.ledger, 0, g.head, [a.member], [a.signature]), /witness quorum/);
+  assert.throws(() => verify('.', g.ledger, 0, g.head, [a.member, a.member], [a.signature, a.signature]), /witness quorum/);
+  assert.throws(() => verify('.', g.ledger, 0, g.head, [a.member, c.member], [a.signature, c.signature]), /witness quorum/);
+  assert.throws(() => verify('.', g.ledger, 0, g.head, roster, [b.signature, a.signature]), /witness quorum/);
+  assert.throws(() => verify('.', g.ledger + '\n', 0, g.head, roster, signatures), /Invalid historical evidence ledger/);
+});
+
+test('phase 209: witness roster accessors, proxies and missing signatures fail closed', async () => {
+  const { createEvidenceLedger: genesis, verifyHistoricalEvidenceWitnessQuorum: verify } =
+    await import('../scripts/run-tests-bounded.mjs');
+  const g = genesis();
+  let calls = 0;
+  const accessor = { get publicKeyHex() { calls++; return ''; }, fingerprint: 'a'.repeat(64) };
+  assert.throws(() => verify('.', g.ledger, 0, g.head, [accessor, {}], ['0'.repeat(128), '0'.repeat(128)]), /witness quorum/);
+  assert.equal(calls, 0);
+  assert.throws(() => verify('.', g.ledger, 0, g.head, new Proxy([{}, {}], {}), ['', '']), /witness quorum/);
+  assert.throws(() => verify('.', g.ledger, 0, g.head, [{}, {}], ['']), /witness quorum/);
+});
