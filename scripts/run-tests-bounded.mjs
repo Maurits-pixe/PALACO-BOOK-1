@@ -12,6 +12,26 @@ import { types as utilTypes } from 'node:util';
 const applyPredicate = Reflect.apply;
 const isSafeIdentityInteger = Number.isSafeInteger;
 const freezeSnapshot = Object.freeze;
+const sortExecutionNames = Array.prototype.sort;
+const executionStringEndsWith = String.prototype.endsWith;
+const executionStringStartsWith = String.prototype.startsWith;
+const executionStringSlice = String.prototype.slice;
+const executionStringIncludes = String.prototype.includes;
+const executionRegExpExec = RegExp.prototype.exec;
+const executionSuffixPattern = /\.test\.(?:mjs|ts)$/;
+const executionTrackedPattern = /^tests\/[^/]+\.test\.(?:mjs|ts)$/;
+function hasExecutionTestSuffix(name) {
+  return applyPredicate(executionRegExpExec, executionSuffixPattern, [name]) !== null;
+}
+function isTypeScriptExecutionName(name) {
+  return applyPredicate(executionStringEndsWith, name, ['.test.ts']);
+}
+function appendExecutionValue(values, value) {
+  defineInventoryProperty(values, values.length, {
+    __proto__: null, value, enumerable: true, writable: true, configurable: true,
+  });
+}
+
 const isInventoryArray = Array.isArray;
 const isInventoryProxy = utilTypes.isProxy;
 const getMetadataPrototype = Object.getPrototypeOf;
@@ -823,7 +843,7 @@ function snapshotPlanStrings(values, limit, errorMessage) {
 }
 
 function canonicalTestArguments(name) {
-  return freezeSnapshot(name.endsWith('.test.ts')
+  return freezeSnapshot(isTypeScriptExecutionName(name)
     ? ['--import', 'tsx', '--test', 'tests/' + name]
     : ['--test', 'tests/' + name]);
 }
@@ -839,7 +859,7 @@ function snapshotMandatoryTestNames(planned) {
     if (!record || typeof record !== 'object' || isInventoryProxy(record)) throw new Error(errorMessage);
     const slot = ownDescriptor(record, 'name');
     if (!slot || !hasOwnInventoryProperty(slot, 'value') || typeof slot.value !== 'string' ||
-        !/\.test\.(?:mjs|ts)$/.test(slot.value)) throw new Error(errorMessage);
+        !hasExecutionTestSuffix(slot.value)) throw new Error(errorMessage);
     validateTestTreeEntryName(slot.value, seen);
     defineInventoryProperty(names, index, {
       __proto__: null, value: slot.value, enumerable: true, writable: false, configurable: false,
@@ -860,7 +880,7 @@ function snapshotExecutionPlan(planned) {
     const argsSlot = ownDescriptor(record, 'args');
     if (!nameSlot || !argsSlot || !hasOwnInventoryProperty(nameSlot, 'value') ||
         !hasOwnInventoryProperty(argsSlot, 'value') || typeof nameSlot.value !== 'string' ||
-        !/\.test\.(?:mjs|ts)$/.test(nameSlot.value)) throw new Error(errorMessage);
+        !hasExecutionTestSuffix(nameSlot.value)) throw new Error(errorMessage);
     const name = nameSlot.value;
     validateTestTreeEntryName(name, seen);
     const args = snapshotPlanStrings(argsSlot.value, 4, errorMessage);
@@ -878,17 +898,25 @@ function snapshotExecutionPlan(planned) {
 }
 
 export function planTestFiles(filenames) {
-  const names = snapshotPlanStrings(filenames, 10000, 'Test filename inventory is unavailable')
-    .filter((name) => /\.test\.(?:mjs|ts)$/.test(name))
-    .sort();
-  if (!names.some((name) => name.endsWith('.test.mjs')) ||
-      !names.some((name) => name.endsWith('.test.ts'))) {
-    throw new Error('Both JS and TS test suites must be present');
+  const inventory = snapshotPlanStrings(filenames, 10000, 'Test filename inventory is unavailable');
+  const names = [];
+  let js = false;
+  let ts = false;
+  for (let index = 0; index < inventory.length; index++) {
+    const name = inventory[index];
+    if (!hasExecutionTestSuffix(name)) continue;
+    if (isTypeScriptExecutionName(name)) ts = true;
+    else js = true;
+    appendExecutionValue(names, name);
   }
-  return freezeSnapshot(names.map((name) => freezeSnapshot({
-    name,
-    args: canonicalTestArguments(name),
-  })));
+  if (!js || !ts) throw new Error('Both JS and TS test suites must be present');
+  applyPredicate(sortExecutionNames, names, []);
+  const planned = [];
+  for (let index = 0; index < names.length; index++) {
+    const name = names[index];
+    appendExecutionValue(planned, freezeSnapshot({ name, args: canonicalTestArguments(name) }));
+  }
+  return freezeSnapshot(planned);
 }
 
 // Only Git-indexed test files may run. The index and disk must agree
@@ -896,23 +924,27 @@ export function planTestFiles(filenames) {
 export function validateTrackedTestInventory(planned, trackedPaths) {
   trackedPaths = snapshotPlanStrings(trackedPaths, 100000, 'Tracked test inventory is unavailable');
   planned = snapshotExecutionPlan(planned);
-  // Recursive test files are outside the approved flat-suite layout.
-  // Refuse them instead of silently excluding them from execution.
-  const nested = trackedPaths.filter((path) =>
-    path.startsWith('tests/') &&
-    path.slice('tests/'.length).includes('/') &&
-    (path.endsWith('.test.mjs') || path.endsWith('.test.ts')));
-  if (nested.length > 0) {
-    throw new Error('Nested tracked test files are not approved');
+  const expected = [];
+  for (let index = 0; index < trackedPaths.length; index++) {
+    const path = trackedPaths[index];
+    if (!applyPredicate(executionStringStartsWith, path, ['tests/'])) continue;
+    const name = applyPredicate(executionStringSlice, path, [6]);
+    if (applyPredicate(executionStringIncludes, name, ['/']) && hasExecutionTestSuffix(name)) {
+      throw new Error('Nested tracked test files are not approved');
+    }
+    if (applyPredicate(executionRegExpExec, executionTrackedPattern, [path]) !== null) {
+      appendExecutionValue(expected, name);
+    }
   }
-  const expected = trackedPaths
-    .filter((path) => /^tests\/[^/]+\.test\.(?:mjs|ts)$/.test(path))
-    .map((path) => path.slice('tests/'.length))
-    .sort();
-  const actual = planned.map(({ name }) => name).sort();
-  if (expected.length === 0 ||
-      JSON.stringify(actual) !== JSON.stringify(expected)) {
+  const actual = [];
+  for (let index = 0; index < planned.length; index++) appendExecutionValue(actual, planned[index].name);
+  applyPredicate(sortExecutionNames, actual, []);
+  applyPredicate(sortExecutionNames, expected, []);
+  if (expected.length === 0 || actual.length !== expected.length) {
     throw new Error('Test files differ from tracked Git inventory');
+  }
+  for (let index = 0; index < expected.length; index++) {
+    if (actual[index] !== expected[index]) throw new Error('Test files differ from tracked Git inventory');
   }
 }
 
