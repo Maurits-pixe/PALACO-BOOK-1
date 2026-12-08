@@ -2536,6 +2536,68 @@ export function compareAndSwapGovernanceHead(directory, previous, expectedPrevio
   });
 }
 
+// Read-only recovery observation; a lock is not proof of writer death.
+export function observeGovernanceRecovery(directory, previousDigest, nextDigest) {
+  const valid = value => typeof value === 'string' && value.length === 64 &&
+    portableMatches(resourceDigestPattern, value);
+  if (!valid(previousDigest) || !valid(nextDigest) || previousDigest === nextDigest) {
+    throw new Error('Invalid governance recovery anchors');
+  }
+  const root = realpathSync(directory);
+  const observedDigest = readGovernanceHead(root);
+  let lockPresent = false;
+  try {
+    const stat = lstatSync(join(root, 'governance.lock'));
+    if (!stat.isFile() || stat.size !== 0 || stat.nlink !== 1) {
+      throw new Error('Invalid governance recovery lock');
+    }
+    lockPresent = true;
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
+  if (readGovernanceHead(root) !== observedDigest) throw new Error('Governance head changed during recovery observation');
+  const disposition = observedDigest === previousDigest ? 'PREVIOUS_HEAD' :
+    observedDigest === nextDigest ? 'NEXT_HEAD' : 'UNEXPECTED_HEAD';
+  return freezeSnapshot({ __proto__: null, previousDigest, nextDigest, observedDigest,
+    lockPresent, disposition, authorization: 'DENY' });
+}
+
+export function encodeGovernanceRecoveryAttestation(previousDigest, nextDigest, observedDigest,
+  lockPresent, challenge, recoveryFingerprint) {
+  const values = [previousDigest, nextDigest, observedDigest, challenge, recoveryFingerprint];
+  for (let i = 0; i < values.length; i++) {
+    if (typeof values[i] !== 'string' || values[i].length !== 64 ||
+        !portableMatches(resourceDigestPattern, values[i])) throw new Error('Invalid recovery attestation');
+  }
+  if (previousDigest === nextDigest || typeof lockPresent !== 'boolean') throw new Error('Invalid recovery attestation');
+  return 'PALACO-BOOK1-GOVERNANCE-RECOVERY-ED25519-V1\0previous=' + previousDigest +
+    '\nnext=' + nextDigest + '\nobserved=' + observedDigest + '\nlock=' + (lockPresent ? '1' : '0') +
+    '\nchallenge=' + challenge + '\nsigner=' + recoveryFingerprint + '\n';
+}
+
+export function verifyGovernanceRecoveryAttestation(directory, previousDigest, nextDigest,
+  trustedChallenge, recoveryPublicKeyHex, expectedRecoveryFingerprint, signature) {
+  const invalid = () => { throw new Error('Invalid recovery attestation'); };
+  if (typeof recoveryPublicKeyHex !== 'string' || recoveryPublicKeyHex.length !== 88 ||
+      !portableMatches(/^302a300506032b6570032100[0-9a-f]{64}$/, recoveryPublicKeyHex) ||
+      typeof signature !== 'string' || signature.length !== 128 ||
+      !portableMatches(/^[0-9a-f]{128}$/, signature)) invalid();
+  const bytes = Buffer.from(recoveryPublicKeyHex, 'hex');
+  const hash = createHash('sha256');
+  applyPredicate(resourceHashUpdate, hash, ['PALACO-BOOK1-CHECKPOINT-KEY-SHA256-V1\0', 'utf8']);
+  applyPredicate(resourceHashUpdate, hash, [bytes]);
+  if (applyPredicate(resourceHashDigest, hash, ['hex']) !== expectedRecoveryFingerprint) invalid();
+  const observation = observeGovernanceRecovery(directory, previousDigest, nextDigest);
+  const message = encodeGovernanceRecoveryAttestation(previousDigest, nextDigest,
+    observation.observedDigest, observation.lockPresent, trustedChallenge, expectedRecoveryFingerprint);
+  const key = createPublicKey({ key: bytes, format: 'der', type: 'spki' });
+  if (!verifySignature(null, Buffer.from(message, 'utf8'), key, Buffer.from(signature, 'hex'))) invalid();
+  return freezeSnapshot({ __proto__: null, previousDigest, nextDigest,
+    observedDigest: observation.observedDigest, lockPresent: observation.lockPresent,
+    disposition: observation.disposition, signature: 'VERIFIED', independence: 'UNVERIFIED',
+    writerDeath: 'UNVERIFIED', recoveryExecution: 'BLOCKED', authorization: 'DENY' });
+}
+
 // All native execution evidence checks are mandatory and ordered.
 export function verifyNativeExecutionEvidence(transaction, root, directories, files, evidence) {
   verifyNativeScanResourceTransaction(transaction, evidence);
