@@ -1670,6 +1670,22 @@ export function measureNativeScannerIsolation() {
   }
 }
 
+// Fixed native trials; report descriptive statistics without timing thresholds.
+export function summarizeNativeScannerPerformance() {
+  const trials = [];
+  for (let trial = 0; trial < 3; trial++) trials.push(measureNativeScannerIsolation());
+  const summaries = [];
+  for (let index = 0; index < 3; index++) {
+    const size = trials[0][index].size;
+    const durations = [trials[0][index].elapsedMs, trials[1][index].elapsedMs,
+      trials[2][index].elapsedMs].sort((a, b) => a - b);
+    summaries.push(freezeSnapshot({ size, trials: 3,
+      minMs: durations[0], medianMs: durations[1], maxMs: durations[2],
+      medianUsPerFile: durations[1] * 1000 / size }));
+  }
+  return freezeSnapshot({ trials: freezeSnapshot(trials), summaries: freezeSnapshot(summaries) });
+}
+
 export function main() {
   let planned;
   let checkoutHead;
