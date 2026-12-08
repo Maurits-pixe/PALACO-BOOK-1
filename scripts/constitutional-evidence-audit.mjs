@@ -6,6 +6,16 @@ import { readGovernanceQuarantine } from './run-tests-bounded.mjs';
 import { readConsumedRecoveryChallenge } from './recovery-challenge-replay.mjs';
 import { verifyQuarantineHistory } from './quarantine-history.mjs';
 const MAX=10000;
+// Phase 231: cap cumulative history reads before filesystem access.
+// Base audit reads each incident twice; each bundle replays history and its selected incident.
+const MAX_HISTORY_READS=100000;
+export function validateAuditResourceBudget(incidentCount,bundleCount,spentCount) {
+  for(const n of [incidentCount,bundleCount,spentCount])
+    if(!Number.isSafeInteger(n)||n<0||n>MAX) throw new Error('Invalid audit resource count');
+  const estimatedReads=2*incidentCount+bundleCount*(incidentCount+1)+spentCount+2*bundleCount;
+  if(estimatedReads>MAX_HISTORY_READS) throw new Error('Cumulative audit resource budget exceeded');
+  return estimatedReads;
+}
 function hex(v) {
   if(typeof v!=='string'||v.length!==64||!/^[0-9a-f]{64}$/.test(v)) throw new Error('Invalid audit digest');
   return v;
@@ -49,6 +59,8 @@ export function auditConstitutionalEvidence(directory,history,count,head,fingerp
   hex(head);hex(fingerprint);
   const ids=snapshot(history),bundles=snapshot(expectedBundles),spent=snapshot(expectedSpent);
   if(!Number.isSafeInteger(count)||count!==ids.length) throw new Error('Audit count mismatch');
+  validateAuditResourceBudget(ids.length,bundles.length,spent.length);
+  const expectedIncidents=new Set(ids),expectedChallenges=new Set(spent);
   const root=realpathSync(directory),before=inventory(root);
   if(!same(before.quarantine,sorted(ids))||!same(before.spent,sorted(spent))||!same(before['full-state'],sorted(bundles)))
     throw new Error('Audit inventory mismatch');
@@ -58,7 +70,7 @@ export function auditConstitutionalEvidence(directory,history,count,head,fingerp
   const challenges=new Set(),incidents=new Map(),rows=[];
   for(const id of sorted(bundles)){
     const row=readFullState(root,id,count,head,fingerprint);
-    if(!spent.includes(row.challenge)||!ids.includes(row.incident)) throw new Error('Unlinked audit evidence');
+    if(!expectedChallenges.has(row.challenge)||!expectedIncidents.has(row.incident)) throw new Error('Unlinked audit evidence');
     if(challenges.has(row.challenge)) throw new Error('Repeated transition challenge');
     challenges.add(row.challenge);
     if(incidents.has(row.incident)&&incidents.get(row.incident)!==row.next) throw new Error('Conflicting transition');
