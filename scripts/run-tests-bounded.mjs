@@ -1017,8 +1017,7 @@ function checkTestInventory(
   validateTestFileTypes(planned, (name) => lstatSync(resolve('tests', name)));
   const scannedDirectories = new IdentityMap();
   const scannedFiles = new IdentityMap();
-  validateNestedFilesystemTests(resolve('tests'), (directory) =>
-    readdirSync(directory, { withFileTypes: true }), lstatSync, lstatSync,
+  scanNestedFilesystemTests(resolve('tests'), readPrivateScannerEntries, lstatSync, lstatSync,
     (directory, _metadata, identity) =>
       recordCapturedTestTreeDirectoryIdentity(scannedDirectories, directory, identity),
     (path, _metadata, identity) =>
@@ -1253,10 +1252,24 @@ function verifyScannerEntryDescriptors(record) {
   }
 }
 
+// The native reader is module-private and returns fresh, unshared Dirents.
+// The exported scanner never selects the private classification route.
+function readPrivateScannerEntries(directory) {
+  return readdirSync(directory, { withFileTypes: true });
+}
+
 export function validateNestedFilesystemTests(
   root, readEntries, inspectFile = null, inspectDirectory = null,
   onDirectory = null, onFile = null
 ) {
+  return scanNestedFilesystemTests(root, readEntries, inspectFile, inspectDirectory,
+    onDirectory, onFile);
+}
+
+function scanNestedFilesystemTests(
+  root, readEntries, inspectFile, inspectDirectory, onDirectory, onFile
+) {
+  const privateEnumeration = readEntries === readPrivateScannerEntries;
   const pending = [{ directory: root, depth: 0 }];
   let inspected = 0;
   let remainingDescriptorChecks = 2000000;
@@ -1283,7 +1296,7 @@ export function validateNestedFilesystemTests(
     const records = captureScannerEntryDescriptors(entries);
     // Reconcile all entries at executable metadata boundaries. Charge a
     // scan-wide budget before invoking each additional full reconciliation.
-    const boundary = () => {
+    const boundary = privateEnumeration ? null : () => {
       if (records.length > remainingDescriptorChecks) {
         throw new Error('Test-tree enumeration descriptor reconciliation budget exceeded');
       }
@@ -1302,7 +1315,7 @@ export function validateNestedFilesystemTests(
         throw new Error('Invalid test-tree directory entry type metadata');
       }
       const name = readIdentityDescriptor(entry, record.name);
-      if (record.name.accessor) boundary();
+      if (record.name.accessor && boundary !== null) boundary();
       verifyScannerEntryDescriptors(record);
       validateTestTreeEntryName(name, seenNames);
       const childPath = join(directory, name);
