@@ -5498,3 +5498,76 @@ test('phase 217: independently verified siblings detect split view without selec
   assert.throws(() => run(left, { ...right, generation: 3 }), /Invalid monotonic/);
   assert.throws(() => run(left, { ...right, issuedAt: 999 }), /Invalid checkpoint freshness/);
 });
+
+test('phase 218: durable governance CAS rejects stale writers and preserves the published anchor', async () => {
+  const { mkdtempSync, rmSync, writeFileSync, readdirSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { generateKeyPairSync, sign, createHash } = await import('node:crypto');
+  const { createEvidenceLedger: genesis, encodeTrustedWitnessRoster: roster,
+    decodeTrustedWitnessRoster: decode, digestTrustedWitnessRoster: rosterDigest,
+    encodeWitnessRevocations: rev, digestWitnessRevocations: revDigest,
+    encodeRosterBoundHistoricalCheckpoint: checkpoint, encodeCheckpointFreshness: freshness,
+    digestGovernanceState: digest, initializeGovernanceHead: initialize,
+    readGovernanceAnchor: read, compareAndSwapGovernanceHead: swap } =
+    await import('../scripts/run-tests-bounded.mjs');
+  const directory = mkdtempSync(join(tmpdir(), 'palaco-governance-cas-'));
+  try {
+    const keys = new Map();
+    const witness = () => {
+      const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+      const der = publicKey.export({ format: 'der', type: 'spki' });
+      const fingerprint = createHash('sha256').update('PALACO-BOOK1-CHECKPOINT-KEY-SHA256-V1\0').update(der).digest('hex');
+      keys.set(fingerprint, privateKey);
+      return { publicKeyHex: der.toString('hex'), fingerprint };
+    };
+    const a = witness(), b = witness(), t = witness(), g = genesis();
+    const encoded = roster([a,b]), pin = rosterDigest(encoded), revoked = rev([]), rp = revDigest(revoked);
+    const old = { generation: 1, ledger: g.ledger, count: 0, head: g.head, roster: encoded,
+      revocations: revoked, issuedAt: 900, timeFingerprint: t.fingerprint };
+    const oldPin = digest(1, 0, g.head, pin, rp, 900, t.fingerprint);
+    const signatures = decode(encoded).map(m => sign(null, Buffer.from(checkpoint(0, g.head, m.fingerprint, pin)),
+      keys.get(m.fingerprint)).toString('hex'));
+    const timeSignature = sign(null, Buffer.from(freshness(2, 0, g.head, pin, rp, 1000, 1300, t.fingerprint)),
+      keys.get(t.fingerprint)).toString('hex');
+    const next = { ...old, generation: 2, issuedAt: 1000, expiresAt: 1300, signatures, timeSignature };
+    const run = candidate => swap(directory, old, oldPin, candidate, 1100, t.publicKeyHex, [], []);
+    assert.equal(initialize(directory, oldPin).authorization, 'DENY');
+    assert.throws(() => initialize(directory, oldPin), /EEXIST/);
+    assert.equal(read(directory), oldPin);
+    assert.throws(() => run({ ...next, timeSignature: '0'.repeat(128) }), /Invalid checkpoint freshness/);
+    assert.equal(read(directory), oldPin);
+    const lock = join(directory, 'governance.lock');
+    writeFileSync(lock, '', { flag: 'wx' });
+    assert.throws(() => run(next), /EEXIST/);
+    assert.equal(read(directory), oldPin);
+    rmSync(lock);
+    const result = run(next);
+    assert.equal(result.storage, 'PUBLISHED');
+    assert.equal(result.authorization, 'DENY');
+    assert.equal(read(directory), digest(2, 0, g.head, pin, rp, 1000, t.fingerprint));
+    assert.throws(() => run(next), /Stored governance anchor mismatch/);
+    assert.equal(read(directory), result.digest);
+    assert.deepEqual(readdirSync(directory), ['governance.head']);
+  } finally { rmSync(directory, { recursive: true, force: true }); }
+});
+
+test('phase 218: governance head rejects malformed content and symbolic links', async () => {
+  const { mkdtempSync, rmSync, writeFileSync, symlinkSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { initializeGovernanceHead: initialize, readGovernanceAnchor: read } =
+    await import('../scripts/run-tests-bounded.mjs');
+  const directory = mkdtempSync(join(tmpdir(), 'palaco-governance-head-'));
+  try {
+    assert.throws(() => initialize(directory, 'A'.repeat(64)), /Invalid initial governance anchor/);
+    const path = join(directory, 'governance.head');
+    writeFileSync(path, 'A'.repeat(64) + '\n');
+    assert.throws(() => read(directory), /Invalid stored governance head/);
+    rmSync(path);
+    const target = join(directory, 'target');
+    writeFileSync(target, 'a'.repeat(64) + '\n');
+    symlinkSync(target, path);
+    assert.throws(() => read(directory), /ELOOP/);
+  } finally { rmSync(directory, { recursive: true, force: true }); }
+});
