@@ -4201,3 +4201,62 @@ test('portable entry validation retains UTF-16 and UTF-8 limits after intrinsic 
   assert.equal(malformed, true);
   assert.equal(rejected, true);
 });
+
+test('full path validation retains UNC and drive rules after string and array method replacement', () => {
+  const keys = ['startsWith', 'includes', 'slice', 'split'];
+  const originals = keys.map(key => String.prototype[key]);
+  const filter = Array.prototype.filter;
+  const some = Array.prototype.some;
+  const exec = RegExp.prototype.exec;
+  const paths = ['C:folder', 'C:\\folder/child', '\\\\server', '\\\\CON\\share',
+    '\\\\server\\share/child', '/root//child', '/root/../child'];
+  let rejected = 0;
+  let accepted = false;
+  try {
+    for (let index = 0; index < keys.length; index++) String.prototype[keys[index]] = () => { throw new Error('unexpected string operation'); };
+    Array.prototype.filter = Array.prototype.some = () => { throw new Error('unexpected array operation'); };
+    RegExp.prototype.exec = () => null;
+    for (let index = 0; index < paths.length; index++) {
+      try { validateTestTreePathLength(paths[index]); } catch (error) {
+        if (error.message !== 'Invalid test-tree UTF-8 path encoding') throw error;
+        rejected++;
+      }
+    }
+    validateTestTreePathLength('C:\\root\\child');
+    validateTestTreePathLength('\\\\server\\share\\child');
+    accepted = true;
+  } finally {
+    for (let index = 0; index < keys.length; index++) String.prototype[keys[index]] = originals[index];
+    Array.prototype.filter = filter;
+    Array.prototype.some = some;
+    RegExp.prototype.exec = exec;
+  }
+  assert.equal(rejected, paths.length);
+  assert.equal(accepted, true);
+});
+
+test('full path validation retains byte and component boundaries after intrinsic replacement', () => {
+  const byteLength = Buffer.byteLength;
+  const normalize = String.prototype.normalize;
+  const cases = [
+    ['/root/' + 'é'.repeat(128), 'Invalid test-tree UTF-8 path encoding'],
+    ['/' + Array(17).fill('a'.repeat(250)).join('/'), 'Test-tree UTF-8 path exceeds 4095-byte limit'],
+    ['/' + Array(129).fill('a').join('/'), 'Test-tree path exceeds 128-component limit'],
+    ['/root/cafe\u0301', 'Invalid test-tree UTF-8 path encoding'],
+  ];
+  let rejected = 0;
+  try {
+    Buffer.byteLength = () => 1;
+    String.prototype.normalize = function () { return String(this); };
+    for (const [path, message] of cases) {
+      try { validateTestTreePathLength(path); } catch (error) {
+        if (error.message !== message) throw error;
+        rejected++;
+      }
+    }
+  } finally {
+    Buffer.byteLength = byteLength;
+    String.prototype.normalize = normalize;
+  }
+  assert.equal(rejected, cases.length);
+});
