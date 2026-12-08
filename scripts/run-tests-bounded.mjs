@@ -1207,6 +1207,46 @@ function snapshotScannerEntries(entries, remaining) {
   return freezeSnapshot(snapshot);
 }
 
+// Pin all resolved entry descriptors before invoking any entry getter or predicate.
+function captureScannerEntryDescriptors(entries) {
+  const records = [];
+  for (let index = 0; index < entries.length; index++) {
+    const entry = entries[index];
+    if (!entry || typeof entry !== 'object' || !hasSafeMetadataPrototypeChain(entry)) {
+      throw new Error('Invalid test-tree directory entry type metadata');
+    }
+    const name = captureIdentityDescriptor(entry, 'name');
+    const directory = captureIdentityDescriptor(entry, 'isDirectory');
+    const file = captureIdentityDescriptor(entry, 'isFile');
+    const symbolic = captureIdentityDescriptor(entry, 'isSymbolicLink');
+    const lineage = descriptor => !descriptor.accessor && isDirectTypePredicate(descriptor.value)
+      ? captureMetadataLineage(descriptor.value) : null;
+    defineInventoryProperty(records, index, {
+      __proto__: null, enumerable: true, writable: false, configurable: false,
+      value: freezeSnapshot({ entry, name, directory, file, symbolic,
+        receiverLineage: captureMetadataLineage(entry),
+        directoryLineage: lineage(directory), fileLineage: lineage(file),
+        symbolicLineage: lineage(symbolic) }),
+    });
+  }
+  return freezeSnapshot(records);
+}
+
+function verifyScannerEntryDescriptors(record) {
+  const { entry } = record;
+  if (!hasSafeMetadataPrototypeChain(entry)) throw new Error('Unsafe metadata prototype chain');
+  if (!sameMetadataLineage(entry, record.receiverLineage) ||
+      !sameIdentityDescriptor(record.name, captureIdentityDescriptor(entry, 'name')) ||
+      !sameIdentityDescriptor(record.directory, captureIdentityDescriptor(entry, 'isDirectory')) ||
+      !sameIdentityDescriptor(record.file, captureIdentityDescriptor(entry, 'isFile')) ||
+      !sameIdentityDescriptor(record.symbolic, captureIdentityDescriptor(entry, 'isSymbolicLink')) ||
+      (record.directoryLineage !== null && !sameMetadataLineage(record.directory.value, record.directoryLineage)) ||
+      (record.fileLineage !== null && !sameMetadataLineage(record.file.value, record.fileLineage)) ||
+      (record.symbolicLineage !== null && !sameMetadataLineage(record.symbolic.value, record.symbolicLineage))) {
+    throw new Error('Test-tree enumeration entry descriptor changed');
+  }
+}
+
 export function validateNestedFilesystemTests(
   root, readEntries, inspectFile = null, inspectDirectory = null,
   onDirectory = null, onFile = null
@@ -1233,23 +1273,31 @@ export function validateNestedFilesystemTests(
     const seenNames = new IdentitySet();
     const entries = snapshotScannerEntries(readEntries(directory), 10000 - inspected);
     inspected += entries.length;
+    const records = captureScannerEntryDescriptors(entries);
     const validatedEntries = [];
     for (let index = 0; index < entries.length; index++) {
+      const record = records[index];
+      verifyScannerEntryDescriptors(record);
       const entry = entries[index];
       // Read the potentially accessor-backed name once; use that validated value.
       if (!entry || typeof entry !== 'object' || !hasSafeMetadataPrototypeChain(entry)) {
         throw new Error('Invalid test-tree directory entry type metadata');
       }
-      const name = readCheckedMetadataProperty(entry, 'name');
+      const name = readIdentityDescriptor(entry, record.name);
+      verifyScannerEntryDescriptors(record);
       validateTestTreeEntryName(name, seenNames);
       const childPath = join(directory, name);
       validateTestTreePathLength(childPath);
       const entryType = validateTestTreeEntryShape(entry);
+      verifyScannerEntryDescriptors(record);
       defineInventoryProperty(validatedEntries, index, {
         __proto__: null, enumerable: true, writable: false, configurable: false,
         value: freezeSnapshot({ __proto__: null, name, childPath,
           directory: entryType.directory, file: entryType.file, symbolicLink: entryType.symbolicLink }),
       });
+    }
+    for (let index = 0; index < records.length; index++) {
+      verifyScannerEntryDescriptors(records[index]);
     }
     freezeSnapshot(validatedEntries);
     for (let index = 0; index < validatedEntries.length; index++) {
