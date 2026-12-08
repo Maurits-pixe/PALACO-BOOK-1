@@ -4260,3 +4260,33 @@ test('full path validation retains byte and component boundaries after intrinsic
   }
   assert.equal(rejected, cases.length);
 });
+
+test('bounded path parsing rejects oversized inputs before enumeration', () => {
+  let calls = 0;
+  const path = '/' + 'a/'.repeat(100000) + 'b';
+  assert.throws(() => validateNestedFilesystemTests(path, () => { calls++; return []; }),
+    /4095-byte limit/);
+  assert.equal(calls, 0);
+  assert.equal(hasNonportableTestTreePathComponent(path), true);
+  assert.equal(hasAmbiguousTestTreeSeparators(path), true);
+});
+
+test('bounded component parser preserves exact byte and depth boundaries', () => {
+  const valid = '/' + Array(16).fill('a'.repeat(254)).join('/');
+  assert.equal(Buffer.byteLength(valid), 4080);
+  assert.doesNotThrow(() => validateTestTreePathLength(valid));
+  assert.doesNotThrow(() => validateTestTreePathLength('/' + Array(128).fill('a').join('/')));
+  assert.throws(() => validateTestTreePathLength('/' + Array(129).fill('a').join('/')),
+    /128-component limit/);
+  assert.doesNotThrow(() => validateTestTreePathLength('/' + 'a'.repeat(255)));
+  assert.throws(() => validateTestTreePathLength('/' + 'a'.repeat(256)),
+    /Invalid test-tree UTF-8 path encoding/);
+});
+
+test('bounded UNC component parser retains server and share limits', () => {
+  assert.doesNotThrow(() => validateTestTreePathLength('\\\\' + 's'.repeat(255) + '\\share'));
+  assert.throws(() => validateTestTreePathLength('\\\\' + 's'.repeat(256) + '\\share'),
+    /Invalid test-tree UTF-8 path encoding/);
+  assert.throws(() => validateTestTreePathLength('\\\\server\\' + 's'.repeat(256)),
+    /Invalid test-tree UTF-8 path encoding/);
+});
