@@ -573,6 +573,7 @@ const privateRunnerBaselines = new WeakSet();
 const privateNativeScanEvidence = new WeakSet();
 const privateExternalScanEvidence = new WeakSet();
 const privateScanTransactions = new WeakMap();
+const privateScanMembership = new WeakMap();
 const scanTransactionGet = WeakMap.prototype.get;
 const scanTransactionSet = WeakMap.prototype.set;
 const privatePendingScanTransactions = new WeakSet();
@@ -1178,6 +1179,7 @@ function checkTestInventory(
       recordCapturedTestTreeFileIdentity(scannedFiles, path, identity));
   verifyNativeScanResourceTransaction(transaction, evidence);
   reconcileNativeInventoryResources(scanRoot, scannedDirectories, scannedFiles, evidence);
+  verifyScanInventoryMembership(transaction, evidence, scannedDirectories, scannedFiles);
   verifyUniqueTestTreeInodes(scannedDirectories, scannedFiles);
   if (pinnedDirectories) {
     verifyTestTreeDirectoryIdentities(pinnedDirectories, scannedDirectories);
@@ -1580,11 +1582,32 @@ export function reconcileNativeInventoryResources(root, directories, files, evid
   return true;
 }
 
+// Bind exact path and kind membership to the issued evidence, not just totals.
+export function verifyScanInventoryMembership(transaction, evidence, directories, files) {
+  verifyScanResourceTransaction(transaction, evidence);
+  const mismatch = () => { throw new Error('Test-tree scan membership mismatch'); };
+  const expected = applyPredicate(scanTransactionGet, privateScanMembership, [evidence]);
+  if (!expected || !isIdentityMap(directories) || !isIdentityMap(files) ||
+      mapSize(directories) + mapSize(files) !== mapSize(expected)) mismatch();
+  const iterator = openIdentityIterator(expected);
+  for (let index = 0; index < mapSize(expected); index++) {
+    const step = nextIdentityEntry(iterator);
+    if (step.done) mismatch();
+    const path = step.value[0];
+    const isDirectory = step.value[1] === 'directory';
+    if (!applyPredicate(mapHas, isDirectory ? directories : files, [path]) ||
+        applyPredicate(mapHas, isDirectory ? files : directories, [path])) mismatch();
+  }
+  if (!nextIdentityEntry(iterator).done) mismatch();
+  return true;
+}
+
 function scanNestedFilesystemTests(
   root, readEntries, inspectFile, inspectDirectory, onDirectory, onFile
 ) {
   const privateEnumeration = readEntries === readPrivateScannerEntries;
   const pending = [{ directory: root, depth: 0 }];
+  const membership = new IdentityMap();
   const entryBudget = createScanResourceCounter(10000, 'Test-tree enumeration entry resource budget exceeded');
   const descriptorBudget = createScanResourceCounter(2000000, 'Test-tree enumeration descriptor reconciliation budget exceeded');
   const pathBudget = createScanResourceCounter(MAX_INVENTORY_CODE_UNITS, 'Test-tree cumulative path resource budget exceeded');
@@ -1592,7 +1615,10 @@ function scanNestedFilesystemTests(
     const { directory, depth } = pending.pop();
     if (depth > 20) throw new Error('Nested tests scan exceeded depth limit');
     validateTestTreePathLength(directory);
-    if (depth === 0) pathBudget.charge(directory.length);
+    if (depth === 0) {
+      pathBudget.charge(directory.length);
+      applyPredicate(mapSet, membership, [directory, 'directory']);
+    }
     // Revalidate directory metadata just before enumerating each path.
     // Dirent alone cannot detect a parent replaced after its discovery.
     let entryMetadata = null;
@@ -1654,11 +1680,16 @@ function scanNestedFilesystemTests(
       if (entryType.symbolicLink) {
         throw new Error('Symbolic links under tests are not approved');
       }
+      if (applyPredicate(mapHas, membership, [childPath])) {
+        throw new Error('Duplicate test-tree scan membership path');
+      }
       if (entryType.directory) {
+        applyPredicate(mapSet, membership, [childPath, 'directory']);
         pending.push({ directory: childPath, depth: depth + 1 });
       } else if (!entryType.file) {
         throw new Error('Special filesystem entries under tests are not approved');
       } else {
+        applyPredicate(mapSet, membership, [childPath, 'file']);
         if (depth > 0 && hasExecutionTestSuffix(name)) {
           throw new Error('Nested filesystem test files are not approved');
         }
@@ -1699,6 +1730,7 @@ function scanNestedFilesystemTests(
   const evidence = freezeSnapshot({ __proto__: null, entries: entryBudget.evidence(),
     descriptorChecks: descriptorBudget.evidence(), pathUnits: pathBudget.evidence() });
   verifyScanResourceEvidence(evidence);
+  applyPredicate(scanTransactionSet, privateScanMembership, [evidence, membership]);
   applyPredicate(privateBaselineAdd, privateEnumeration ? privateNativeScanEvidence : privateExternalScanEvidence, [evidence]);
   return evidence;
 }
@@ -1972,6 +2004,7 @@ export function measureNativeScannerIsolation() {
         (path, _metadata, identity) => recordCapturedTestTreeFileIdentity(files, path, identity));
       verifyNativeScanResourceTransaction(transaction, evidence);
       reconcileNativeInventoryResources(root, directories, files, evidence);
+      verifyScanInventoryMembership(transaction, evidence, directories, files);
       verifyUniqueTestTreeInodes(directories, files);
       const elapsedMs = Number(process.hrtime.bigint() - start) / 1e6;
       if (mapSize(files) !== size || mapSize(directories) !== 1) {
