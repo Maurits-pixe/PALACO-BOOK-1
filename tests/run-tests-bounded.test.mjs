@@ -4587,3 +4587,37 @@ test('phase 194: external reader cannot claim native custody and patched WeakSet
     WeakSet.prototype.add = originalAdd;
   }
 });
+
+test('phase 195: authentic historical evidence cannot substitute across transactions', async () => {
+  const { createScanResourceTransaction: create, executeScanResourceTransaction: execute,
+    verifyScanResourceTransaction: verify } = await import('../scripts/run-tests-bounded.mjs');
+  const first = create(), second = create();
+  const a = execute(first, '/root', () => []);
+  const b = execute(second, '/root', () => []);
+  assert.deepEqual(a, b);
+  assert.notEqual(a, b);
+  assert.equal(verify(first, a), 'EXTERNAL_SCAN');
+  assert.equal(verify(second, b), 'EXTERNAL_SCAN');
+  assert.throws(() => verify(first, b), /transaction mismatch/);
+  assert.throws(() => verify(second, a), /transaction mismatch/);
+  assert.throws(() => verify(create(), a), /transaction mismatch/);
+  assert.throws(() => verify(Object.freeze(Object.create(null)), a), /transaction mismatch/);
+  assert.throws(() => execute(first, '/root', () => []), /Invalid or consumed/);
+});
+
+test('phase 195: failed and reentrant scan requests consume their transaction identity', async () => {
+  const { createScanResourceTransaction: create, executeScanResourceTransaction: execute,
+    verifyScanResourceTransaction: verify } = await import('../scripts/run-tests-bounded.mjs');
+  const failed = create();
+  assert.throws(() => execute(failed, '/root', () => { throw new Error('fixture failure'); }), /fixture failure/);
+  let calls = 0;
+  assert.throws(() => execute(failed, '/root', () => { calls++; return []; }), /Invalid or consumed/);
+  assert.equal(calls, 0);
+  const transaction = create();
+  const evidence = execute(transaction, '/root', () => {
+    assert.throws(() => execute(transaction, '/root', () => { calls++; return []; }), /Invalid or consumed/);
+    return [];
+  });
+  assert.equal(calls, 0);
+  assert.equal(verify(transaction, evidence), 'EXTERNAL_SCAN');
+});
