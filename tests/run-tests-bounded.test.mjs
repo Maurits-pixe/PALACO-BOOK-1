@@ -5746,3 +5746,85 @@ test('phase 221: matching states still require review and malformed descriptors 
   assert.equal(calls, 0);
   assert.throws(() => decode('x'.repeat(601)), /Invalid governance review envelope/);
 });
+
+test('phase 222: review commitment detects canonical changes without claiming provenance', async () => {
+  const { createHash } = await import('node:crypto');
+  const { encodeGovernanceReviewEnvelope: encode, digestGovernanceReviewEnvelope: digest,
+    verifyGovernanceReviewCommitment: verify } = await import('../scripts/run-tests-bounded.mjs');
+  const previousDigest = 'a'.repeat(64), firstDigest = 'b'.repeat(64), secondDigest = 'c'.repeat(64);
+  const comparisonDigest = createHash('sha256')
+    .update('PALACO-BOOK1-GOVERNANCE-COMPARISON-SHA256-V1\0previous=' + previousDigest +
+      '\ngeneration=2\nfirst=' + firstDigest + '\nsecond=' + secondDigest + '\n').digest('hex');
+  const review = { generation: 2, previousDigest, firstDigest, secondDigest, comparisonDigest,
+    selectedNextDigest: firstDigest, observedDigest: previousDigest, lockPresent: true };
+  const encoded = encode(review), pin = digest(encoded);
+  assert.equal(pin, createHash('sha256').update('PALACO-BOOK1-GOVERNANCE-REVIEW-SHA256-V1\0' + encoded).digest('hex'));
+  const verified = verify(encoded, pin);
+  assert.equal(verified.integrity, 'VERIFIED_AGAINST_SUPPLIED_DIGEST');
+  assert.equal(verified.sourceEvidence, 'UNVERIFIED');
+  assert.equal(verified.custody, 'UNVERIFIED');
+  assert.equal(verified.authorization, 'DENY');
+  assert.ok(Object.isFrozen(verified));
+  for (const change of [{ lockPresent: false }, { observedDigest: secondDigest }, { selectedNextDigest: secondDigest }]) {
+    const changed = encode({ ...review, ...change });
+    assert.notEqual(digest(changed), pin);
+    assert.throws(() => verify(changed, pin), /Governance review commitment mismatch/);
+  }
+  assert.throws(() => verify(encoded, pin.toUpperCase()), /Governance review commitment mismatch/);
+  assert.throws(() => digest(encoded + '\n'), /Invalid governance review envelope/);
+});
+
+test('phase 222: source reproduction distinguishes committed counterfeit from current signed observation', async () => {
+  const { mkdtempSync, rmSync, writeFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { generateKeyPairSync, sign, createHash } = await import('node:crypto');
+  const { createEvidenceLedger: genesis, encodeTrustedWitnessRoster: roster,
+    decodeTrustedWitnessRoster: decode, digestTrustedWitnessRoster: rosterDigest,
+    encodeWitnessRevocations: rev, digestWitnessRevocations: revDigest,
+    encodeRosterBoundHistoricalCheckpoint: checkpoint, encodeCheckpointFreshness: freshness,
+    digestGovernanceState: stateDigest, initializeGovernanceHead: initialize,
+    encodeGovernanceRecoveryAttestation: recovery, reviewSovereignGovernance: review,
+    encodeGovernanceReviewEnvelope: encode, digestGovernanceReviewEnvelope: digest,
+    verifyGovernanceReviewCommitment: verify, reverifyGovernanceReviewCommitment: reverify } =
+    await import('../scripts/run-tests-bounded.mjs');
+  const directory = mkdtempSync(join(tmpdir(), 'palaco-review-commitment-'));
+  try {
+    const keys = new Map();
+    const witness = () => {
+      const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+      const der = publicKey.export({ format: 'der', type: 'spki' });
+      const fingerprint = createHash('sha256').update('PALACO-BOOK1-CHECKPOINT-KEY-SHA256-V1\0').update(der).digest('hex');
+      keys.set(fingerprint, privateKey);
+      return { publicKeyHex: der.toString('hex'), fingerprint };
+    };
+    const a = witness(), b = witness(), t = witness(), r = witness(), g = genesis();
+    const encodedRoster = roster([a,b]), pin = rosterDigest(encodedRoster), revoked = rev([]), rp = revDigest(revoked);
+    const old = { generation: 1, ledger: g.ledger, count: 0, head: g.head, roster: encodedRoster,
+      revocations: revoked, issuedAt: 900, timeFingerprint: t.fingerprint };
+    const oldPin = stateDigest(1, 0, g.head, pin, rp, 900, t.fingerprint);
+    const signatures = decode(encodedRoster).map(m => sign(null, Buffer.from(checkpoint(0, g.head, m.fingerprint, pin)),
+      keys.get(m.fingerprint)).toString('hex'));
+    const next = { ...old, generation: 2, issuedAt: 1000, expiresAt: 1300, signatures,
+      timeSignature: sign(null, Buffer.from(freshness(2, 0, g.head, pin, rp, 1000, 1300, t.fingerprint)),
+        keys.get(t.fingerprint)).toString('hex') };
+    const selected = stateDigest(2, 0, g.head, pin, rp, 1000, t.fingerprint);
+    const challenge = 'c'.repeat(64);
+    initialize(directory, oldPin);
+    const signature = sign(null, Buffer.from(recovery(oldPin, selected, oldPin, false, challenge, r.fingerprint)),
+      keys.get(r.fingerprint)).toString('hex');
+    const args = [directory, old, oldPin, next, next, 1100, t.publicKeyHex, [], [], [], [],
+      selected, challenge, r.publicKeyHex, r.fingerprint, signature];
+    const live = review(...args), encoded = encode(live), commitment = digest(encoded);
+    const result = reverify(encoded, commitment, ...args);
+    assert.equal(result.sourceEvidence, 'REVERIFIED');
+    assert.equal(result.observation, 'REPRODUCED');
+    assert.equal(result.custody, 'UNVERIFIED');
+    assert.equal(result.authorization, 'DENY');
+    const fake = encode({ ...live, lockPresent: true });
+    assert.equal(verify(fake, digest(fake)).sourceEvidence, 'UNVERIFIED');
+    assert.throws(() => reverify(fake, digest(fake), ...args), /Governance review source reproduction mismatch/);
+    writeFileSync(join(directory, 'governance.lock'), '', { flag: 'wx' });
+    assert.throws(() => reverify(encoded, commitment, ...args), /Invalid recovery attestation/);
+  } finally { rmSync(directory, { recursive: true, force: true }); }
+});
