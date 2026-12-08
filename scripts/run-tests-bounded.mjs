@@ -7,7 +7,7 @@ import { spawnSync, execFileSync } from 'node:child_process';
 import { resolve, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { types as utilTypes } from 'node:util';
-import { createHash } from 'node:crypto';
+import { createHash, createPublicKey, verify as verifySignature } from 'node:crypto';
 import { openSync, closeSync, fsyncSync, fstatSync, readSync, linkSync, constants as fsConstants } from 'node:fs';
 
 // Pin the intrinsic invocation operation before metadata callbacks execute.
@@ -1942,6 +1942,45 @@ export function appendHistoricalEvidenceLedger(directory, ledger, expectedCount,
   const head = evidenceLedgerHash(record + '\n');
   return freezeSnapshot({ __proto__: null, ledger: ledger + record + ':' + head + '\n',
     count, head, authorization: 'DENY' });
+}
+
+// Checkpoint signatures bind an externally pinned Ed25519 public key and ledger anchor.
+export function encodeHistoricalEvidenceCheckpoint(count, head, signerFingerprint) {
+  if (!isSafeIdentityInteger(count) || count < 0 || count > MAX_EVIDENCE_LEDGER_RECORDS ||
+      sameDescriptorValue(count, -0) || typeof head !== 'string' || head.length !== 64 ||
+      !portableMatches(resourceDigestPattern, head) ||
+      (count === 0 && head !== evidenceLedgerGenesis) ||
+      typeof signerFingerprint !== 'string' || signerFingerprint.length !== 64 ||
+      !portableMatches(resourceDigestPattern, signerFingerprint)) {
+    throw new Error('Invalid historical evidence checkpoint');
+  }
+  return 'PALACO-BOOK1-CHECKPOINT-ED25519-V1\0count=' + count +
+    '\nhead=' + head + '\nsigner=' + signerFingerprint + '\n';
+}
+
+export function verifySignedHistoricalEvidenceCheckpoint(directory, ledger, count, head,
+  trustedPublicKeyHex, expectedFingerprint, signatureHex) {
+  // Canonical Ed25519 SPKI DER: fixed algorithm identifier and 32-byte public key.
+  if (typeof trustedPublicKeyHex !== 'string' || trustedPublicKeyHex.length !== 88 ||
+      !portableMatches(/^302a300506032b6570032100[0-9a-f]{64}$/, trustedPublicKeyHex) ||
+      typeof signatureHex !== 'string' || signatureHex.length !== 128 ||
+      !portableMatches(/^[0-9a-f]{128}$/, signatureHex)) {
+    throw new Error('Invalid historical checkpoint key or signature');
+  }
+  const keyBytes = Buffer.from(trustedPublicKeyHex, 'hex');
+  const hash = createHash('sha256');
+  applyPredicate(resourceHashUpdate, hash, ['PALACO-BOOK1-CHECKPOINT-KEY-SHA256-V1\0', 'utf8']);
+  applyPredicate(resourceHashUpdate, hash, [keyBytes]);
+  const fingerprint = applyPredicate(resourceHashDigest, hash, ['hex']);
+  if (fingerprint !== expectedFingerprint) throw new Error('Historical checkpoint signer mismatch');
+  const message = encodeHistoricalEvidenceCheckpoint(count, head, fingerprint);
+  const key = createPublicKey({ key: keyBytes, format: 'der', type: 'spki' });
+  if (!verifySignature(null, Buffer.from(message, 'utf8'), key, Buffer.from(signatureHex, 'hex'))) {
+    throw new Error('Historical checkpoint signature mismatch');
+  }
+  verifyHistoricalEvidenceLedger(directory, ledger, count, head);
+  return freezeSnapshot({ __proto__: null, count, head, signerFingerprint: fingerprint,
+    integrity: 'VERIFIED', signature: 'VERIFIED', custody: 'UNVERIFIED', authorization: 'DENY' });
 }
 
 // All native execution evidence checks are mandatory and ordered.
