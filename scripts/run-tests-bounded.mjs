@@ -2109,6 +2109,48 @@ export function decodeTrustedWitnessRoster(encoded) {
   return freezeSnapshot(roster);
 }
 
+// V2 signatures bind the complete canonical roster, not just individual keys.
+export function digestTrustedWitnessRoster(encoded) {
+  decodeTrustedWitnessRoster(encoded);
+  const hash = createHash('sha256');
+  applyPredicate(resourceHashUpdate, hash, ['PALACO-BOOK1-WITNESS-ROSTER-SHA256-V1\0', 'utf8']);
+  applyPredicate(resourceHashUpdate, hash, [encoded, 'utf8']);
+  return applyPredicate(resourceHashDigest, hash, ['hex']);
+}
+
+export function encodeRosterBoundHistoricalCheckpoint(count, head, fingerprint, rosterDigest) {
+  encodeHistoricalEvidenceCheckpoint(count, head, fingerprint);
+  if (typeof rosterDigest !== 'string' || rosterDigest.length !== 64 ||
+      !portableMatches(resourceDigestPattern, rosterDigest)) {
+    throw new Error('Invalid witness roster digest');
+  }
+  return 'PALACO-BOOK1-CHECKPOINT-ED25519-V2\0count=' + count +
+    '\nhead=' + head + '\nsigner=' + fingerprint + '\nroster=' + rosterDigest + '\n';
+}
+
+export function verifyRosterBoundHistoricalCheckpoint(directory, ledger, count, head,
+  encodedRoster, expectedRosterDigest, signatures) {
+  const invalid = () => { throw new Error('Invalid roster-bound historical checkpoint'); };
+  const roster = decodeTrustedWitnessRoster(encodedRoster);
+  const digest = digestTrustedWitnessRoster(encodedRoster);
+  if (digest !== expectedRosterDigest || isInventoryProxy(signatures) ||
+      !isInventoryArray(signatures) || signatures.length !== roster.length) invalid();
+  for (let index = 0; index < roster.length; index++) {
+    const slot = ownDescriptor(signatures, index);
+    if (!slot || !hasOwnInventoryProperty(slot, 'value') ||
+        typeof slot.value !== 'string' || slot.value.length !== 128 ||
+        !portableMatches(/^[0-9a-f]{128}$/, slot.value)) invalid();
+    const member = roster[index];
+    const message = encodeRosterBoundHistoricalCheckpoint(count, head, member.fingerprint, digest);
+    const key = createPublicKey({ key: Buffer.from(member.publicKeyHex, 'hex'), format: 'der', type: 'spki' });
+    if (!verifySignature(null, Buffer.from(message, 'utf8'), key, Buffer.from(slot.value, 'hex'))) invalid();
+  }
+  verifyHistoricalEvidenceLedger(directory, ledger, count, head);
+  return freezeSnapshot({ __proto__: null, count, head, rosterDigest: digest,
+    witnesses: roster.length, signatureQuorum: 'VERIFIED', independence: 'UNVERIFIED',
+    custody: 'UNVERIFIED', authorization: 'DENY' });
+}
+
 // All native execution evidence checks are mandatory and ordered.
 export function verifyNativeExecutionEvidence(transaction, root, directories, files, evidence) {
   verifyNativeScanResourceTransaction(transaction, evidence);
