@@ -22,6 +22,34 @@ function list(v,max){
 }
 function tuple(v,n){const a=list(v,n);if(a.length!==n)throw new Error('Invalid operational tuple');return a;}
 function hex(v){if(typeof v!=='string'||!/^[0-9a-f]{64}$/.test(v))throw new Error('Invalid operational digest');return v;}
+// Phase 251: capture own primitive data once, before verification.
+function primitive(v){
+  if(typeof v!=='string'&&typeof v!=='number')throw new Error('Invalid operational primitive');
+  if(typeof v==='string'&&(v.length>720000||Buffer.byteLength(v)>720000))
+    throw new Error('Operational primitive size limit');
+  if(typeof v==='number'&&!Number.isSafeInteger(v))throw new Error('Invalid operational integer');
+  return v;
+}
+function captureTuple(v,n){return Object.freeze(tuple(v,n).map(primitive));}
+function captureIds(v,max){
+  const out=list(v,max).map(hex);
+  if(new Set(out).size!==out.length)throw new Error('Duplicate operational inventory');
+  return Object.freeze(out);
+}
+function captureBase(input){
+  return Object.freeze({
+    registry:captureTuple(own(input,'registry'),6),
+    revocation:captureTuple(own(input,'revocation'),4),
+    independence:captureTuple(own(input,'independence'),5),
+    storage:captureTuple(own(input,'storage'),4),
+    checkpoint:captureTuple(own(input,'checkpoint'),4),
+    history:captureIds(own(input,'history'),10000),
+    bundles:captureIds(own(input,'bundles'),10000),
+    spent:captureIds(own(input,'spent'),64),
+    transitionFingerprint:hex(own(input,'transitionFingerprint')),
+    issuance:Object.freeze(list(own(input,'issuance'),64).map(v=>captureTuple(v,3)))
+  });
+}
 const CONDITIONS=Object.freeze(['EXTERNAL_PINS_AND_CLOCK_AUTHENTICITY','NONCE_SINGLE_USE_AND_CUSTODY',
   'REAL_WORLD_SIGNER_INDEPENDENCE','EXTERNAL_DURABLE_STORAGE_AND_POWER_LOSS','ATOMIC_SNAPSHOT_AND_WRITER_QUIESCENCE',
   'HARD_PROCESS_ISOLATION_AND_PLATFORM_CERTIFICATION','CROSS_AUTHORITY_ASSESSOR_MIGRATION',
@@ -30,15 +58,17 @@ const CONDITIONS=Object.freeze(['EXTERNAL_PINS_AND_CLOCK_AUTHENTICITY','NONCE_SI
 // All pins and policy inputs are supplied by independently trusted custody.
 // Runtime measurements are deliberately excluded from the deterministic commitment.
 export function buildIntegratedAssuranceVI(evidenceDirectory,issuanceDirectory,input){
-  const base=own(input,'base');
+  const base=captureBase(own(input,'base'));
   const reg=tuple(own(base,'registry'),6),rev=tuple(own(base,'revocation'),4),
     ind=tuple(own(base,'independence'),5),storage=tuple(own(base,'storage'),4),
     cp=tuple(own(base,'checkpoint'),4),history=list(own(base,'history'),10000),
     spent=list(own(base,'spent'),64),issuance=list(own(base,'issuance'),64).map(v=>tuple(v,3));
-  const rotation=tuple(own(input,'rotation'),7),oldReg=tuple(rotation[3],6),oldRev=tuple(rotation[4],4);
-  const roster=tuple(own(input,'roster'),5),freshness=tuple(own(input,'freshness'),4);
-  const quorum=tuple(own(input,'quorum'),2),witnesses=list(quorum[1],16).map(v=>tuple(v,2));
-  const pins=list(own(input,'issuancePins'),64).map(v=>tuple(v,2));
+  const rotation=tuple(own(input,'rotation'),7),oldReg=captureTuple(rotation[3],6),oldRev=captureTuple(rotation[4],4);
+  for(const i of [0,1,2,5,6])primitive(rotation[i]);
+  const roster=captureTuple(own(input,'roster'),5),freshness=captureTuple(own(input,'freshness'),4);
+  const quorum=tuple(own(input,'quorum'),2),witnesses=list(quorum[1],16).map(v=>captureTuple(v,2));
+  primitive(quorum[0]);
+  const pins=list(own(input,'issuancePins'),64).map(v=>captureTuple(v,2));
   const snapshotDigest=hex(own(input,'snapshotDigest'));
   if(pins.length!==spent.length||issuance.length!==spent.length)throw new Error('Operational issuance coverage mismatch');
   const expected=new Set(spent.map(hex)),seen=new Set();
