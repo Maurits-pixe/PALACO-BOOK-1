@@ -828,6 +828,26 @@ function canonicalTestArguments(name) {
     : ['--test', 'tests/' + name]);
 }
 
+// Metadata-only consumers accept name records, but never execute their accessors.
+function snapshotMandatoryTestNames(planned) {
+  const errorMessage = 'Mandatory test file identity inventory is invalid';
+  const records = snapshotPlanArray(planned, 10000, errorMessage);
+  const names = [];
+  const seen = new IdentitySet();
+  for (let index = 0; index < records.length; index++) {
+    const record = records[index];
+    if (!record || typeof record !== 'object' || isInventoryProxy(record)) throw new Error(errorMessage);
+    const slot = ownDescriptor(record, 'name');
+    if (!slot || !hasOwnInventoryProperty(slot, 'value') || typeof slot.value !== 'string' ||
+        !/\.test\.(?:mjs|ts)$/.test(slot.value)) throw new Error(errorMessage);
+    validateTestTreeEntryName(slot.value, seen);
+    defineInventoryProperty(names, index, {
+      __proto__: null, value: slot.value, enumerable: true, writable: false, configurable: false,
+    });
+  }
+  return freezeSnapshot(names);
+}
+
 function snapshotExecutionPlan(planned) {
   const errorMessage = 'Mandatory test inventory changed during execution';
   const records = snapshotPlanArray(planned, 10000, errorMessage);
@@ -840,7 +860,7 @@ function snapshotExecutionPlan(planned) {
     const argsSlot = ownDescriptor(record, 'args');
     if (!nameSlot || !argsSlot || !hasOwnInventoryProperty(nameSlot, 'value') ||
         !hasOwnInventoryProperty(argsSlot, 'value') || typeof nameSlot.value !== 'string' ||
-        !/\\.test\\.(?:mjs|ts)$/.test(nameSlot.value)) throw new Error(errorMessage);
+        !/\.test\.(?:mjs|ts)$/.test(nameSlot.value)) throw new Error(errorMessage);
     const name = nameSlot.value;
     validateTestTreeEntryName(name, seen);
     const args = snapshotPlanStrings(argsSlot.value, 4, errorMessage);
@@ -1446,7 +1466,9 @@ function scanNestedFilesystemTests(
 // Never follow symbolic links or execute directories masquerading as test files.
 // The callback makes this rule independently testable without changing the runner.
 export function validateTestFileTypes(planned, inspect) {
-  for (const { name } of planned) {
+  const names = snapshotMandatoryTestNames(planned);
+  for (let index = 0; index < names.length; index++) {
+    const name = names[index];
     const metadata = inspect(name);
     const classification = classifyLinkedFile(metadata);
     if (classification !== 'accepted' && classification !== 'link-count') {
@@ -1461,8 +1483,10 @@ export function validateTestFileTypes(planned, inspect) {
 // Pin the device and inode of every mandatory test file for the suite.
 // This detects same-content replacement that HEAD-relative diffs cannot see.
 export function captureMandatoryTestIdentities(planned, inspect) {
+  const names = snapshotMandatoryTestNames(planned);
   const identities = new IdentityMap();
-  for (const { name } of planned) {
+  for (let index = 0; index < names.length; index++) {
+    const name = names[index];
     const stat = inspect(name);
     const identity = captureStatIdentity(stat, 'file');
     if (identity === null) {
@@ -1475,18 +1499,20 @@ export function captureMandatoryTestIdentities(planned, inspect) {
     }
     applyPredicate(mapSet, identities, [name, freezeSnapshot({ dev, ino })]);
   }
-  if (mapSize(identities) === 0 || mapSize(identities) !== planned.length) {
+  if (mapSize(identities) === 0 || mapSize(identities) !== names.length) {
     throw new Error('Mandatory test file identity inventory is invalid');
   }
   return identities;
 }
 
 export function verifyMandatoryTestIdentities(planned, inspect, identities) {
-  if (!(isIdentityMap(identities)) || mapSize(identities) !== planned.length) {
+  const names = snapshotMandatoryTestNames(planned);
+  if (!(isIdentityMap(identities)) || mapSize(identities) !== names.length) {
     throw new Error('Mandatory test file identity inventory changed');
   }
   const baseline = prepareExpectedIdentityBaseline(identities);
-  for (const { name } of planned) {
+  for (let index = 0; index < names.length; index++) {
+    const name = names[index];
     const expected = applyPredicate(mapGet, baseline.values, [name]);
     const stat = inspect(name);
     reconcileExpectedIdentityBaseline(baseline);
