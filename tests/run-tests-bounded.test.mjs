@@ -5105,3 +5105,58 @@ test('phase 209: witness roster accessors, proxies and missing signatures fail c
   assert.throws(() => verify('.', g.ledger, 0, g.head, new Proxy([{}, {}], {}), ['', '']), /witness quorum/);
   assert.throws(() => verify('.', g.ledger, 0, g.head, [{}, {}], ['']), /witness quorum/);
 });
+
+test('phase 210: integrated historical assurance verifies persisted evidence and signed membership', async () => {
+  const { mkdtempSync, rmSync, writeFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { generateKeyPairSync, sign, createHash } = await import('node:crypto');
+  const { createScanResourceTransaction: create, executeScanResourceTransaction: execute,
+    encodeScanResourceEnvelope: resource, encodeScanFilesystemManifest: manifest,
+    encodeScanTransactionCommitment: commitment, digestScanTransactionCommitment: digest,
+    persistDetachedScanEvidence: persist, createEvidenceLedger: genesis,
+    appendHistoricalEvidenceLedger: append, encodeHistoricalEvidenceCheckpoint: checkpoint,
+    verifyIntegratedHistoricalEvidence: verify } = await import('../scripts/run-tests-bounded.mjs');
+  const directory = mkdtempSync(join(tmpdir(), 'palaco-integrated-test-'));
+  try {
+    const store = ino => {
+      const tx = create();
+      const evidence = execute(tx, '/root', () => [], null,
+        () => ({ dev: 1, ino, isDirectory: () => true, isSymbolicLink: () => false }));
+      const d = digest(tx, evidence);
+      persist(directory, resource(tx, evidence), manifest(tx, evidence), commitment(tx, evidence), d);
+      return d;
+    };
+    const a = store(1), b = store(2), outside = store(3);
+    const g = genesis(), first = append(directory, g.ledger, g.count, g.head, a);
+    const second = append(directory, first.ledger, first.count, first.head, b);
+    const witness = () => {
+      const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+      const der = publicKey.export({ format: 'der', type: 'spki' });
+      const fingerprint = createHash('sha256').update('PALACO-BOOK1-CHECKPOINT-KEY-SHA256-V1\0').update(der).digest('hex');
+      return { member: { publicKeyHex: der.toString('hex'), fingerprint },
+        signature: sign(null, Buffer.from(checkpoint(second.count, second.head, fingerprint)), privateKey).toString('hex') };
+    };
+    const x = witness(), y = witness();
+    const roster = [x.member, y.member], signatures = [x.signature, y.signature];
+    const result = verify(directory, second.ledger, 2, second.head, roster, signatures, a);
+    assert.equal(result.membership, 'VERIFIED');
+    assert.equal(result.signatureQuorum, 'VERIFIED');
+    assert.equal(result.authorization, 'DENY');
+    assert.equal(result.freshness, 'UNVERIFIED');
+    assert.equal(verify(directory, second.ledger, 2, second.head, roster, signatures, b).selectedDigest, b);
+    assert.throws(() => verify(directory, second.ledger, 2, second.head, roster, signatures, outside), /absent from historical ledger/);
+    assert.throws(() => verify(directory, first.ledger, 1, first.head, roster, signatures, a), /witness quorum/);
+    assert.throws(() => verify(directory, second.ledger, 2, second.head, roster, [x.signature, x.signature], a), /witness quorum/);
+    writeFileSync(join(directory, b + '.evidence'), 'corrupt');
+    assert.throws(() => verify(directory, second.ledger, 2, second.head, roster, signatures, a), /Invalid stored evidence framing/);
+  } finally { rmSync(directory, { recursive: true, force: true }); }
+});
+
+test('phase 210: empty history cannot attest selected evidence', async () => {
+  const { createEvidenceLedger: genesis, verifyIntegratedHistoricalEvidence: verify } =
+    await import('../scripts/run-tests-bounded.mjs');
+  const g = genesis();
+  assert.throws(() => verify('.', g.ledger, 0, g.head, [], [], 'a'.repeat(64)), /absent from historical ledger/);
+  assert.throws(() => verify('.', g.ledger, 0, g.head, [], [], '../escape'), /Invalid selected historical evidence digest/);
+});
