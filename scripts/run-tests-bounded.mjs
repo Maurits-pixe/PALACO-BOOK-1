@@ -1169,11 +1169,13 @@ function checkTestInventory(
   validateTestFileTypes(planned, (name) => lstatSync(resolve('tests', name)));
   const scannedDirectories = new IdentityMap();
   const scannedFiles = new IdentityMap();
-  scanNestedFilesystemTests(resolve('tests'), readPrivateScannerEntries, lstatSync, lstatSync,
+  const transaction = createScanResourceTransaction();
+  const evidence = executeScanResourceTransaction(transaction, resolve('tests'), readPrivateScannerEntries, lstatSync, lstatSync,
     (directory, _metadata, identity) =>
       recordCapturedTestTreeDirectoryIdentity(scannedDirectories, directory, identity),
     (path, _metadata, identity) =>
       recordCapturedTestTreeFileIdentity(scannedFiles, path, identity));
+  verifyNativeScanResourceTransaction(transaction, evidence);
   verifyUniqueTestTreeInodes(scannedDirectories, scannedFiles);
   if (pinnedDirectories) {
     verifyTestTreeDirectoryIdentities(pinnedDirectories, scannedDirectories);
@@ -1534,6 +1536,14 @@ export function verifyScanResourceTransaction(transaction, evidence) {
     throw new Error('Test-tree resource evidence transaction mismatch');
   }
   return source;
+}
+
+// A structurally valid external scan must never satisfy the native runner gate.
+export function verifyNativeScanResourceTransaction(transaction, evidence) {
+  if (verifyScanResourceTransaction(transaction, evidence) !== 'NATIVE_SCAN') {
+    throw new Error('Native test-tree resource evidence required');
+  }
+  return true;
 }
 
 function scanNestedFilesystemTests(
@@ -1922,9 +1932,11 @@ export function measureNativeScannerIsolation() {
       const directories = new IdentityMap();
       const files = new IdentityMap();
       const start = process.hrtime.bigint();
-      scanNestedFilesystemTests(root, readPrivateScannerEntries, lstatSync, lstatSync,
+      const transaction = createScanResourceTransaction();
+      const evidence = executeScanResourceTransaction(transaction, root, readPrivateScannerEntries, lstatSync, lstatSync,
         (path, _metadata, identity) => recordCapturedTestTreeDirectoryIdentity(directories, path, identity),
         (path, _metadata, identity) => recordCapturedTestTreeFileIdentity(files, path, identity));
+      verifyNativeScanResourceTransaction(transaction, evidence);
       verifyUniqueTestTreeInodes(directories, files);
       const elapsedMs = Number(process.hrtime.bigint() - start) / 1e6;
       if (mapSize(files) !== size || mapSize(directories) !== 1) {
