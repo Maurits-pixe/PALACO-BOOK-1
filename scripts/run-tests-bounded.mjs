@@ -1686,6 +1686,34 @@ export function summarizeNativeScannerPerformance() {
   return freezeSnapshot({ trials: freezeSnapshot(trials), summaries: freezeSnapshot(summaries) });
 }
 
+// Compare fixed diagnostic workloads without asserting equivalent scope or an SLA.
+export function summarizeCombinedScannerEvidence() {
+  const baseline = summarizePrivateBaselinePerformance();
+  const native = summarizeNativeScannerPerformance();
+  const comparisons = [];
+  if (baseline.summaries.length !== 3 || native.summaries.length !== 3) {
+    throw new Error('Performance evidence inventory mismatch');
+  }
+  for (let index = 0; index < 3; index++) {
+    const b = baseline.summaries[index];
+    const n = native.summaries[index];
+    const size = [100, 1000, 4000][index];
+    if (b.size !== size || n.size !== size || b.trials !== 3 || n.trials !== 3) {
+      throw new Error('Performance evidence scale mismatch');
+    }
+    const baselineUs = b.verificationMedianUsPerIdentity;
+    const nativeUs = n.medianUsPerFile;
+    if (!isSafeIdentityInteger(size) ||
+        !Number.isFinite(baselineUs) || baselineUs < 0 ||
+        !Number.isFinite(nativeUs) || nativeUs < 0) {
+      throw new Error('Invalid normalized performance evidence');
+    }
+    comparisons.push(freezeSnapshot({ size, baselineUsPerIdentity: baselineUs,
+      nativeUsPerFile: nativeUs }));
+  }
+  return freezeSnapshot({ baseline, native, comparisons: freezeSnapshot(comparisons) });
+}
+
 export function main() {
   let planned;
   let checkoutHead;
