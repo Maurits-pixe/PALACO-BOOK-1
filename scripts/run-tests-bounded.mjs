@@ -2237,6 +2237,60 @@ export function verifyRevocationAwareHistoricalCheckpoint(directory, ledger, cou
     custody: 'UNVERIFIED', authorization: 'DENY' });
 }
 
+// A succession is a dual-consent transition, not proof of current governance.
+export function encodeWitnessSuccession(generation, previousRoster, nextRoster,
+  previousRevocations, nextRevocations, role, fingerprint) {
+  const invalid = () => { throw new Error('Invalid witness succession'); };
+  if (!isSafeIdentityInteger(generation) || generation < 1 ||
+      (role !== 'OUTGOING' && role !== 'INCOMING')) invalid();
+  const values = [previousRoster, nextRoster, previousRevocations, nextRevocations, fingerprint];
+  for (let index = 0; index < values.length; index++) {
+    if (typeof values[index] !== 'string' || values[index].length !== 64 ||
+        !portableMatches(resourceDigestPattern, values[index])) invalid();
+  }
+  if (previousRoster === nextRoster) invalid();
+  return 'PALACO-BOOK1-WITNESS-SUCCESSION-ED25519-V1\0generation=' + generation +
+    '\npreviousRoster=' + previousRoster + '\nnextRoster=' + nextRoster +
+    '\npreviousRevocations=' + previousRevocations + '\nnextRevocations=' + nextRevocations +
+    '\nrole=' + role + '\nsigner=' + fingerprint + '\n';
+}
+
+export function verifyWitnessSuccession(generation, previousRoster, expectedPreviousRoster,
+  nextRoster, previousRevocations, expectedPreviousRevocations, nextRevocations,
+  outgoingSignatures, incomingSignatures) {
+  const invalid = () => { throw new Error('Invalid witness succession'); };
+  const oldMembers = decodeTrustedWitnessRoster(previousRoster);
+  const newMembers = decodeTrustedWitnessRoster(nextRoster);
+  const oldPin = digestTrustedWitnessRoster(previousRoster);
+  const newPin = digestTrustedWitnessRoster(nextRoster);
+  const oldRev = digestWitnessRevocations(previousRevocations);
+  const newRev = digestWitnessRevocations(nextRevocations);
+  if (oldPin !== expectedPreviousRoster || oldRev !== expectedPreviousRevocations || oldPin === newPin) invalid();
+  const earlier = decodeWitnessRevocations(previousRevocations);
+  const later = decodeWitnessRevocations(nextRevocations);
+  const oldSet = new IdentitySet(), newSet = new IdentitySet();
+  for (let i = 0; i < earlier.length; i++) applyPredicate(setAdd, oldSet, [earlier[i]]);
+  for (let i = 0; i < later.length; i++) applyPredicate(setAdd, newSet, [later[i]]);
+  for (let i = 0; i < earlier.length; i++) if (!applyPredicate(setHas, newSet, [earlier[i]])) invalid();
+  const check = (members, signatures, revoked, role) => {
+    if (isInventoryProxy(signatures) || !isInventoryArray(signatures) || signatures.length !== members.length) invalid();
+    for (let i = 0; i < members.length; i++) {
+      const member = members[i], slot = ownDescriptor(signatures, i);
+      if (applyPredicate(setHas, revoked, [member.fingerprint]) || !slot ||
+          !hasOwnInventoryProperty(slot, 'value') || typeof slot.value !== 'string' ||
+          slot.value.length !== 128 || !portableMatches(/^[0-9a-f]{128}$/, slot.value)) invalid();
+      const message = encodeWitnessSuccession(generation, oldPin, newPin, oldRev, newRev, role, member.fingerprint);
+      const key = createPublicKey({ key: Buffer.from(member.publicKeyHex, 'hex'), format: 'der', type: 'spki' });
+      if (!verifySignature(null, Buffer.from(message, 'utf8'), key, Buffer.from(slot.value, 'hex'))) invalid();
+    }
+  };
+  check(oldMembers, outgoingSignatures, oldSet, 'OUTGOING');
+  check(newMembers, incomingSignatures, newSet, 'INCOMING');
+  return freezeSnapshot({ __proto__: null, generation, previousRosterDigest: oldPin,
+    rosterDigest: newPin, previousRevocationDigest: oldRev, revocationDigest: newRev,
+    succession: 'VERIFIED', freshness: 'UNVERIFIED', independence: 'UNVERIFIED', authorization: 'DENY' });
+}
+
 // All native execution evidence checks are mandatory and ordered.
 export function verifyNativeExecutionEvidence(transaction, root, directories, files, evidence) {
   verifyNativeScanResourceTransaction(transaction, evidence);
