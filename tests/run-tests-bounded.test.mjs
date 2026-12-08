@@ -4790,3 +4790,32 @@ test('phase 201: canonical envelope rejects noncanonical and excessive input', a
   ]) assert.throws(() => decode(invalid), /Invalid test-tree resource (envelope|evidence)/);
   assert.equal(decode(valid).pathUnits.used, 5);
 });
+
+test('phase 202: resource digest matches independent domain-separated SHA-256', async () => {
+  const { createHash } = await import('node:crypto');
+  const { digestScanResourceEnvelope: digest, verifyScanResourceEnvelopeDigest: verify } =
+    await import('../scripts/run-tests-bounded.mjs');
+  const envelope = 'PALACO-BOOK1-RESOURCE-V1\nentries=0\ndescriptorChecks=0\npathUnits=5\n';
+  const expected = createHash('sha256').update('PALACO-BOOK1-RESOURCE-SHA256-V1\0' + envelope, 'utf8').digest('hex');
+  assert.equal(digest(envelope), expected);
+  assert.equal(verify(envelope, expected), true);
+  assert.throws(() => verify(envelope, createHash('sha256').update(envelope).digest('hex')), /digest mismatch/);
+  const changed = envelope.replace('pathUnits=5', 'pathUnits=6');
+  assert.throws(() => verify(changed, expected), /digest mismatch/);
+  // A recomputed digest is not an authenticity claim.
+  assert.equal(verify(changed, digest(changed)), true);
+});
+
+test('phase 202: malformed digest and noncanonical envelope fail closed', async () => {
+  const { digestScanResourceEnvelope: digest, verifyScanResourceEnvelopeDigest: verify } =
+    await import('../scripts/run-tests-bounded.mjs');
+  const envelope = 'PALACO-BOOK1-RESOURCE-V1\nentries=0\ndescriptorChecks=0\npathUnits=5\n';
+  const expected = digest(envelope);
+  for (const invalid of ['a'.repeat(63), 'a'.repeat(65), 'G'.repeat(64),
+    'A'.repeat(64), expected + '\n', new String(expected), null]) {
+    assert.throws(() => verify(envelope, invalid), /Invalid test-tree resource digest/);
+  }
+  assert.throws(() => digest(envelope + '\n'), /Invalid test-tree resource envelope/);
+  assert.throws(() => verify(envelope.replace('entries=0', 'entries=00'), expected),
+    /Invalid test-tree resource envelope/);
+});
