@@ -3843,3 +3843,37 @@ test('scanner reconciles earlier entries after subsequent classification', () =>
   assert.throws(() => validateNestedFilesystemTests('/root', () => [first, later]),
     /enumeration entry descriptor changed/);
 });
+
+test('scanner detects cross-entry mutation before a later predicate restores it', () => {
+  const later = { name: 'second.json', isDirectory: () => false, isFile: () => true };
+  let restores = 0;
+  const first = { name: 'first.json',
+    isDirectory() { later.name = 'changed.json'; return false; },
+    isFile() { restores++; later.name = 'second.json'; return true; } };
+  assert.throws(() => validateNestedFilesystemTests('/root', () => [first, later]),
+    /enumeration entry descriptor changed/);
+  assert.equal(restores, 0);
+});
+
+test('scanner detects cross-entry mutation between predicate getters', () => {
+  const later = { name: 'second.json', isDirectory: () => false, isFile: () => true };
+  let restores = 0;
+  const first = { name: 'first.json',
+    get isDirectory() { later.name = 'changed.json'; return () => false; },
+    get isFile() { restores++; later.name = 'second.json'; return () => true; } };
+  assert.throws(() => validateNestedFilesystemTests('/root', () => [first, later]),
+    /enumeration entry descriptor changed/);
+  assert.equal(restores, 0);
+});
+
+test('scanner bounds cumulative cross-entry reconciliation before file inspections', () => {
+  const entries = Array.from({ length: 1001 }, (_, index) => ({
+    name: 'fixture-' + index + '.json', isDirectory: () => false, isFile: () => true,
+  }));
+  let inspections = 0;
+  assert.throws(() => validateNestedFilesystemTests('/root', () => entries, () => {
+    inspections++;
+    return { nlink: 1, isFile: () => true, isSymbolicLink: () => false };
+  }), /enumeration descriptor reconciliation budget exceeded/);
+  assert.equal(inspections, 0);
+});
