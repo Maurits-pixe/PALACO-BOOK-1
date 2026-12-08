@@ -4352,3 +4352,35 @@ test('tracked security paths enforce cumulative budget before inspection', () =>
     /inventory unavailable/);
   assert.equal(calls, 0);
 });
+
+test('recursive scanner cumulative path budget persists across directory boundaries', () => {
+  const root = '/' + Array(10).fill('r'.repeat(240)).join('/');
+  const dir = name => ({ name, isDirectory: () => true, isFile: () => false });
+  const file = name => ({ name, isDirectory: () => false, isFile: () => true });
+  const names = Array.from({ length: 400 }, (_, index) => 'fixture-' + index + '.json');
+  let reads = 0;
+  let inspections = 0;
+  assert.throws(() => validateNestedFilesystemTests(root, path => {
+    reads++;
+    return path === root ? [dir('a'), dir('b'), dir('c'), dir('d'), dir('e')]
+      : names.map(file);
+  }, () => {
+    inspections++;
+    return { nlink: 1, isFile: () => true, isSymbolicLink: () => false };
+  }), /cumulative path resource budget exceeded/);
+  assert.equal(reads, 6);
+  assert.equal(inspections, 1600);
+});
+
+test('recursive scanner accepts bounded cumulative paths across multiple directories', () => {
+  const root = '/root';
+  const dir = name => ({ name, isDirectory: () => true, isFile: () => false });
+  const file = name => ({ name, isDirectory: () => false, isFile: () => true });
+  const inspected = [];
+  validateNestedFilesystemTests(root, path =>
+    path === root ? [dir('a'), dir('b')] : [file('fixture.json')], path => {
+      inspected.push(path);
+      return { nlink: 1, isFile: () => true, isSymbolicLink: () => false };
+    });
+  assert.equal(inspected.length, 2);
+});
