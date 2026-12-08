@@ -3877,3 +3877,28 @@ test('scanner bounds cumulative cross-entry reconciliation before file inspectio
   }), /enumeration descriptor reconciliation budget exceeded/);
   assert.equal(inspections, 0);
 });
+
+test('external scanner cannot select native enumeration with an extra trust argument', () => {
+  const later = { name: 'second.json', isDirectory: () => false, isFile: () => true };
+  let restored = 0;
+  const first = { name: 'first.json',
+    isDirectory() { later.name = 'changed.json'; return false; },
+    isFile() { restored++; later.name = 'second.json'; return true; } };
+  assert.throws(() => validateNestedFilesystemTests('/root', () => [first, later],
+    null, null, null, null, true), /enumeration entry descriptor changed/);
+  assert.equal(restored, 0);
+});
+
+test('external scanner cannot select native enumeration through reader properties', () => {
+  const entries = Array.from({ length: 1001 }, (_, index) => ({
+    name: 'fixture-' + index + '.json', isDirectory: () => false, isFile: () => true,
+  }));
+  const reader = function readPrivateScannerEntries() { return entries; };
+  reader.privateEnumeration = true;
+  let inspections = 0;
+  assert.throws(() => validateNestedFilesystemTests('/root', reader, () => {
+    inspections++;
+    return { nlink: 1, isFile: () => true, isSymbolicLink: () => false };
+  }), /enumeration descriptor reconciliation budget exceeded/);
+  assert.equal(inspections, 0);
+});
