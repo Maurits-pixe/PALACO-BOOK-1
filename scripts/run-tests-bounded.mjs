@@ -18,6 +18,18 @@ const executionStringStartsWith = String.prototype.startsWith;
 const executionStringSlice = String.prototype.slice;
 const executionStringIncludes = String.prototype.includes;
 const executionRegExpExec = RegExp.prototype.exec;
+const portableNormalize = String.prototype.normalize;
+const portableLowerCase = String.prototype.toLowerCase;
+const portableCharCodeAt = String.prototype.charCodeAt;
+const portableByteLength = Buffer.byteLength;
+const portableBuffer = Buffer;
+function portableMatches(pattern, value) {
+  return applyPredicate(executionRegExpExec, pattern, [value]) !== null;
+}
+function portableUtf8Length(value) {
+  return applyPredicate(portableByteLength, portableBuffer, [value, 'utf8']);
+}
+
 const executionSuffixPattern = /\.test\.(?:mjs|ts)$/;
 const executionTrackedPattern = /^tests\/[^/]+\.test\.(?:mjs|ts)$/;
 function hasExecutionTestSuffix(name) {
@@ -1151,10 +1163,10 @@ function checkTestInventory(
 export function hasUnpairedUtf16Surrogate(value) {
   if (typeof value !== 'string') return true;
   for (let i = 0; i < value.length; i++) {
-    const unit = value.charCodeAt(i);
+    const unit = applyPredicate(portableCharCodeAt, value, [i]);
     if (unit >= 0xd800 && unit <= 0xdbff) {
       if (i + 1 >= value.length) return true;
-      const next = value.charCodeAt(++i);
+      const next = applyPredicate(portableCharCodeAt, value, [++i]);
       if (next < 0xdc00 || next > 0xdfff) return true;
     } else if (unit >= 0xdc00 && unit <= 0xdfff) {
       return true;
@@ -1166,18 +1178,18 @@ export function hasUnpairedUtf16Surrogate(value) {
 export function validateTestTreeEntryName(name, seenNames) {
   // Reject names which can resolve differently on Windows or macOS.
   if (typeof name !== 'string' || name.length === 0 ||
-      name === '.' || name === '..' || name.includes('/') ||
-      name.includes('\\') || /[<>:"|?*]/.test(name) ||
-      /[\x00-\x1f\x7f-\x9f]/.test(name) ||
-      /[\p{Cf}\p{Zl}\p{Zp}]/u.test(name) || /[. ]$/.test(name) ||
-      /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i.test(name) ||
-      !(isIdentitySet(seenNames)) || name !== name.normalize('NFC') ||
+      name === '.' || name === '..' || applyPredicate(executionStringIncludes, name, ['/']) ||
+      applyPredicate(executionStringIncludes, name, ['\\']) || portableMatches(/[<>:"|?*]/, name) ||
+      portableMatches(/[\x00-\x1f\x7f-\x9f]/, name) ||
+      portableMatches(/[\p{Cf}\p{Zl}\p{Zp}]/u, name) || portableMatches(/[. ]$/, name) ||
+      portableMatches(/^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i, name) ||
+      !(isIdentitySet(seenNames)) || name !== applyPredicate(portableNormalize, name, ['NFC']) ||
       hasUnpairedUtf16Surrogate(name) ||
-      Buffer.byteLength(name, 'utf8') > 255) {
+      portableUtf8Length(name) > 255) {
     throw new Error('Invalid or duplicate test-tree directory entry');
   }
   // Case-insensitive hosts can map distinct spellings to the same entry.
-  const portableKey = name.toLowerCase();
+  const portableKey = applyPredicate(portableLowerCase, name, []);
   if (applyPredicate(setHas, seenNames, [portableKey])) {
     throw new Error('Invalid or duplicate test-tree directory entry');
   }
