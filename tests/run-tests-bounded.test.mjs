@@ -4509,3 +4509,48 @@ test('phase 192: independent scans start with fresh resource counters', () => {
   assert.equal(second.entries.used, 0);
   assert.equal(second.descriptorChecks.used, 0);
 });
+
+test('phase 193: detached resource evidence rejects forged limits and invalid arithmetic', async () => {
+  const { verifyScanResourceEvidence } = await import('../scripts/run-tests-bounded.mjs');
+  const actual = validateNestedFilesystemTests('/root', () => []);
+  assert.equal(verifyScanResourceEvidence(actual), true);
+  const record = values => Object.freeze(Object.assign(Object.create(null), values));
+  for (const change of [
+    { limit: 4000001, used: 5, remaining: 3999996 },
+    { used: -1, remaining: 4000001 },
+    { used: -0, remaining: 4000000 },
+    { used: Number.MAX_SAFE_INTEGER + 1, remaining: 0 },
+    { used: 5.5, remaining: 3999994.5 },
+    { used: 5, remaining: 3999994 },
+    { used: NaN, remaining: 3999995 },
+  ]) {
+    const forged = record({ ...actual, pathUnits: record({ ...actual.pathUnits, ...change }) });
+    assert.throws(() => verifyScanResourceEvidence(forged), /Invalid test-tree resource evidence/);
+  }
+  // A structurally consistent detached record is not an authenticity claim.
+  const detached = record({ ...actual, pathUnits: record({ limit: 4000000, used: 7, remaining: 3999993 }) });
+  assert.equal(verifyScanResourceEvidence(detached), true);
+});
+
+test('phase 193: evidence verification refuses getters, proxies and extra fields without executing them', async () => {
+  const { verifyScanResourceEvidence } = await import('../scripts/run-tests-bounded.mjs');
+  const actual = validateNestedFilesystemTests('/root', () => []);
+  let calls = 0;
+  const accessor = Object.create(null);
+  Object.defineProperties(accessor, {
+    limit: { enumerable: true, value: 4000000 },
+    used: { enumerable: true, get() { calls++; return 5; } },
+    remaining: { enumerable: true, value: 3999995 },
+  });
+  Object.freeze(accessor);
+  const record = values => Object.freeze(Object.assign(Object.create(null), values));
+  const proxy = new Proxy(actual.pathUnits, { getPrototypeOf() { calls++; return null; } });
+  for (const value of [
+    record({ ...actual, pathUnits: accessor }),
+    record({ ...actual, pathUnits: proxy }),
+    record({ ...actual, extra: true }),
+    record({ ...actual, pathUnits: record({ ...actual.pathUnits, [Symbol('extra')]: true }) }),
+    record({ ...actual, pathUnits: { ...actual.pathUnits } }),
+  ]) assert.throws(() => verifyScanResourceEvidence(value), /Invalid test-tree resource evidence/);
+  assert.equal(calls, 0);
+});
