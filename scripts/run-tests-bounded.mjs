@@ -2291,6 +2291,63 @@ export function verifyWitnessSuccession(generation, previousRoster, expectedPrev
     succession: 'VERIFIED', freshness: 'UNVERIFIED', independence: 'UNVERIFIED', authorization: 'DENY' });
 }
 
+// Seconds since Unix epoch; the caller must supply independently trusted time.
+const MAX_CHECKPOINT_VALIDITY_SECONDS = 1800;
+export function encodeCheckpointFreshness(generation, count, head, rosterDigest,
+  revocationDigest, issuedAt, expiresAt, timeFingerprint) {
+  const invalid = () => { throw new Error('Invalid checkpoint freshness attestation'); };
+  encodeHistoricalEvidenceCheckpoint(count, head, timeFingerprint);
+  if (!isSafeIdentityInteger(generation) || generation < 1 ||
+      !isSafeIdentityInteger(issuedAt) || issuedAt < 1 ||
+      !isSafeIdentityInteger(expiresAt) || expiresAt <= issuedAt ||
+      expiresAt - issuedAt > MAX_CHECKPOINT_VALIDITY_SECONDS ||
+      typeof rosterDigest !== 'string' || rosterDigest.length !== 64 ||
+      !portableMatches(resourceDigestPattern, rosterDigest) ||
+      typeof revocationDigest !== 'string' || revocationDigest.length !== 64 ||
+      !portableMatches(resourceDigestPattern, revocationDigest)) invalid();
+  return 'PALACO-BOOK1-CHECKPOINT-FRESHNESS-ED25519-V1\0generation=' + generation +
+    '\ncount=' + count + '\nhead=' + head + '\nroster=' + rosterDigest +
+    '\nrevocations=' + revocationDigest + '\nissuedAt=' + issuedAt +
+    '\nexpiresAt=' + expiresAt + '\ntimeSigner=' + timeFingerprint + '\n';
+}
+
+export function verifyFreshHistoricalCheckpoint(directory, ledger, count, head,
+  generation, encodedRoster, expectedRosterDigest, signatures,
+  encodedRevocations, expectedRevocationDigest, issuedAt, expiresAt, trustedNow,
+  timePublicKeyHex, expectedTimeFingerprint, timeSignature) {
+  const invalid = () => { throw new Error('Invalid checkpoint freshness attestation'); };
+  const message = encodeCheckpointFreshness(generation, count, head, expectedRosterDigest,
+    expectedRevocationDigest, issuedAt, expiresAt, expectedTimeFingerprint);
+  if (!isSafeIdentityInteger(trustedNow) || trustedNow < issuedAt || trustedNow >= expiresAt ||
+      typeof timePublicKeyHex !== 'string' || timePublicKeyHex.length !== 88 ||
+      !portableMatches(/^302a300506032b6570032100[0-9a-f]{64}$/, timePublicKeyHex) ||
+      typeof timeSignature !== 'string' || timeSignature.length !== 128 ||
+      !portableMatches(/^[0-9a-f]{128}$/, timeSignature)) invalid();
+  const bytes = Buffer.from(timePublicKeyHex, 'hex');
+  const hash = createHash('sha256');
+  applyPredicate(resourceHashUpdate, hash, ['PALACO-BOOK1-CHECKPOINT-KEY-SHA256-V1\0', 'utf8']);
+  applyPredicate(resourceHashUpdate, hash, [bytes]);
+  if (applyPredicate(resourceHashDigest, hash, ['hex']) !== expectedTimeFingerprint) invalid();
+  const roster = decodeTrustedWitnessRoster(encodedRoster);
+  const revoked = decodeWitnessRevocations(encodedRevocations);
+  for (let i = 0; i < roster.length; i++) {
+    if (roster[i].fingerprint === expectedTimeFingerprint) invalid();
+  }
+  for (let i = 0; i < revoked.length; i++) {
+    if (revoked[i] === expectedTimeFingerprint) invalid();
+  }
+  const key = createPublicKey({ key: bytes, format: 'der', type: 'spki' });
+  if (!verifySignature(null, Buffer.from(message, 'utf8'), key, Buffer.from(timeSignature, 'hex'))) invalid();
+  const checkpoint = verifyRevocationAwareHistoricalCheckpoint(directory, ledger, count, head,
+    encodedRoster, expectedRosterDigest, signatures, encodedRevocations, expectedRevocationDigest);
+  return freezeSnapshot({ __proto__: null, generation, count, head,
+    rosterDigest: checkpoint.rosterDigest, revocationDigest: checkpoint.revocationDigest,
+    witnesses: checkpoint.witnesses, signatureQuorum: 'VERIFIED', revocationCheck: 'VERIFIED',
+    freshness: 'VERIFIED_AGAINST_SUPPLIED_TIME', issuedAt, expiresAt,
+    timeFingerprint: expectedTimeFingerprint, independence: 'UNVERIFIED',
+    custody: 'UNVERIFIED', authorization: 'DENY' });
+}
+
 // All native execution evidence checks are mandatory and ordered.
 export function verifyNativeExecutionEvidence(transaction, root, directories, files, evidence) {
   verifyNativeScanResourceTransaction(transaction, evidence);
