@@ -4035,3 +4035,54 @@ test('execution inventory refuses sparse and accessor argument slots', () => {
   }
   assert.equal(calls, 0);
 });
+
+test('canonical generated execution plans survive inventory verification', () => {
+  const names = ['alpha.test.mjs', 'beta.test.ts'];
+  assert.doesNotThrow(() => validateTestInventorySnapshot(planTestFiles(names), names,
+    names.map(name => 'tests/' + name)));
+});
+
+test('metadata consumers reject accessor and proxy plan records before inspection', () => {
+  let calls = 0;
+  const accessor = { get name() { calls++; return 'alpha.test.mjs'; } };
+  const proxy = new Proxy({ name: 'alpha.test.mjs' }, {
+    getOwnPropertyDescriptor() { calls++; throw new Error('trap'); },
+  });
+  const inspect = () => { calls++; return null; };
+  for (const record of [accessor, proxy]) {
+    assert.throws(() => validateTestFileTypes([record], inspect), /inventory is invalid/);
+    assert.throws(() => captureMandatoryTestIdentities([record], inspect), /inventory is invalid/);
+    assert.throws(() => verifyMandatoryTestIdentities([record], inspect, new Map()), /inventory is invalid/);
+  }
+  assert.equal(calls, 0);
+});
+
+test('metadata consumers pin all planned names before inspection callbacks', () => {
+  const original = ['alpha.test.mjs', 'beta.test.ts'];
+  const stat = index => ({ dev: 5, ino: index + 1, nlink: 1,
+    isFile: () => true, isSymbolicLink: () => false });
+  for (const operation of [
+    (planned, inspect) => validateTestFileTypes(planned, inspect),
+    (planned, inspect) => captureMandatoryTestIdentities(planned, inspect),
+    (planned, inspect) => verifyMandatoryTestIdentities(planned, inspect,
+      new Map(original.map((name, index) => [name, { dev: 5, ino: index + 1 }]))),
+  ]) {
+    const planned = original.map(name => ({ name }));
+    const paths = [];
+    operation(planned, name => {
+      paths.push(name);
+      planned[1].name = 'replacement.test.ts';
+      return stat(paths.length - 1);
+    });
+    assert.deepEqual(paths, original);
+  }
+});
+
+test('metadata consumers reject duplicate planned names before inspection', () => {
+  let calls = 0;
+  const planned = [{ name: 'alpha.test.mjs' }, { name: 'alpha.test.mjs' }];
+  const inspect = () => { calls++; return null; };
+  assert.throws(() => captureMandatoryTestIdentities(planned, inspect), /Invalid or duplicate/);
+  assert.throws(() => validateTestFileTypes(planned, inspect), /Invalid or duplicate/);
+  assert.equal(calls, 0);
+});
