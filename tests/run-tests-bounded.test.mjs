@@ -1208,6 +1208,8 @@ test('UTF-8 path validator retains separate encoding and length errors', () => {
   assert.throws(() => validateTestTreePathLength(boundedAsciiTestRoot(4096)), 
     /UTF-8 path exceeds 4095-byte limit/);
   assert.throws(() => validateTestTreePathLength('/root/\u0000' + boundedAsciiTestRoot(4096).slice(6)),
+    /UTF-8 path exceeds 4095-byte limit/);
+  assert.throws(() => validateTestTreePathLength('/root/\u0000file'),
     /Invalid test-tree UTF-8 path encoding/);
   assert.doesNotThrow(() => validateTestTreePathLength('/root/' + '🚀'.repeat(60)));
 });
@@ -4289,4 +4291,36 @@ test('bounded UNC component parser retains server and share limits', () => {
     /Invalid test-tree UTF-8 path encoding/);
   assert.throws(() => validateTestTreePathLength('\\\\server\\' + 's'.repeat(256)),
     /Invalid test-tree UTF-8 path encoding/);
+});
+
+test('execution planner rejects oversized filename inventory entries before classification', () => {
+  const valid = ['alpha.test.mjs', 'beta.test.ts'];
+  for (const name of ['a'.repeat(100000), 'a'.repeat(100000) + '.test.mjs']) {
+    assert.throws(() => planTestFiles([...valid, name]), /filename inventory is unavailable/);
+  }
+  assert.throws(() => planTestFiles([...valid, 'é'.repeat(128) + '.test.mjs']),
+    /Invalid or duplicate/);
+  assert.doesNotThrow(() => planTestFiles([...valid, 'a'.repeat(246) + '.test.mjs']));
+});
+
+test('tracked inventory and canonical arguments reject oversized scalar input', () => {
+  const names = ['alpha.test.mjs', 'beta.test.ts'];
+  const tracked = names.map(name => 'tests/' + name);
+  const planned = planTestFiles(names);
+  assert.throws(() => validateTrackedTestInventory(planned, [...tracked, 'a'.repeat(4096)]),
+    /inventory is unavailable/);
+  assert.throws(() => validateTestInventorySnapshot([
+    { name: names[0], args: ['--test', 'a'.repeat(262)] }, planned[1],
+  ], names, tracked), /inventory changed/);
+});
+
+test('portable entry and metadata consumers reject oversized names before inspection', () => {
+  const name = 'a'.repeat(100000) + '.test.mjs';
+  const seen = new Set();
+  assert.throws(() => validateTestTreeEntryName(name, seen), /Invalid or duplicate/);
+  let calls = 0;
+  assert.throws(() => captureMandatoryTestIdentities([{ name }], () => { calls++; }),
+    /inventory is invalid/);
+  assert.equal(calls, 0);
+  assert.equal(seen.size, 0);
 });
