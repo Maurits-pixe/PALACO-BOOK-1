@@ -4135,3 +4135,69 @@ test('execution planner uses captured regular expression execution', () => {
   assert.equal(calls, 0);
   assert.deepEqual(planned.map(item => item.name), ['alpha.test.mjs', 'beta.test.ts']);
 });
+
+test('portable entry validation retains Unicode normalization and case collision checks after intrinsic replacement', () => {
+  const normalize = String.prototype.normalize;
+  const lower = String.prototype.toLowerCase;
+  const seen = new Set();
+  let rejectedNormalization = false;
+  let rejectedCollision = false;
+  try {
+    String.prototype.normalize = function () { return String(this); };
+    String.prototype.toLowerCase = function () { return String(this); };
+    validateTestTreeEntryName('Case.json', seen);
+    try { validateTestTreeEntryName('case.json', seen); } catch (error) {
+      rejectedCollision = error.message === 'Invalid or duplicate test-tree directory entry';
+    }
+    try { validateTestTreeEntryName('cafe\u0301.json', seen); } catch (error) {
+      rejectedNormalization = error.message === 'Invalid or duplicate test-tree directory entry';
+    }
+  } finally {
+    String.prototype.normalize = normalize;
+    String.prototype.toLowerCase = lower;
+  }
+  assert.equal(rejectedNormalization, true);
+  assert.equal(rejectedCollision, true);
+});
+
+test('portable entry validation retains separator and reserved-name checks after method replacement', () => {
+  const includes = String.prototype.includes;
+  const exec = RegExp.prototype.exec;
+  const seen = new Set();
+  let rejected = 0;
+  try {
+    String.prototype.includes = () => false;
+    RegExp.prototype.exec = () => null;
+    for (const name of ['nested/file.json', 'CON.json', 'bad?.json', 'hidden\u200b.json']) {
+      try { validateTestTreeEntryName(name, seen); } catch (error) {
+        if (error.message !== 'Invalid or duplicate test-tree directory entry') throw error;
+        rejected++;
+      }
+    }
+  } finally {
+    String.prototype.includes = includes;
+    RegExp.prototype.exec = exec;
+  }
+  assert.equal(rejected, 4);
+});
+
+test('portable entry validation retains UTF-16 and UTF-8 limits after intrinsic replacement', () => {
+  const charCodeAt = String.prototype.charCodeAt;
+  const byteLength = Buffer.byteLength;
+  const oversized = 'é'.repeat(128);
+  let malformed;
+  let rejected = false;
+  try {
+    String.prototype.charCodeAt = () => 65;
+    Buffer.byteLength = () => 1;
+    malformed = hasUnpairedUtf16Surrogate('\ud800');
+    try { validateTestTreeEntryName(oversized, new Set()); } catch (error) {
+      rejected = error.message === 'Invalid or duplicate test-tree directory entry';
+    }
+  } finally {
+    String.prototype.charCodeAt = charCodeAt;
+    Buffer.byteLength = byteLength;
+  }
+  assert.equal(malformed, true);
+  assert.equal(rejected, true);
+});
