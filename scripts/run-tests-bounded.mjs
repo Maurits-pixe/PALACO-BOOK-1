@@ -2598,6 +2598,44 @@ export function verifyGovernanceRecoveryAttestation(directory, previousDigest, n
     writerDeath: 'UNVERIFIED', recoveryExecution: 'BLOCKED', authorization: 'DENY' });
 }
 
+// Read-only consolidated review. Neither matching observations nor recovery
+// signatures authorize publication, lock removal or selection of a branch.
+export function reviewSovereignGovernance(directory, previous, expectedPreviousDigest,
+  left, right, trustedNow, timePublicKeyHex, leftOutgoing, leftIncoming, rightOutgoing, rightIncoming,
+  selectedNextDigest, trustedChallenge, recoveryPublicKeyHex, expectedRecoveryFingerprint, recoverySignature) {
+  const comparison = compareVerifiedGovernanceAdvances(directory, previous, expectedPreviousDigest,
+    left, right, trustedNow, timePublicKeyHex, leftOutgoing, leftIncoming, rightOutgoing, rightIncoming);
+  if (selectedNextDigest !== comparison.firstDigest && selectedNextDigest !== comparison.secondDigest) {
+    throw new Error('Recovery candidate absent from verified governance comparison');
+  }
+  // Separate recovery signer from both candidate rosters, the previous roster,
+  // the time signer and all supplied revocation snapshots.
+  for (const state of [previous, left, right]) {
+    const roster = decodeTrustedWitnessRoster(ownDescriptor(state, 'roster').value);
+    const revoked = decodeWitnessRevocations(ownDescriptor(state, 'revocations').value);
+    if (ownDescriptor(state, 'timeFingerprint').value === expectedRecoveryFingerprint) {
+      throw new Error('Recovery signer role overlap');
+    }
+    for (let i = 0; i < roster.length; i++) {
+      if (roster[i].fingerprint === expectedRecoveryFingerprint) throw new Error('Recovery signer role overlap');
+    }
+    for (let i = 0; i < revoked.length; i++) {
+      if (revoked[i] === expectedRecoveryFingerprint) throw new Error('Recovery signer revoked');
+    }
+  }
+  const recovery = verifyGovernanceRecoveryAttestation(directory, expectedPreviousDigest,
+    selectedNextDigest, trustedChallenge, recoveryPublicKeyHex, expectedRecoveryFingerprint, recoverySignature);
+  const quarantine = comparison.verdict === 'SPLIT_VIEW' || recovery.disposition === 'UNEXPECTED_HEAD';
+  return freezeSnapshot({ __proto__: null, generation: comparison.generation,
+    previousDigest: comparison.previousDigest, comparisonDigest: comparison.comparisonDigest,
+    firstDigest: comparison.firstDigest, secondDigest: comparison.secondDigest,
+    selectedNextDigest, observedDigest: recovery.observedDigest, lockPresent: recovery.lockPresent,
+    comparisonVerdict: comparison.verdict, recoveryDisposition: recovery.disposition,
+    recoverySignature: recovery.signature, disposition: quarantine ? 'QUARANTINE_REQUIRED' : 'REVIEW_REQUIRED',
+    independence: 'UNVERIFIED', writerDeath: 'UNVERIFIED', recoveryExecution: 'BLOCKED',
+    authorization: 'DENY' });
+}
+
 // All native execution evidence checks are mandatory and ordered.
 export function verifyNativeExecutionEvidence(transaction, root, directories, files, evidence) {
   verifyNativeScanResourceTransaction(transaction, evidence);
