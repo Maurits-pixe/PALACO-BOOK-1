@@ -5160,3 +5160,40 @@ test('phase 210: empty history cannot attest selected evidence', async () => {
   assert.throws(() => verify('.', g.ledger, 0, g.head, [], [], 'a'.repeat(64)), /absent from historical ledger/);
   assert.throws(() => verify('.', g.ledger, 0, g.head, [], [], '../escape'), /Invalid selected historical evidence digest/);
 });
+
+test('phase 211: canonical witness roster round trip and deterministic ordering', async () => {
+  const { generateKeyPairSync, createHash } = await import('node:crypto');
+  const { encodeTrustedWitnessRoster: encode, decodeTrustedWitnessRoster: decode } =
+    await import('../scripts/run-tests-bounded.mjs');
+  const member = () => {
+    const { publicKey } = generateKeyPairSync('ed25519');
+    const der = publicKey.export({ format: 'der', type: 'spki' });
+    return { publicKeyHex: der.toString('hex'), fingerprint: createHash('sha256')
+      .update('PALACO-BOOK1-CHECKPOINT-KEY-SHA256-V1\0').update(der).digest('hex') };
+  };
+  const a = member(), b = member();
+  const encoded = encode([a, b]);
+  assert.equal(encode([b, a]), encoded);
+  const decoded = decode(encoded);
+  assert.equal(encode(decoded), encoded);
+  assert.ok(Object.isFrozen(decoded));
+  assert.ok(decoded.every(record => Object.isFrozen(record)));
+  assert.throws(() => encode([a, a]), /Invalid canonical witness roster/);
+  assert.throws(() => encode([a, { ...b, fingerprint: '0'.repeat(64) }]), /Invalid canonical witness roster/);
+  const lines = encoded.trimEnd().split('\n');
+  assert.throws(() => decode([lines[0], lines[1], lines[3], lines[2]].join('\n') + '\n'), /Invalid canonical witness roster/);
+  assert.throws(() => decode(encoded + '\n'), /Invalid canonical witness roster/);
+});
+
+test('phase 211: roster accessor and proxy records are rejected without invocation', async () => {
+  const { encodeTrustedWitnessRoster: encode, decodeTrustedWitnessRoster: decode } =
+    await import('../scripts/run-tests-bounded.mjs');
+  let calls = 0;
+  const accessor = { get publicKeyHex() { calls++; return ''; }, fingerprint: '' };
+  assert.throws(() => encode([accessor, {}]), /Invalid canonical witness roster/);
+  assert.throws(() => encode([new Proxy({}, { ownKeys() { calls++; return []; } }), {}]), /Invalid canonical witness roster/);
+  assert.equal(calls, 0);
+  assert.throws(() => encode(new Array(2)), /Invalid canonical witness roster/);
+  assert.throws(() => decode('x'.repeat(1401)), /Invalid canonical witness roster/);
+  assert.throws(() => decode('PALACO-BOOK1-WITNESS-ROSTER-V1\ncount=1\n'), /Invalid canonical witness roster/);
+});
