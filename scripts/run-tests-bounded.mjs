@@ -806,12 +806,12 @@ export function planTestFiles(filenames) {
       !names.some((name) => name.endsWith('.test.ts'))) {
     throw new Error('Both JS and TS test suites must be present');
   }
-  return names.map((name) => ({
+  return freezeSnapshot(names.map((name) => freezeSnapshot({
     name,
-    args: name.endsWith('.test.ts')
+    args: freezeSnapshot(name.endsWith('.test.ts')
       ? ['--import', 'tsx', '--test', 'tests/' + name]
-      : ['--test', 'tests/' + name],
-  }));
+      : ['--test', 'tests/' + name]),
+  })));
 }
 
 // Only Git-indexed test files may run. The index and disk must agree
