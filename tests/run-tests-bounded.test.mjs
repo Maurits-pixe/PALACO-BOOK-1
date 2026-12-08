@@ -5828,3 +5828,80 @@ test('phase 222: source reproduction distinguishes committed counterfeit from cu
     assert.throws(() => reverify(encoded, commitment, ...args), /Invalid recovery attestation/);
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });
+
+test('phase 223: durable quarantine publication requires reproduced conflict and never overwrites', async () => {
+  const { mkdtempSync, rmSync, writeFileSync, readdirSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { generateKeyPairSync, sign, createHash } = await import('node:crypto');
+  const { createEvidenceLedger: genesis, encodeTrustedWitnessRoster: roster,
+    decodeTrustedWitnessRoster: decode, digestTrustedWitnessRoster: rosterDigest,
+    encodeWitnessRevocations: rev, digestWitnessRevocations: revDigest,
+    encodeRosterBoundHistoricalCheckpoint: checkpoint, encodeCheckpointFreshness: freshness,
+    digestGovernanceState: stateDigest, initializeGovernanceHead: initialize,
+    encodeGovernanceRecoveryAttestation: recovery, reviewSovereignGovernance: review,
+    encodeGovernanceReviewEnvelope: encode, digestGovernanceReviewEnvelope: digest,
+    persistGovernanceQuarantine: persist, readGovernanceQuarantine: read } =
+    await import('../scripts/run-tests-bounded.mjs');
+  const directory = mkdtempSync(join(tmpdir(), 'palaco-quarantine-test-'));
+  try {
+    const keys = new Map();
+    const witness = () => {
+      const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+      const der = publicKey.export({ format: 'der', type: 'spki' });
+      const fingerprint = createHash('sha256').update('PALACO-BOOK1-CHECKPOINT-KEY-SHA256-V1\0').update(der).digest('hex');
+      keys.set(fingerprint, privateKey);
+      return { publicKeyHex: der.toString('hex'), fingerprint };
+    };
+    const a = witness(), b = witness(), t = witness(), r = witness(), g = genesis();
+    const encodedRoster = roster([a,b]), pin = rosterDigest(encodedRoster), revoked = rev([]), rp = revDigest(revoked);
+    const old = { generation: 1, ledger: g.ledger, count: 0, head: g.head, roster: encodedRoster,
+      revocations: revoked, issuedAt: 900, timeFingerprint: t.fingerprint };
+    const oldPin = stateDigest(1, 0, g.head, pin, rp, 900, t.fingerprint);
+    const signatures = decode(encodedRoster).map(m => sign(null, Buffer.from(checkpoint(0, g.head, m.fingerprint, pin)),
+      keys.get(m.fingerprint)).toString('hex'));
+    const candidate = issuedAt => ({ ...old, generation: 2, issuedAt, expiresAt: 1300, signatures,
+      timeSignature: sign(null, Buffer.from(freshness(2, 0, g.head, pin, rp, issuedAt, 1300, t.fingerprint)),
+        keys.get(t.fingerprint)).toString('hex') });
+    const left = candidate(1000), right = candidate(1001);
+    const selected = stateDigest(2, 0, g.head, pin, rp, 1000, t.fingerprint), challenge = 'c'.repeat(64);
+    initialize(directory, oldPin);
+    const signature = sign(null, Buffer.from(recovery(oldPin, selected, oldPin, false, challenge, r.fingerprint)),
+      keys.get(r.fingerprint)).toString('hex');
+    const args = other => [directory, old, oldPin, left, other, 1100, t.publicKeyHex, [], [], [], [],
+      selected, challenge, r.publicKeyHex, r.fingerprint, signature];
+    const live = review(...args(right)), encoded = encode(live), id = digest(encoded);
+    const match = encode(review(...args(left)));
+    assert.throws(() => persist(match, digest(match), ...args(left)), /Governance quarantine not required/);
+    const fake = encode({ ...live, lockPresent: true });
+    assert.throws(() => persist(fake, digest(fake), ...args(right)), /source reproduction mismatch/);
+    assert.deepEqual(readdirSync(directory), ['governance.head']);
+    assert.equal(persist(encoded, id, ...args(right)).storage, 'PUBLISHED');
+    assert.equal(read(directory, id).disposition, 'QUARANTINE_REQUIRED');
+    assert.equal(read(directory, id).sourceEvidence, 'UNVERIFIED');
+    assert.equal(read(directory, id).authorization, 'DENY');
+    assert.throws(() => persist(encoded, id, ...args(right)), /EEXIST/);
+    assert.equal(read(directory, id).digest, id);
+    writeFileSync(join(directory, id + '.quarantine'), fake);
+    assert.throws(() => read(directory, id), /Governance review commitment mismatch/);
+  } finally { rmSync(directory, { recursive: true, force: true }); }
+});
+
+test('phase 223: quarantine reads reject malformed paths, oversized files and symbolic links', async () => {
+  const { mkdtempSync, rmSync, writeFileSync, symlinkSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { readGovernanceQuarantine: read } = await import('../scripts/run-tests-bounded.mjs');
+  const directory = mkdtempSync(join(tmpdir(), 'palaco-quarantine-invalid-'));
+  try {
+    const pin = 'a'.repeat(64), path = join(directory, pin + '.quarantine');
+    assert.throws(() => read(directory, '../escape'), /Invalid stored governance quarantine/);
+    writeFileSync(path, 'x'.repeat(601));
+    assert.throws(() => read(directory, pin), /Invalid stored governance quarantine/);
+    rmSync(path);
+    const target = join(directory, 'target');
+    writeFileSync(target, 'x');
+    symlinkSync(target, path);
+    assert.throws(() => read(directory, pin), /ELOOP/);
+  } finally { rmSync(directory, { recursive: true, force: true }); }
+});
