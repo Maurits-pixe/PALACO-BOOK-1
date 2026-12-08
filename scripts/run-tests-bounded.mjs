@@ -1170,12 +1170,14 @@ function checkTestInventory(
   const scannedDirectories = new IdentityMap();
   const scannedFiles = new IdentityMap();
   const transaction = createScanResourceTransaction();
-  const evidence = executeScanResourceTransaction(transaction, resolve('tests'), readPrivateScannerEntries, lstatSync, lstatSync,
+  const scanRoot = resolve('tests');
+  const evidence = executeScanResourceTransaction(transaction, scanRoot, readPrivateScannerEntries, lstatSync, lstatSync,
     (directory, _metadata, identity) =>
       recordCapturedTestTreeDirectoryIdentity(scannedDirectories, directory, identity),
     (path, _metadata, identity) =>
       recordCapturedTestTreeFileIdentity(scannedFiles, path, identity));
   verifyNativeScanResourceTransaction(transaction, evidence);
+  reconcileNativeInventoryResources(scanRoot, scannedDirectories, scannedFiles, evidence);
   verifyUniqueTestTreeInodes(scannedDirectories, scannedFiles);
   if (pinnedDirectories) {
     verifyTestTreeDirectoryIdentities(pinnedDirectories, scannedDirectories);
@@ -1543,6 +1545,38 @@ export function verifyNativeScanResourceTransaction(transaction, evidence) {
   if (verifyScanResourceTransaction(transaction, evidence) !== 'NATIVE_SCAN') {
     throw new Error('Native test-tree resource evidence required');
   }
+  return true;
+}
+
+// Independently account for the captured inventory keys. This verifies totals,
+ // not identity provenance; the native transaction gate is separately mandatory.
+export function reconcileNativeInventoryResources(root, directories, files, evidence) {
+  verifyScanResourceEvidence(evidence);
+  const mismatch = () => { throw new Error('Native test-tree inventory resource mismatch'); };
+  if (!isIdentityMap(directories) || !isIdentityMap(files) || typeof root !== 'string') mismatch();
+  validateTestTreePathLength(root);
+  const directoryCount = mapSize(directories);
+  const fileCount = mapSize(files);
+  if (directoryCount < 1 || directoryCount > 10001 || fileCount > 10000 ||
+      directoryCount + fileCount - 1 !== evidence.entries.used ||
+      !applyPredicate(mapHas, directories, [root]) || evidence.descriptorChecks.used !== 0) mismatch();
+  let units = 0;
+  for (let kind = 0; kind < 2; kind++) {
+    const inventory = kind === 0 ? directories : files;
+    const count = kind === 0 ? directoryCount : fileCount;
+    const iterator = openIdentityIterator(inventory);
+    for (let index = 0; index < count; index++) {
+      const step = nextIdentityEntry(iterator);
+      if (step.done) mismatch();
+      const path = step.value[0];
+      if (typeof path !== 'string' || (kind === 1 && applyPredicate(mapHas, directories, [path]))) mismatch();
+      validateTestTreePathLength(path);
+      if (path.length > MAX_INVENTORY_CODE_UNITS - units) mismatch();
+      units += path.length;
+    }
+    if (!nextIdentityEntry(iterator).done) mismatch();
+  }
+  if (units !== evidence.pathUnits.used) mismatch();
   return true;
 }
 
@@ -1937,6 +1971,7 @@ export function measureNativeScannerIsolation() {
         (path, _metadata, identity) => recordCapturedTestTreeDirectoryIdentity(directories, path, identity),
         (path, _metadata, identity) => recordCapturedTestTreeFileIdentity(files, path, identity));
       verifyNativeScanResourceTransaction(transaction, evidence);
+      reconcileNativeInventoryResources(root, directories, files, evidence);
       verifyUniqueTestTreeInodes(directories, files);
       const elapsedMs = Number(process.hrtime.bigint() - start) / 1e6;
       if (mapSize(files) !== size || mapSize(directories) !== 1) {
