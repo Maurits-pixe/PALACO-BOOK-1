@@ -4324,3 +4324,31 @@ test('portable entry and metadata consumers reject oversized names before inspec
   assert.equal(calls, 0);
   assert.equal(seen.size, 0);
 });
+
+test('tracked test inventory enforces cumulative scalar budget despite individually bounded paths', () => {
+  const planned = planTestFiles(['alpha.test.mjs', 'beta.test.ts']);
+  const tracked = ['tests/alpha.test.mjs', 'tests/beta.test.ts'];
+  const filler = 'x'.repeat(4000);
+  assert.doesNotThrow(() => validateTrackedTestInventory(planned, [...tracked, ...Array(999).fill(filler)]));
+  assert.throws(() => validateTrackedTestInventory(planned, [...tracked, ...Array(1000).fill(filler)]),
+    /inventory is unavailable/);
+});
+
+test('mandatory execution name budget is enforced before metadata callbacks', () => {
+  const planned = Array.from({ length: 4001 }, (_, index) =>
+    ({ name: String(index).padStart(4, '0') + 'a'.repeat(237) + '.test.mjs' }));
+  let calls = 0;
+  assert.throws(() => captureMandatoryTestIdentities(planned, () => { calls++; }),
+    /inventory is invalid/);
+  assert.equal(calls, 0);
+  assert.throws(() => planTestFiles([...planned.map(record => record.name), 'beta.test.ts']),
+    /filename inventory is unavailable/);
+});
+
+test('tracked security paths enforce cumulative budget before inspection', () => {
+  const paths = Array(1001).fill('x'.repeat(4000));
+  let calls = 0;
+  assert.throws(() => captureSecuritySourceIdentities(paths, () => { calls++; }),
+    /inventory unavailable/);
+  assert.equal(calls, 0);
+});
