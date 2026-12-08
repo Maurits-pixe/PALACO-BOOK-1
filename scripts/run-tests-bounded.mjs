@@ -2036,6 +2036,25 @@ export function verifyHistoricalEvidenceWitnessQuorum(directory, ledger, count, 
     authorization: 'DENY' });
 }
 
+// Require the selected evidence to belong to the exact signed historical ledger.
+export function verifyIntegratedHistoricalEvidence(directory, ledger, count, head,
+  trustedRoster, signatures, selectedDigest) {
+  if (typeof selectedDigest !== 'string' || selectedDigest.length !== 64 ||
+      !portableMatches(resourceDigestPattern, selectedDigest)) {
+    throw new Error('Invalid selected historical evidence digest');
+  }
+  const parsed = parseEvidenceLedger(ledger, count, head);
+  if (!applyPredicate(setHas, parsed.seen, [selectedDigest])) {
+    throw new Error('Selected evidence absent from historical ledger');
+  }
+  const quorum = verifyHistoricalEvidenceWitnessQuorum(directory, ledger, count, head,
+    trustedRoster, signatures);
+  return freezeSnapshot({ __proto__: null, count, head, selectedDigest,
+    witnesses: quorum.witnesses, integrity: 'VERIFIED', membership: 'VERIFIED',
+    signatureQuorum: quorum.signatureQuorum, independence: 'UNVERIFIED',
+    custody: 'UNVERIFIED', freshness: 'UNVERIFIED', authorization: 'DENY' });
+}
+
 // All native execution evidence checks are mandatory and ordered.
 export function verifyNativeExecutionEvidence(transaction, root, directories, files, evidence) {
   verifyNativeScanResourceTransaction(transaction, evidence);
