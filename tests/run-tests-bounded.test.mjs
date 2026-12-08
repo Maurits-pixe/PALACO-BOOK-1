@@ -3969,3 +3969,21 @@ test('combined performance evidence preserves distinct workloads and reconciles 
   }
   console.log('Combined scanner evidence (diagnostic only):', JSON.stringify(report.comparisons));
 });
+
+test('generated test execution plan freezes membership, records and argument vectors', () => {
+  const filenames = ['alpha.test.mjs', 'beta.test.ts'];
+  const planned = planTestFiles(filenames);
+  assert.ok(Object.isFrozen(planned));
+  for (const item of planned) {
+    assert.ok(Object.isFrozen(item));
+    assert.ok(Object.isFrozen(item.args));
+  }
+  assert.throws(() => { planned[0] = planned[1]; }, TypeError);
+  assert.throws(() => { planned[0].name = 'replacement.test.mjs'; }, TypeError);
+  assert.throws(() => { planned[0].args[1] = 'tests/replacement.test.mjs'; }, TypeError);
+  assert.throws(() => { planned[1].args.push('--help'); }, TypeError);
+  filenames[0] = 'replacement.test.mjs';
+  assert.deepEqual(planned.map(item => item.name), ['alpha.test.mjs', 'beta.test.ts']);
+  assert.deepEqual(planned[0].args, ['--test', 'tests/alpha.test.mjs']);
+  assert.deepEqual(planned[1].args, ['--import', 'tsx', '--test', 'tests/beta.test.ts']);
+});
