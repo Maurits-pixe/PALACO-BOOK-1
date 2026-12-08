@@ -2151,6 +2151,92 @@ export function verifyRosterBoundHistoricalCheckpoint(directory, ledger, count, 
     custody: 'UNVERIFIED', authorization: 'DENY' });
 }
 
+// Revocation snapshots are cumulative sets; a trusted current digest is mandatory.
+const MAX_REVOKED_WITNESS_KEYS = 1000;
+const revocationHeader = 'PALACO-BOOK1-WITNESS-REVOCATION-V1\n';
+
+export function encodeWitnessRevocations(fingerprints) {
+  const invalid = () => { throw new Error('Invalid witness revocation registry'); };
+  if (isInventoryProxy(fingerprints) || !isInventoryArray(fingerprints) ||
+      fingerprints.length > MAX_REVOKED_WITNESS_KEYS) invalid();
+  const records = [], seen = new IdentitySet();
+  for (let index = 0; index < fingerprints.length; index++) {
+    const slot = ownDescriptor(fingerprints, index);
+    if (!slot || !hasOwnInventoryProperty(slot, 'value')) invalid();
+    const pin = slot.value;
+    if (typeof pin !== 'string' || pin.length !== 64 ||
+        !portableMatches(resourceDigestPattern, pin) || applyPredicate(setHas, seen, [pin])) invalid();
+    applyPredicate(setAdd, seen, [pin]);
+    appendExecutionValue(records, pin);
+  }
+  applyPredicate(sortExecutionNames, records, []);
+  let encoded = revocationHeader + 'count=' + records.length + '\n';
+  for (let index = 0; index < records.length; index++) encoded += records[index] + '\n';
+  return encoded;
+}
+
+export function decodeWitnessRevocations(encoded) {
+  const invalid = () => { throw new Error('Invalid witness revocation registry'); };
+  if (typeof encoded !== 'string' || encoded.length > 65100) invalid();
+  const header = applyPredicate(executionRegExpExec,
+    /^PALACO-BOOK1-WITNESS-REVOCATION-V1\ncount=(0|[1-9][0-9]{0,3})\n/, [encoded]);
+  if (!header || +header[1] > MAX_REVOKED_WITNESS_KEYS) invalid();
+  const records = [];
+  const pattern = /([0-9a-f]{64})\n/y;
+  let offset = header[0].length;
+  for (let index = 0; index < +header[1]; index++) {
+    pattern.lastIndex = offset;
+    const match = applyPredicate(executionRegExpExec, pattern, [encoded]);
+    if (!match) invalid();
+    appendExecutionValue(records, match[1]);
+    offset = pattern.lastIndex;
+  }
+  if (offset !== encoded.length || encodeWitnessRevocations(records) !== encoded) invalid();
+  return freezeSnapshot(records);
+}
+
+export function digestWitnessRevocations(encoded) {
+  decodeWitnessRevocations(encoded);
+  const hash = createHash('sha256');
+  applyPredicate(resourceHashUpdate, hash, ['PALACO-BOOK1-WITNESS-REVOCATION-SHA256-V1\0', 'utf8']);
+  applyPredicate(resourceHashUpdate, hash, [encoded, 'utf8']);
+  return applyPredicate(resourceHashDigest, hash, ['hex']);
+}
+
+export function extendWitnessRevocations(previous, expectedPreviousDigest, fingerprint) {
+  const records = decodeWitnessRevocations(previous);
+  if (digestWitnessRevocations(previous) !== expectedPreviousDigest) {
+    throw new Error('Witness revocation anchor mismatch');
+  }
+  const extended = [];
+  for (let index = 0; index < records.length; index++) appendExecutionValue(extended, records[index]);
+  appendExecutionValue(extended, fingerprint);
+  const encoded = encodeWitnessRevocations(extended);
+  return freezeSnapshot({ __proto__: null, encoded, digest: digestWitnessRevocations(encoded),
+    count: extended.length, authorization: 'DENY' });
+}
+
+export function verifyRevocationAwareHistoricalCheckpoint(directory, ledger, count, head,
+  encodedRoster, expectedRosterDigest, signatures, encodedRevocations, expectedRevocationDigest) {
+  const revoked = decodeWitnessRevocations(encodedRevocations);
+  const digest = digestWitnessRevocations(encodedRevocations);
+  if (digest !== expectedRevocationDigest) throw new Error('Witness revocation anchor mismatch');
+  const roster = decodeTrustedWitnessRoster(encodedRoster);
+  const revokedSet = new IdentitySet();
+  for (let index = 0; index < revoked.length; index++) applyPredicate(setAdd, revokedSet, [revoked[index]]);
+  for (let index = 0; index < roster.length; index++) {
+    if (applyPredicate(setHas, revokedSet, [roster[index].fingerprint])) {
+      throw new Error('Revoked historical checkpoint witness');
+    }
+  }
+  const verified = verifyRosterBoundHistoricalCheckpoint(directory, ledger, count, head,
+    encodedRoster, expectedRosterDigest, signatures);
+  return freezeSnapshot({ __proto__: null, count, head, rosterDigest: verified.rosterDigest,
+    revocationDigest: digest, witnesses: verified.witnesses, signatureQuorum: 'VERIFIED',
+    revocationCheck: 'VERIFIED', freshness: 'UNVERIFIED', independence: 'UNVERIFIED',
+    custody: 'UNVERIFIED', authorization: 'DENY' });
+}
+
 // All native execution evidence checks are mandatory and ordered.
 export function verifyNativeExecutionEvidence(transaction, root, directories, files, evidence) {
   verifyNativeScanResourceTransaction(transaction, evidence);
