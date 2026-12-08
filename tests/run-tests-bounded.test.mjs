@@ -4732,3 +4732,30 @@ test('phase 199: membership-only scans cannot satisfy complete filesystem identi
   assert.throws(() => verify(tx, evidence, new Map([['/root', { dev: 1, ino: 1 }]]), new Map()),
     /filesystem identity mismatch/);
 });
+
+test('phase 200: integrated native gate rejects external transactions despite complete identity and resource evidence', async () => {
+  const { createScanResourceTransaction: create, executeScanResourceTransaction: execute,
+    verifyScanFilesystemIdentities: identities, reconcileNativeInventoryResources: reconcile,
+    verifyNativeExecutionEvidence: gate } = await import('../scripts/run-tests-bounded.mjs');
+  const tx = create();
+  const evidence = execute(tx, '/root', () => [], null,
+    () => ({ dev: 1, ino: 1, isDirectory: () => true, isSymbolicLink: () => false }));
+  const directories = new Map([['/root', { dev: 1, ino: 1 }]]);
+  const files = new Map();
+  assert.equal(identities(tx, evidence, directories, files), true);
+  assert.equal(reconcile('/root', directories, files, evidence), true);
+  assert.throws(() => gate(tx, '/root', directories, files, evidence), /Native test-tree resource evidence required/);
+  assert.throws(() => gate(create(), '/root', directories, files, evidence), /transaction mismatch/);
+});
+
+test('phase 200: integrated gate rejects detached resource evidence before trusting inventory', async () => {
+  const { createScanResourceTransaction: create, executeScanResourceTransaction: execute,
+    verifyScanResourceEvidence: structural, verifyNativeExecutionEvidence: gate } =
+    await import('../scripts/run-tests-bounded.mjs');
+  const tx = create();
+  const evidence = execute(tx, '/root', () => []);
+  const copy = Object.freeze(Object.assign(Object.create(null), evidence));
+  assert.equal(structural(copy), true);
+  assert.throws(() => gate(tx, '/root', new Map(), new Map(), copy),
+    /Unregistered test-tree resource evidence/);
+});
