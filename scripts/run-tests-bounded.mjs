@@ -1435,19 +1435,41 @@ export function validateNestedFilesystemTests(
     onDirectory, onFile);
 }
 
+// Scan-local accounting: rejected debits never change the counter.
+function createScanResourceCounter(limit, errorMessage) {
+  let used = 0;
+  let remaining = limit;
+  return freezeSnapshot({
+    __proto__: null,
+    charge(amount) {
+      if (!isSafeIdentityInteger(amount) || amount < 0 || amount > remaining) {
+        throw new Error(errorMessage);
+      }
+      used += amount;
+      remaining -= amount;
+      if (used + remaining !== limit) throw new Error('Test-tree resource accounting mismatch');
+    },
+    remaining() { return remaining; },
+    evidence() {
+      if (used + remaining !== limit) throw new Error('Test-tree resource accounting mismatch');
+      return freezeSnapshot({ __proto__: null, limit, used, remaining });
+    },
+  });
+}
+
 function scanNestedFilesystemTests(
   root, readEntries, inspectFile, inspectDirectory, onDirectory, onFile
 ) {
   const privateEnumeration = readEntries === readPrivateScannerEntries;
   const pending = [{ directory: root, depth: 0 }];
-  let inspected = 0;
-  let remainingDescriptorChecks = 2000000;
-  let remainingPathUnits = MAX_INVENTORY_CODE_UNITS;
+  const entryBudget = createScanResourceCounter(10000, 'Test-tree enumeration entry resource budget exceeded');
+  const descriptorBudget = createScanResourceCounter(2000000, 'Test-tree enumeration descriptor reconciliation budget exceeded');
+  const pathBudget = createScanResourceCounter(MAX_INVENTORY_CODE_UNITS, 'Test-tree cumulative path resource budget exceeded');
   while (pending.length > 0) {
     const { directory, depth } = pending.pop();
     if (depth > 20) throw new Error('Nested tests scan exceeded depth limit');
     validateTestTreePathLength(directory);
-    if (depth === 0) remainingPathUnits -= directory.length;
+    if (depth === 0) pathBudget.charge(directory.length);
     // Revalidate directory metadata just before enumerating each path.
     // Dirent alone cannot detect a parent replaced after its discovery.
     let entryMetadata = null;
@@ -1462,16 +1484,13 @@ function scanNestedFilesystemTests(
       if (onDirectory) onDirectory(directory, entryMetadata, entryIdentity);
     }
     const seenNames = new IdentitySet();
-    const entries = snapshotScannerEntries(readEntries(directory), 10000 - inspected);
-    inspected += entries.length;
+    const entries = snapshotScannerEntries(readEntries(directory), entryBudget.remaining());
+    entryBudget.charge(entries.length);
     const records = captureScannerEntryDescriptors(entries);
     // Reconcile all entries at executable metadata boundaries. Charge a
     // scan-wide budget before invoking each additional full reconciliation.
     const boundary = privateEnumeration ? null : () => {
-      if (records.length > remainingDescriptorChecks) {
-        throw new Error('Test-tree enumeration descriptor reconciliation budget exceeded');
-      }
-      remainingDescriptorChecks -= records.length;
+      descriptorBudget.charge(records.length);
       for (let index = 0; index < records.length; index++) {
         verifyScannerEntryDescriptors(records[index]);
       }
@@ -1491,10 +1510,7 @@ function scanNestedFilesystemTests(
       validateTestTreeEntryName(name, seenNames);
       const childPath = join(directory, name);
       validateTestTreePathLength(childPath);
-      if (childPath.length > remainingPathUnits) {
-        throw new Error('Test-tree cumulative path resource budget exceeded');
-      }
-      remainingPathUnits -= childPath.length;
+      pathBudget.charge(childPath.length);
       const entryType = validateTestTreeEntryShape(entry, boundary);
       verifyScannerEntryDescriptors(record);
       defineInventoryProperty(validatedEntries, index, {
@@ -1557,6 +1573,8 @@ function scanNestedFilesystemTests(
       }
     }
   }
+  return freezeSnapshot({ __proto__: null, entries: entryBudget.evidence(),
+    descriptorChecks: descriptorBudget.evidence(), pathUnits: pathBudget.evidence() });
 }
 
 // Never follow symbolic links or execute directories masquerading as test files.
