@@ -5634,3 +5634,66 @@ test('phase 219: recovery rejects malformed locks and invalid anchors', async ()
     assert.throws(() => observe(directory, a, b), /Invalid governance recovery lock/);
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });
+
+test('phase 220: sovereign review binds verified siblings and independent recovery observation', async () => {
+  const { mkdtempSync, rmSync, writeFileSync, existsSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { generateKeyPairSync, sign, createHash } = await import('node:crypto');
+  const { createEvidenceLedger: genesis, encodeTrustedWitnessRoster: roster,
+    decodeTrustedWitnessRoster: decode, digestTrustedWitnessRoster: rosterDigest,
+    encodeWitnessRevocations: rev, digestWitnessRevocations: revDigest,
+    encodeRosterBoundHistoricalCheckpoint: checkpoint, encodeCheckpointFreshness: freshness,
+    digestGovernanceState: digest, initializeGovernanceHead: initialize,
+    readGovernanceAnchor: read, encodeGovernanceRecoveryAttestation: recovery,
+    reviewSovereignGovernance: review } = await import('../scripts/run-tests-bounded.mjs');
+  const directory = mkdtempSync(join(tmpdir(), 'palaco-sovereign-review-'));
+  try {
+    const keys = new Map();
+    const witness = () => {
+      const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+      const der = publicKey.export({ format: 'der', type: 'spki' });
+      const fingerprint = createHash('sha256').update('PALACO-BOOK1-CHECKPOINT-KEY-SHA256-V1\0').update(der).digest('hex');
+      keys.set(fingerprint, privateKey);
+      return { publicKeyHex: der.toString('hex'), fingerprint };
+    };
+    const a = witness(), b = witness(), t = witness(), r = witness(), g = genesis();
+    const encoded = roster([a,b]), pin = rosterDigest(encoded), revoked = rev([]), rp = revDigest(revoked);
+    const old = { generation: 1, ledger: g.ledger, count: 0, head: g.head, roster: encoded,
+      revocations: revoked, issuedAt: 900, timeFingerprint: t.fingerprint };
+    const oldPin = digest(1, 0, g.head, pin, rp, 900, t.fingerprint);
+    const signatures = decode(encoded).map(m => sign(null, Buffer.from(checkpoint(0, g.head, m.fingerprint, pin)),
+      keys.get(m.fingerprint)).toString('hex'));
+    const candidate = issuedAt => ({ ...old, generation: 2, issuedAt, expiresAt: 1300, signatures,
+      timeSignature: sign(null, Buffer.from(freshness(2, 0, g.head, pin, rp, issuedAt, 1300, t.fingerprint)),
+        keys.get(t.fingerprint)).toString('hex') });
+    const left = candidate(1000), right = candidate(1001);
+    const selected = digest(2, 0, g.head, pin, rp, 1000, t.fingerprint);
+    const challenge = 'c'.repeat(64);
+    initialize(directory, oldPin);
+    const lock = join(directory, 'governance.lock');
+    writeFileSync(lock, '', { flag: 'wx' });
+    const signature = (who, observed = oldPin, present = true) => sign(null,
+      Buffer.from(recovery(oldPin, selected, observed, present, challenge, who.fingerprint)),
+      keys.get(who.fingerprint)).toString('hex');
+    const run = (other = right, who = r, sig = signature(r), chosen = selected, nonce = challenge) =>
+      review(directory, old, oldPin, left, other, 1100, t.publicKeyHex, [], [], [], [],
+        chosen, nonce, who.publicKeyHex, who.fingerprint, sig);
+    const conflict = run();
+    assert.equal(conflict.comparisonVerdict, 'SPLIT_VIEW');
+    assert.equal(conflict.disposition, 'QUARANTINE_REQUIRED');
+    assert.equal(conflict.recoveryExecution, 'BLOCKED');
+    assert.equal(conflict.authorization, 'DENY');
+    assert.ok(Object.isFrozen(conflict));
+    assert.equal(run(left).disposition, 'REVIEW_REQUIRED');
+    assert.throws(() => run(right, a, signature(a)), /Recovery signer role overlap/);
+    assert.throws(() => run(right, t, signature(t)), /Recovery signer role overlap/);
+    assert.throws(() => run(right, r, signature(r), 'f'.repeat(64)), /Recovery candidate absent/);
+    assert.throws(() => run(right, r, signature(r), selected, 'd'.repeat(64)), /Invalid recovery attestation/);
+    assert.equal(read(directory), oldPin);
+    assert.ok(existsSync(lock));
+    writeFileSync(join(directory, 'governance.head'), 'e'.repeat(64) + '\n');
+    assert.equal(run(left, r, signature(r, 'e'.repeat(64))).disposition, 'QUARANTINE_REQUIRED');
+    assert.throws(() => run(), /Invalid recovery attestation/);
+  } finally { rmSync(directory, { recursive: true, force: true }); }
+});
