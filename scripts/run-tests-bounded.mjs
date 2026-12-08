@@ -655,12 +655,15 @@ function snapshotSecurityPaths(paths) {
     throw new Error('Tracked security source inventory unavailable');
   }
   const snapshot = [];
+  let remaining = MAX_INVENTORY_CODE_UNITS;
   for (let index = 0; index < length; index++) {
     const descriptor = ownDescriptor(paths, index);
     if (!descriptor || !hasOwnInventoryProperty(descriptor, 'value') ||
-        typeof descriptor.value !== 'string') {
+        typeof descriptor.value !== 'string' || descriptor.value.length > 4095 ||
+        descriptor.value.length > remaining) {
       throw new Error('Tracked security source inventory unavailable');
     }
+    remaining -= descriptor.value.length;
     defineInventoryProperty(snapshot, index, {
       __proto__: null,
       value: descriptor.value, enumerable: true, writable: false, configurable: false,
@@ -831,14 +834,25 @@ function checkTrackedSecuritySourceTypes(pinned = null) {
 }
 
 // Read only own data slots; never execute caller-controlled accessors or iterators.
-function snapshotPlanArray(values, limit, errorMessage) {
+const MAX_INVENTORY_CODE_UNITS = 4_000_000;
+const MAX_EXECUTION_NAME_CODE_UNITS = 1_000_000;
+
+function snapshotPlanArray(values, limit, errorMessage, maxStringLength = null) {
   if (isInventoryProxy(values) || !isInventoryArray(values) || values.length > limit) {
     throw new Error(errorMessage);
   }
   const snapshot = [];
+  let remaining = MAX_INVENTORY_CODE_UNITS;
   for (let index = 0; index < values.length; index++) {
     const descriptor = ownDescriptor(values, index);
     if (!descriptor || !hasOwnInventoryProperty(descriptor, 'value')) throw new Error(errorMessage);
+    if (maxStringLength !== null) {
+      const value = descriptor.value;
+      if (typeof value !== 'string' || value.length > maxStringLength || value.length > remaining) {
+        throw new Error(errorMessage);
+      }
+      remaining -= value.length;
+    }
     defineInventoryProperty(snapshot, index, {
       __proto__: null, value: descriptor.value, enumerable: true, writable: false, configurable: false,
     });
@@ -847,11 +861,7 @@ function snapshotPlanArray(values, limit, errorMessage) {
 }
 
 function snapshotPlanStrings(values, limit, errorMessage, maxStringLength = 4095) {
-  const snapshot = snapshotPlanArray(values, limit, errorMessage);
-  for (let index = 0; index < snapshot.length; index++) {
-    if (typeof snapshot[index] !== 'string' || snapshot[index].length > maxStringLength) throw new Error(errorMessage);
-  }
-  return snapshot;
+  return snapshotPlanArray(values, limit, errorMessage, maxStringLength);
 }
 
 function canonicalTestArguments(name) {
@@ -866,12 +876,15 @@ function snapshotMandatoryTestNames(planned) {
   const records = snapshotPlanArray(planned, 10000, errorMessage);
   const names = [];
   const seen = new IdentitySet();
+  let remaining = MAX_EXECUTION_NAME_CODE_UNITS;
   for (let index = 0; index < records.length; index++) {
     const record = records[index];
     if (!record || typeof record !== 'object' || isInventoryProxy(record)) throw new Error(errorMessage);
     const slot = ownDescriptor(record, 'name');
     if (!slot || !hasOwnInventoryProperty(slot, 'value') || typeof slot.value !== 'string' || slot.value.length > 255 ||
         !hasExecutionTestSuffix(slot.value)) throw new Error(errorMessage);
+    if (slot.value.length > remaining) throw new Error(errorMessage);
+    remaining -= slot.value.length;
     validateTestTreeEntryName(slot.value, seen);
     defineInventoryProperty(names, index, {
       __proto__: null, value: slot.value, enumerable: true, writable: false, configurable: false,
@@ -885,6 +898,7 @@ function snapshotExecutionPlan(planned) {
   const records = snapshotPlanArray(planned, 10000, errorMessage);
   const snapshot = [];
   const seen = new IdentitySet();
+  let remaining = MAX_EXECUTION_NAME_CODE_UNITS;
   for (let index = 0; index < records.length; index++) {
     const record = records[index];
     if (!record || typeof record !== 'object' || isInventoryProxy(record)) throw new Error(errorMessage);
@@ -894,6 +908,8 @@ function snapshotExecutionPlan(planned) {
         !hasOwnInventoryProperty(argsSlot, 'value') || typeof nameSlot.value !== 'string' || nameSlot.value.length > 255 ||
         !hasExecutionTestSuffix(nameSlot.value)) throw new Error(errorMessage);
     const name = nameSlot.value;
+    if (name.length > remaining) throw new Error(errorMessage);
+    remaining -= name.length;
     validateTestTreeEntryName(name, seen);
     const args = snapshotPlanStrings(argsSlot.value, 4, errorMessage, 261);
     const canonical = canonicalTestArguments(name);
@@ -915,9 +931,12 @@ export function planTestFiles(filenames) {
   const seen = new IdentitySet();
   let js = false;
   let ts = false;
+  let remaining = MAX_EXECUTION_NAME_CODE_UNITS;
   for (let index = 0; index < inventory.length; index++) {
     const name = inventory[index];
     if (!hasExecutionTestSuffix(name)) continue;
+    if (name.length > remaining) throw new Error('Test filename inventory is unavailable');
+    remaining -= name.length;
     validateTestTreeEntryName(name, seen);
     if (isTypeScriptExecutionName(name)) ts = true;
     else js = true;
