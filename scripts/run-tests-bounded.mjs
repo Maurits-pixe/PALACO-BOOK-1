@@ -2348,6 +2348,72 @@ export function verifyFreshHistoricalCheckpoint(directory, ledger, count, head,
     custody: 'UNVERIFIED', authorization: 'DENY' });
 }
 
+// Pin the entire previously accepted governance state, not just its generation.
+export function digestGovernanceState(generation, count, head, rosterDigest, revocationDigest, issuedAt, timeFingerprint) {
+  if (!isSafeIdentityInteger(issuedAt) || issuedAt < 1 || issuedAt >= Number.MAX_SAFE_INTEGER) {
+    throw new Error('Invalid governance state timestamp');
+  }
+  encodeCheckpointFreshness(generation, count, head, rosterDigest, revocationDigest,
+    issuedAt, issuedAt + 1, timeFingerprint);
+  const message = 'PALACO-BOOK1-GOVERNANCE-STATE-SHA256-V1\0generation=' + generation +
+    '\ncount=' + count + '\nhead=' + head + '\nroster=' + rosterDigest +
+    '\nrevocations=' + revocationDigest + '\nissuedAt=' + issuedAt +
+    '\ntimeSigner=' + timeFingerprint + '\n';
+  const hash = createHash('sha256');
+  applyPredicate(resourceHashUpdate, hash, [message, 'utf8']);
+  return applyPredicate(resourceHashDigest, hash, ['hex']);
+}
+
+// Require a strict one-generation advance and an exact historical prefix.
+// Unchanged roster/revocations may advance; changed policy needs dual consent.
+// Time signer rotation is deliberately unsupported by this gate.
+export function verifyMonotonicGovernanceAdvance(directory, previous, expectedPreviousDigest,
+  next, trustedNow, timePublicKeyHex, outgoingSignatures, incomingSignatures) {
+  const invalid = () => { throw new Error('Invalid monotonic governance advance'); };
+  const fields = ['generation', 'ledger', 'count', 'head', 'roster', 'revocations',
+    'issuedAt', 'timeFingerprint'];
+  const snapshot = (record, candidate) => {
+    if (!record || typeof record !== 'object' || isInventoryProxy(record)) invalid();
+    const result = { __proto__: null };
+    const names = candidate ? [...fields, 'expiresAt', 'signatures', 'timeSignature'] : fields;
+    for (let i = 0; i < names.length; i++) {
+      const slot = ownDescriptor(record, names[i]);
+      if (!slot || !hasOwnInventoryProperty(slot, 'value')) invalid();
+      defineInventoryProperty(result, names[i], { __proto__: null, value: slot.value });
+    }
+    return freezeSnapshot(result);
+  };
+  const old = snapshot(previous, false), current = snapshot(next, true);
+  const oldRoster = digestTrustedWitnessRoster(old.roster);
+  const oldRevocations = digestWitnessRevocations(old.revocations);
+  const nextRoster = digestTrustedWitnessRoster(current.roster);
+  const nextRevocations = digestWitnessRevocations(current.revocations);
+  const oldDigest = digestGovernanceState(old.generation, old.count, old.head, oldRoster,
+    oldRevocations, old.issuedAt, old.timeFingerprint);
+  if (oldDigest !== expectedPreviousDigest || !isSafeIdentityInteger(current.generation) ||
+      current.generation !== old.generation + 1 || current.issuedAt <= old.issuedAt ||
+      current.count < old.count || current.timeFingerprint !== old.timeFingerprint) invalid();
+  parseEvidenceLedger(old.ledger, old.count, old.head);
+  parseEvidenceLedger(current.ledger, current.count, current.head);
+  if (!applyPredicate(executionStringStartsWith, current.ledger, [old.ledger])) invalid();
+  if (oldRoster !== nextRoster) {
+    verifyWitnessSuccession(current.generation, old.roster, oldRoster, current.roster,
+      old.revocations, oldRevocations, current.revocations, outgoingSignatures, incomingSignatures);
+  } else if (oldRevocations !== nextRevocations) {
+    // No unsigned policy changes, even if they only add revocations.
+    invalid();
+  }
+  const verified = verifyFreshHistoricalCheckpoint(directory, current.ledger, current.count,
+    current.head, current.generation, current.roster, nextRoster, current.signatures,
+    current.revocations, nextRevocations, current.issuedAt, current.expiresAt, trustedNow,
+    timePublicKeyHex, current.timeFingerprint, current.timeSignature);
+  const digest = digestGovernanceState(current.generation, current.count, current.head,
+    nextRoster, nextRevocations, current.issuedAt, current.timeFingerprint);
+  return freezeSnapshot({ __proto__: null, previousDigest: oldDigest, digest,
+    generation: current.generation, count: current.count, head: current.head,
+    continuity: 'VERIFIED', freshness: verified.freshness, authorization: 'DENY' });
+}
+
 // All native execution evidence checks are mandatory and ordered.
 export function verifyNativeExecutionEvidence(transaction, root, directories, files, evidence) {
   verifyNativeScanResourceTransaction(transaction, evidence);
