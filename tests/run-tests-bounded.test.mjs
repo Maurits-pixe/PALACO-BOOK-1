@@ -763,7 +763,7 @@ test('recursive scanner rejects duplicate entries in the same folder', () => {
     () => [entry('data.json'), entry('data.json')],
     () => { inspections++; return stat; }),
     /Invalid or duplicate test-tree directory entry/);
-  assert.equal(inspections, 1);
+  assert.equal(inspections, 0);
   const seen = new Set();
   assert.doesNotThrow(() => validateTestTreeEntryName('a.json', seen));
   assert.doesNotThrow(() => validateTestTreeEntryName('b.json', seen));
@@ -1008,7 +1008,7 @@ test('recursive scanner refuses NFC and casefold name collisions', () => {
       () => pair.map(ordinary),
       () => { checked++; return stat; }),
     /Invalid or duplicate test-tree directory entry/);
-    assert.equal(checked, 1);
+    assert.equal(checked, 0);
   }
   assert.doesNotThrow(() => validateNestedFilesystemTests('/root',
     () => [ordinary('caf\u00e9.json'), ordinary('other.json')],
@@ -3814,4 +3814,32 @@ test('recursive scanner refuses enumeration proxies without invoking traps', () 
   assert.throws(() => validateNestedFilesystemTests('/root', () => entries),
     /Invalid test-tree directory inventory/);
   assert.equal(traps, 0);
+});
+
+test('scanner rejects a name getter changing a later entry before classification', () => {
+  const later = { name: 'second.json', isDirectory: () => false, isFile: () => true };
+  const first = { get name() { later.name = 'changed.json'; return 'first.json'; },
+    isDirectory: () => false, isFile: () => true };
+  let inspected = 0;
+  assert.throws(() => validateNestedFilesystemTests('/root', () => [first, later],
+    () => { inspected++; }), /enumeration entry descriptor changed/);
+  assert.equal(inspected, 0);
+});
+
+test('scanner rejects a predicate replacing a later predicate before invocation', () => {
+  let invoked = 0;
+  const later = { name: 'second.json', isDirectory: () => false, isFile: () => true };
+  const first = { name: 'first.json', isDirectory: () => false,
+    isFile() { later.isFile = () => { invoked++; return true; }; return true; } };
+  assert.throws(() => validateNestedFilesystemTests('/root', () => [first, later]),
+    /enumeration entry descriptor changed/);
+  assert.equal(invoked, 0);
+});
+
+test('scanner reconciles earlier entries after subsequent classification', () => {
+  const first = { name: 'first.json', isDirectory: () => false, isFile: () => true };
+  const later = { name: 'second.json', isDirectory: () => false,
+    isFile() { first.name = 'changed.json'; return true; } };
+  assert.throws(() => validateNestedFilesystemTests('/root', () => [first, later]),
+    /enumeration entry descriptor changed/);
 });
