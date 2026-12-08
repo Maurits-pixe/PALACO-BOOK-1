@@ -1442,10 +1442,12 @@ function scanNestedFilesystemTests(
   const pending = [{ directory: root, depth: 0 }];
   let inspected = 0;
   let remainingDescriptorChecks = 2000000;
+  let remainingPathUnits = MAX_INVENTORY_CODE_UNITS;
   while (pending.length > 0) {
     const { directory, depth } = pending.pop();
     if (depth > 20) throw new Error('Nested tests scan exceeded depth limit');
     validateTestTreePathLength(directory);
+    if (depth === 0) remainingPathUnits -= directory.length;
     // Revalidate directory metadata just before enumerating each path.
     // Dirent alone cannot detect a parent replaced after its discovery.
     let entryMetadata = null;
@@ -1489,6 +1491,10 @@ function scanNestedFilesystemTests(
       validateTestTreeEntryName(name, seenNames);
       const childPath = join(directory, name);
       validateTestTreePathLength(childPath);
+      if (childPath.length > remainingPathUnits) {
+        throw new Error('Test-tree cumulative path resource budget exceeded');
+      }
+      remainingPathUnits -= childPath.length;
       const entryType = validateTestTreeEntryShape(entry, boundary);
       verifyScannerEntryDescriptors(record);
       defineInventoryProperty(validatedEntries, index, {
@@ -1514,8 +1520,7 @@ function scanNestedFilesystemTests(
       } else if (!entryType.file) {
         throw new Error('Special filesystem entries under tests are not approved');
       } else {
-        if (depth > 0 &&
-            (name.endsWith('.test.mjs') || name.endsWith('.test.ts'))) {
+        if (depth > 0 && hasExecutionTestSuffix(name)) {
           throw new Error('Nested filesystem test files are not approved');
         }
         if (inspectFile) {
