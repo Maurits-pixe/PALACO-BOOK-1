@@ -3947,3 +3947,25 @@ test('native scanner statistics reconcile all repeated measurements', async () =
   }
   console.log('Native scanner statistical report (diagnostic only):', JSON.stringify(report));
 });
+
+test('combined performance evidence preserves distinct workloads and reconciles normalized samples', async () => {
+  const { summarizeCombinedScannerEvidence } = await import('../scripts/run-tests-bounded.mjs');
+  const report = summarizeCombinedScannerEvidence();
+  assert.ok(Object.isFrozen(report));
+  assert.ok(Object.isFrozen(report.comparisons));
+  assert.deepEqual(report.comparisons.map(row => row.size), [100, 1000, 4000]);
+  for (const [index, row] of report.comparisons.entries()) {
+    assert.ok(Object.isFrozen(row));
+    assert.equal(row.baselineUsPerIdentity, report.baseline.summaries[index].verificationMs.median * 1000 / row.size);
+    assert.equal(row.nativeUsPerFile, report.native.summaries[index].medianMs * 1000 / row.size);
+    for (const trial of report.baseline.trials) {
+      assert.equal(trial[index].inspections, row.size);
+      assert.equal(trial[index].rejected, true);
+    }
+    for (const trial of report.native.trials) {
+      assert.equal(trial[index].files, row.size);
+      assert.equal(trial[index].externalBudgetRejected, row.size === 4000);
+    }
+  }
+  console.log('Combined scanner evidence (diagnostic only):', JSON.stringify(report.comparisons));
+});
