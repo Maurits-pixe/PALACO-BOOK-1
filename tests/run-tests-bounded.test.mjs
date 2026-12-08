@@ -5453,3 +5453,48 @@ test('phase 216: governance state digest binds all anchor fields and rejects uns
   assert.throws(() => digest(1, 0, g.head, a, b, Number.MAX_SAFE_INTEGER, c), /Invalid governance state timestamp/);
   assert.throws(() => digest(1, 0, g.head, a, b, -0, c), /Invalid governance state timestamp/);
 });
+
+test('phase 217: independently verified siblings detect split view without selecting a winner', async () => {
+  const { generateKeyPairSync, sign, createHash } = await import('node:crypto');
+  const { createEvidenceLedger: genesis, encodeTrustedWitnessRoster: roster,
+    decodeTrustedWitnessRoster: decode, digestTrustedWitnessRoster: rosterDigest,
+    encodeWitnessRevocations: rev, digestWitnessRevocations: revDigest,
+    encodeRosterBoundHistoricalCheckpoint: checkpoint, encodeCheckpointFreshness: freshness,
+    digestGovernanceState: digest, compareVerifiedGovernanceAdvances: compare } =
+    await import('../scripts/run-tests-bounded.mjs');
+  const keys = new Map();
+  const witness = () => {
+    const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+    const der = publicKey.export({ format: 'der', type: 'spki' });
+    const fingerprint = createHash('sha256').update('PALACO-BOOK1-CHECKPOINT-KEY-SHA256-V1\0').update(der).digest('hex');
+    keys.set(fingerprint, privateKey);
+    return { publicKeyHex: der.toString('hex'), fingerprint };
+  };
+  const a = witness(), b = witness(), t = witness(), g = genesis();
+  const encoded = roster([a,b]), pin = rosterDigest(encoded), revoked = rev([]), rp = revDigest(revoked);
+  const old = { generation: 1, ledger: g.ledger, count: 0, head: g.head, roster: encoded,
+    revocations: revoked, issuedAt: 900, timeFingerprint: t.fingerprint };
+  const oldPin = digest(1, 0, g.head, pin, rp, 900, t.fingerprint);
+  const signatures = decode(encoded).map(m => sign(null, Buffer.from(checkpoint(0, g.head, m.fingerprint, pin)),
+    keys.get(m.fingerprint)).toString('hex'));
+  const candidate = issuedAt => ({ ...old, generation: 2, issuedAt, expiresAt: 1300, signatures,
+    timeSignature: sign(null, Buffer.from(freshness(2, 0, g.head, pin, rp, issuedAt, 1300, t.fingerprint)),
+      keys.get(t.fingerprint)).toString('hex') });
+  const left = candidate(1000), right = candidate(1001);
+  const run = (x, y) => compare('.', old, oldPin, x, y, 1100, t.publicKeyHex, [], [], [], []);
+  const conflict = run(left, right);
+  assert.equal(conflict.verdict, 'SPLIT_VIEW');
+  assert.equal(conflict.disposition, 'QUARANTINE_REQUIRED');
+  assert.equal(conflict.authorization, 'DENY');
+  assert.equal(conflict.comparisonDigest, run(right, left).comparisonDigest);
+  assert.equal(conflict.comparisonDigest, createHash('sha256')
+    .update('PALACO-BOOK1-GOVERNANCE-COMPARISON-SHA256-V1\0previous=' + oldPin +
+      '\ngeneration=2\nfirst=' + conflict.firstDigest + '\nsecond=' + conflict.secondDigest + '\n').digest('hex'));
+  assert.ok(conflict.firstDigest < conflict.secondDigest);
+  assert.ok(Object.isFrozen(conflict));
+  assert.equal(run(left, left).verdict, 'MATCH');
+  assert.equal(run(left, left).disposition, 'NO_CONFLICT_OBSERVED');
+  assert.throws(() => run(left, { ...right, timeSignature: '0'.repeat(128) }), /Invalid checkpoint freshness/);
+  assert.throws(() => run(left, { ...right, generation: 3 }), /Invalid monotonic/);
+  assert.throws(() => run(left, { ...right, issuedAt: 999 }), /Invalid checkpoint freshness/);
+});
