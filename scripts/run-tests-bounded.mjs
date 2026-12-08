@@ -1727,6 +1727,34 @@ export function digestScanFilesystemManifest(transaction, evidence) {
   return applyPredicate(resourceHashDigest, hash, ['hex']);
 }
 
+// Content commitment to a single verified scan, not a unique transaction nonce.
+export function encodeScanTransactionCommitment(transaction, evidence) {
+  const source = verifyScanResourceTransaction(transaction, evidence);
+  const resourceDigest = digestScanResourceEnvelope(encodeScanResourceEnvelope(transaction, evidence));
+  const filesystemDigest = digestScanFilesystemManifest(transaction, evidence);
+  return 'PALACO-BOOK1-TRANSACTION-V1\nsource=' + source +
+    '\nresource=' + resourceDigest + '\nfilesystem=' + filesystemDigest + '\n';
+}
+
+export function digestScanTransactionCommitment(transaction, evidence) {
+  const commitment = encodeScanTransactionCommitment(transaction, evidence);
+  const hash = createHash('sha256');
+  applyPredicate(resourceHashUpdate, hash, ['PALACO-BOOK1-TRANSACTION-SHA256-V1\0', 'utf8']);
+  applyPredicate(resourceHashUpdate, hash, [commitment, 'utf8']);
+  return applyPredicate(resourceHashDigest, hash, ['hex']);
+}
+
+export function verifyScanTransactionCommitment(transaction, evidence, expectedDigest) {
+  if (typeof expectedDigest !== 'string' || expectedDigest.length !== 64 ||
+      !portableMatches(resourceDigestPattern, expectedDigest)) {
+    throw new Error('Invalid test-tree transaction digest');
+  }
+  if (digestScanTransactionCommitment(transaction, evidence) !== expectedDigest) {
+    throw new Error('Test-tree transaction digest mismatch');
+  }
+  return true;
+}
+
 // All native execution evidence checks are mandatory and ordered.
 export function verifyNativeExecutionEvidence(transaction, root, directories, files, evidence) {
   verifyNativeScanResourceTransaction(transaction, evidence);
