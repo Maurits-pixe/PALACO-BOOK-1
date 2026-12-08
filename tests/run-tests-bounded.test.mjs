@@ -3987,3 +3987,51 @@ test('generated test execution plan freezes membership, records and argument vec
   assert.deepEqual(planned[0].args, ['--test', 'tests/alpha.test.mjs']);
   assert.deepEqual(planned[1].args, ['--import', 'tsx', '--test', 'tests/beta.test.ts']);
 });
+
+test('execution plan validation rejects accessor and proxy records without executing traps', () => {
+  const names = ['alpha.test.mjs', 'beta.test.ts'];
+  const tracked = names.map(name => 'tests/' + name);
+  const planned = planTestFiles(names);
+  let calls = 0;
+  const accessor = { get name() { calls++; return names[0]; }, args: planned[0].args };
+  const proxy = new Proxy(planned[0], { getOwnPropertyDescriptor() { calls++; throw new Error('trap'); } });
+  for (const record of [accessor, proxy]) {
+    assert.throws(() => validateTestInventorySnapshot([record, planned[1]], names, tracked), /inventory changed/);
+  }
+  assert.equal(calls, 0);
+});
+
+test('execution plan validation rejects forged arguments despite matching names', () => {
+  const names = ['alpha.test.mjs', 'beta.test.ts'];
+  const tracked = names.map(name => 'tests/' + name);
+  const planned = planTestFiles(names);
+  const forged = { name: names[0], args: ['--test', 'tests/replacement.test.mjs'] };
+  assert.throws(() => validateTestInventorySnapshot([forged, planned[1]], names, tracked), /inventory changed/);
+  assert.throws(() => validateTrackedTestInventory([forged, planned[1]], tracked), /inventory changed/);
+});
+
+test('execution plan validation ignores caller serialization and iterator overrides', () => {
+  const names = ['alpha.test.mjs', 'beta.test.ts'];
+  const tracked = names.map(name => 'tests/' + name);
+  const planned = [...planTestFiles(names)];
+  let calls = 0;
+  planned.toJSON = () => { calls++; throw new Error('serialization'); };
+  planned[Symbol.iterator] = () => { calls++; throw new Error('iterator'); };
+  names.filter = () => { calls++; throw new Error('filter'); };
+  tracked.some = () => { calls++; throw new Error('some'); };
+  assert.doesNotThrow(() => validateTestInventorySnapshot(planned, names, tracked));
+  assert.equal(calls, 0);
+});
+
+test('execution inventory refuses sparse and accessor argument slots', () => {
+  const names = ['alpha.test.mjs', 'beta.test.ts'];
+  const tracked = names.map(name => 'tests/' + name);
+  const planned = planTestFiles(names);
+  let calls = 0;
+  const args = ['--test'];
+  Object.defineProperty(args, 1, { get() { calls++; return 'tests/alpha.test.mjs'; } });
+  for (const invalid of [args, new Array(2)]) {
+    assert.throws(() => validateTestInventorySnapshot([{ name: names[0], args: invalid }, planned[1]], names, tracked), /inventory changed/);
+  }
+  assert.equal(calls, 0);
+});
