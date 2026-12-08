@@ -12,6 +12,8 @@ import { types as utilTypes } from 'node:util';
 const applyPredicate = Reflect.apply;
 const isSafeIdentityInteger = Number.isSafeInteger;
 const freezeSnapshot = Object.freeze;
+const resourceIsFrozen = Object.isFrozen;
+const resourceOwnKeys = Reflect.ownKeys;
 const sortExecutionNames = Array.prototype.sort;
 const executionStringEndsWith = String.prototype.endsWith;
 const executionStringStartsWith = String.prototype.startsWith;
@@ -1457,6 +1459,37 @@ function createScanResourceCounter(limit, errorMessage) {
   });
 }
 
+// Validate a detached resource record without invoking getters or proxy traps.
+ // Structural consistency alone does not establish execution provenance.
+export function verifyScanResourceEvidence(evidence) {
+  const keys = ['entries', 'descriptorChecks', 'pathUnits'];
+  const limits = [10000, 2000000, MAX_INVENTORY_CODE_UNITS];
+  const fields = ['limit', 'used', 'remaining'];
+  const invalid = () => { throw new Error('Invalid test-tree resource evidence'); };
+  function readRecord(record, names) {
+    if (record === null || typeof record !== 'object' || isInventoryProxy(record) ||
+        getMetadataPrototype(record) !== null ||
+        !resourceIsFrozen(record) || resourceOwnKeys(record).length !== names.length) invalid();
+    const values = [];
+    for (let index = 0; index < names.length; index++) {
+      const slot = ownDescriptor(record, names[index]);
+      if (!slot || !hasOwnInventoryProperty(slot, 'value') || !slot.enumerable) invalid();
+      appendExecutionValue(values, slot.value);
+    }
+    return values;
+  }
+  const counters = readRecord(evidence, keys);
+  for (let index = 0; index < keys.length; index++) {
+    const values = readRecord(counters[index], fields);
+    const limit = values[0], used = values[1], remaining = values[2];
+    if (limit !== limits[index] || !isSafeIdentityInteger(used) ||
+        !isSafeIdentityInteger(remaining) || used < 0 || remaining < 0 ||
+        sameDescriptorValue(used, -0) || sameDescriptorValue(remaining, -0) ||
+        used > limit || remaining > limit || used !== limit - remaining) invalid();
+  }
+  return true;
+}
+
 function scanNestedFilesystemTests(
   root, readEntries, inspectFile, inspectDirectory, onDirectory, onFile
 ) {
@@ -1573,8 +1606,10 @@ function scanNestedFilesystemTests(
       }
     }
   }
-  return freezeSnapshot({ __proto__: null, entries: entryBudget.evidence(),
+  const evidence = freezeSnapshot({ __proto__: null, entries: entryBudget.evidence(),
     descriptorChecks: descriptorBudget.evidence(), pathUnits: pathBudget.evidence() });
+  verifyScanResourceEvidence(evidence);
+  return evidence;
 }
 
 // Never follow symbolic links or execute directories masquerading as test files.
