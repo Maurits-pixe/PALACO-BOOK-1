@@ -5393,3 +5393,63 @@ test('phase 215: freshness encoding requires bounded integer timestamps', async 
   assert.throws(() => encode(0, 0, g.head, pin, pin, 1000, 1200, pin), /Invalid checkpoint freshness/);
   assert.ok(encode(1, 0, g.head, pin, pin, 1000, 2800, pin).includes('expiresAt=2800'));
 });
+
+test('phase 216: monotonic governance advance pins prior state and requires fresh signatures', async () => {
+  const { generateKeyPairSync, sign, createHash } = await import('node:crypto');
+  const { createEvidenceLedger: genesis, encodeTrustedWitnessRoster: roster,
+    decodeTrustedWitnessRoster: decode, digestTrustedWitnessRoster: rosterDigest,
+    encodeWitnessRevocations: rev, digestWitnessRevocations: revDigest,
+    encodeRosterBoundHistoricalCheckpoint: checkpoint, encodeCheckpointFreshness: freshness,
+    digestGovernanceState: digest, verifyMonotonicGovernanceAdvance: verify } =
+    await import('../scripts/run-tests-bounded.mjs');
+  const keys = new Map();
+  const witness = () => {
+    const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+    const der = publicKey.export({ format: 'der', type: 'spki' });
+    const fingerprint = createHash('sha256').update('PALACO-BOOK1-CHECKPOINT-KEY-SHA256-V1\0').update(der).digest('hex');
+    keys.set(fingerprint, privateKey);
+    return { publicKeyHex: der.toString('hex'), fingerprint };
+  };
+  const a = witness(), b = witness(), t = witness(), g = genesis();
+  const encoded = roster([a,b]), pin = rosterDigest(encoded), revoked = rev([]), rp = revDigest(revoked);
+  const old = { generation: 1, ledger: g.ledger, count: 0, head: g.head, roster: encoded,
+    revocations: revoked, issuedAt: 900, timeFingerprint: t.fingerprint };
+  const oldPin = digest(1, 0, g.head, pin, rp, 900, t.fingerprint);
+  const signatures = decode(encoded).map(m => sign(null, Buffer.from(checkpoint(0, g.head, m.fingerprint, pin)),
+    keys.get(m.fingerprint)).toString('hex'));
+  const timeSignature = sign(null, Buffer.from(freshness(2, 0, g.head, pin, rp, 1000, 1300, t.fingerprint)),
+    keys.get(t.fingerprint)).toString('hex');
+  const next = { ...old, generation: 2, issuedAt: 1000, expiresAt: 1300, signatures, timeSignature };
+  const run = (candidate = next, previous = old, anchor = oldPin, now = 1100) =>
+    verify('.', previous, anchor, candidate, now, t.publicKeyHex, [], []);
+  const result = run();
+  assert.equal(result.continuity, 'VERIFIED');
+  assert.equal(result.authorization, 'DENY');
+  assert.equal(result.previousDigest, oldPin);
+  assert.equal(result.digest, digest(2, 0, g.head, pin, rp, 1000, t.fingerprint));
+  assert.throws(() => run({ ...next, generation: 1 }), /Invalid monotonic/);
+  assert.throws(() => run({ ...next, generation: 3 }), /Invalid monotonic/);
+  assert.throws(() => run({ ...next, issuedAt: 900 }), /Invalid monotonic/);
+  assert.throws(() => run(next, old, '0'.repeat(64)), /Invalid monotonic/);
+  assert.throws(() => run({ ...next, timeFingerprint: a.fingerprint }), /Invalid monotonic/);
+  assert.throws(() => run({ ...next, revocations: rev([a.fingerprint]) }), /Invalid monotonic/);
+  assert.throws(() => run(next, old, oldPin, 1300), /Invalid checkpoint freshness/);
+  let calls = 0;
+  const accessor = { ...old, get generation() { calls++; return 1; } };
+  assert.throws(() => run(next, accessor), /Invalid monotonic/);
+  assert.equal(calls, 0);
+});
+
+test('phase 216: governance state digest binds all anchor fields and rejects unsafe timestamps', async () => {
+  const { createEvidenceLedger: genesis, digestGovernanceState: digest } =
+    await import('../scripts/run-tests-bounded.mjs');
+  const { createHash } = await import('node:crypto');
+  const g = genesis(), a = 'a'.repeat(64), b = 'b'.repeat(64), c = 'c'.repeat(64);
+  const expected = createHash('sha256').update('PALACO-BOOK1-GOVERNANCE-STATE-SHA256-V1\0generation=1\ncount=0\nhead=' +
+    g.head + '\nroster=' + a + '\nrevocations=' + b + '\nissuedAt=1000\ntimeSigner=' + c + '\n').digest('hex');
+  assert.equal(digest(1, 0, g.head, a, b, 1000, c), expected);
+  assert.notEqual(digest(2, 0, g.head, a, b, 1000, c), expected);
+  assert.notEqual(digest(1, 0, g.head, a, b, 1001, c), expected);
+  assert.throws(() => digest(1, 0, g.head, a, b, Number.MAX_SAFE_INTEGER, c), /Invalid governance state timestamp/);
+  assert.throws(() => digest(1, 0, g.head, a, b, -0, c), /Invalid governance state timestamp/);
+});
