@@ -798,8 +798,67 @@ function checkTrackedSecuritySourceTypes(pinned = null) {
   }
 }
 
+// Read only own data slots; never execute caller-controlled accessors or iterators.
+function snapshotPlanArray(values, limit, errorMessage) {
+  if (isInventoryProxy(values) || !isInventoryArray(values) || values.length > limit) {
+    throw new Error(errorMessage);
+  }
+  const snapshot = [];
+  for (let index = 0; index < values.length; index++) {
+    const descriptor = ownDescriptor(values, index);
+    if (!descriptor || !hasOwnInventoryProperty(descriptor, 'value')) throw new Error(errorMessage);
+    defineInventoryProperty(snapshot, index, {
+      __proto__: null, value: descriptor.value, enumerable: true, writable: false, configurable: false,
+    });
+  }
+  return freezeSnapshot(snapshot);
+}
+
+function snapshotPlanStrings(values, limit, errorMessage) {
+  const snapshot = snapshotPlanArray(values, limit, errorMessage);
+  for (let index = 0; index < snapshot.length; index++) {
+    if (typeof snapshot[index] !== 'string') throw new Error(errorMessage);
+  }
+  return snapshot;
+}
+
+function canonicalTestArguments(name) {
+  return freezeSnapshot(name.endsWith('.test.ts')
+    ? ['--import', 'tsx', '--test', 'tests/' + name]
+    : ['--test', 'tests/' + name]);
+}
+
+function snapshotExecutionPlan(planned) {
+  const errorMessage = 'Mandatory test inventory changed during execution';
+  const records = snapshotPlanArray(planned, 10000, errorMessage);
+  const snapshot = [];
+  const seen = new IdentitySet();
+  for (let index = 0; index < records.length; index++) {
+    const record = records[index];
+    if (!record || typeof record !== 'object' || isInventoryProxy(record)) throw new Error(errorMessage);
+    const nameSlot = ownDescriptor(record, 'name');
+    const argsSlot = ownDescriptor(record, 'args');
+    if (!nameSlot || !argsSlot || !hasOwnInventoryProperty(nameSlot, 'value') ||
+        !hasOwnInventoryProperty(argsSlot, 'value') || typeof nameSlot.value !== 'string' ||
+        !/\\.test\\.(?:mjs|ts)$/.test(nameSlot.value)) throw new Error(errorMessage);
+    const name = nameSlot.value;
+    validateTestTreeEntryName(name, seen);
+    const args = snapshotPlanStrings(argsSlot.value, 4, errorMessage);
+    const canonical = canonicalTestArguments(name);
+    if (args.length !== canonical.length) throw new Error(errorMessage);
+    for (let arg = 0; arg < canonical.length; arg++) {
+      if (args[arg] !== canonical[arg]) throw new Error(errorMessage);
+    }
+    defineInventoryProperty(snapshot, index, {
+      __proto__: null, enumerable: true, writable: false, configurable: false,
+      value: freezeSnapshot({ name, args: canonical }),
+    });
+  }
+  return freezeSnapshot(snapshot);
+}
+
 export function planTestFiles(filenames) {
-  const names = filenames
+  const names = snapshotPlanStrings(filenames, 10000, 'Test filename inventory is unavailable')
     .filter((name) => /\.test\.(?:mjs|ts)$/.test(name))
     .sort();
   if (!names.some((name) => name.endsWith('.test.mjs')) ||
@@ -808,19 +867,15 @@ export function planTestFiles(filenames) {
   }
   return freezeSnapshot(names.map((name) => freezeSnapshot({
     name,
-    args: freezeSnapshot(name.endsWith('.test.ts')
-      ? ['--import', 'tsx', '--test', 'tests/' + name]
-      : ['--test', 'tests/' + name]),
+    args: canonicalTestArguments(name),
   })));
 }
 
 // Only Git-indexed test files may run. The index and disk must agree
 // exactly, preventing untracked injections and silently missing tracked tests.
 export function validateTrackedTestInventory(planned, trackedPaths) {
-  if (!Array.isArray(trackedPaths) ||
-      trackedPaths.some((path) => typeof path !== 'string')) {
-    throw new Error('Tracked test inventory is unavailable');
-  }
+  trackedPaths = snapshotPlanStrings(trackedPaths, 100000, 'Tracked test inventory is unavailable');
+  planned = snapshotExecutionPlan(planned);
   // Recursive test files are outside the approved flat-suite layout.
   // Refuse them instead of silently excluding them from execution.
   const nested = trackedPaths.filter((path) =>
@@ -843,11 +898,13 @@ export function validateTrackedTestInventory(planned, trackedPaths) {
 
 // Recheck the originally planned suite at each test boundary.
 export function validateTestInventorySnapshot(planned, filenames, trackedPaths) {
+  const expected = snapshotExecutionPlan(planned);
   const current = planTestFiles(filenames);
-  if (JSON.stringify(current) !== JSON.stringify(planned)) {
-    throw new Error('Mandatory test inventory changed during execution');
+  if (current.length !== expected.length) throw new Error('Mandatory test inventory changed during execution');
+  for (let index = 0; index < current.length; index++) {
+    if (current[index].name !== expected[index].name) throw new Error('Mandatory test inventory changed during execution');
   }
-  validateTrackedTestInventory(planned, trackedPaths);
+  validateTrackedTestInventory(expected, trackedPaths);
 }
 
 function readTrackedTestPaths() {
