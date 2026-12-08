@@ -4989,3 +4989,50 @@ test('phase 206: persisted evidence rejects symlinks and oversized files', async
     assert.throws(() => read(directory, d), /Invalid stored evidence file/);
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });
+
+test('phase 207: historical ledger detects rollback, duplicate evidence and missing records', async () => {
+  const { mkdtempSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { createScanResourceTransaction: create, executeScanResourceTransaction: execute,
+    encodeScanResourceEnvelope: resource, encodeScanFilesystemManifest: manifest,
+    encodeScanTransactionCommitment: commitment, digestScanTransactionCommitment: digest,
+    persistDetachedScanEvidence: persist, createEvidenceLedger: genesis,
+    appendHistoricalEvidenceLedger: append, verifyHistoricalEvidenceLedger: verify } =
+    await import('../scripts/run-tests-bounded.mjs');
+  const directory = mkdtempSync(join(tmpdir(), 'palaco-ledger-test-'));
+  try {
+    const store = ino => {
+      const tx = create();
+      const evidence = execute(tx, '/root', () => [], null,
+        () => ({ dev: 1, ino, isDirectory: () => true, isSymbolicLink: () => false }));
+      const d = digest(tx, evidence);
+      persist(directory, resource(tx, evidence), manifest(tx, evidence), commitment(tx, evidence), d);
+      return d;
+    };
+    const a = store(1), b = store(2), g = genesis();
+    const first = append(directory, g.ledger, g.count, g.head, a);
+    const second = append(directory, first.ledger, first.count, first.head, b);
+    assert.ok(second.ledger.startsWith(first.ledger));
+    assert.equal(verify(directory, second.ledger, 2, second.head).authorization, 'DENY');
+    assert.throws(() => verify(directory, first.ledger, 2, second.head), /Invalid historical/);
+    assert.throws(() => verify(directory, second.ledger, 2, first.head), /Invalid historical/);
+    assert.throws(() => verify(directory, second.ledger.replace(a, 'f'.repeat(64)), 2, second.head), /Invalid historical/);
+    assert.throws(() => append(directory, second.ledger, 2, second.head, a), /Invalid historical/);
+    rmSync(join(directory, a + '.evidence'));
+    assert.throws(() => verify(directory, second.ledger, 2, second.head), /ENOENT/);
+    assert.throws(() => append(directory, second.ledger, 2, second.head, 'c'.repeat(64)), /ENOENT/);
+  } finally { rmSync(directory, { recursive: true, force: true }); }
+});
+
+test('phase 207: ledger anchors and canonical bounds fail closed', async () => {
+  const { createEvidenceLedger: genesis, verifyHistoricalEvidenceLedger: verify } =
+    await import('../scripts/run-tests-bounded.mjs');
+  const g = genesis();
+  assert.equal(verify('.', g.ledger, 0, g.head).count, 0);
+  assert.throws(() => verify('.', g.ledger, -0, g.head), /Invalid historical/);
+  assert.throws(() => verify('.', g.ledger, 1001, g.head), /Invalid historical/);
+  assert.throws(() => verify('.', g.ledger + '\n', 0, g.head), /Invalid historical/);
+  assert.throws(() => verify('.', g.ledger, 0, 'a'.repeat(64)), /Invalid historical/);
+  assert.throws(() => verify('.', 'x'.repeat(210001), 0, g.head), /Invalid historical/);
+});
