@@ -4939,3 +4939,53 @@ test('phase 205: detached verification rejects self-consistently hashed noncanon
     valid.replace(':1:2:1', ':1:9007199254740992:1'),
   ]) assert.throws(() => check(invalid), /Invalid detached/);
 });
+
+test('phase 206: persisted evidence round trip, no overwrite and corruption rejection', async () => {
+  const { mkdtempSync, rmSync, readFileSync, writeFileSync, readdirSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { createScanResourceTransaction: create, executeScanResourceTransaction: execute,
+    encodeScanResourceEnvelope: resource, encodeScanFilesystemManifest: manifest,
+    encodeScanTransactionCommitment: commitment, digestScanTransactionCommitment: digest,
+    persistDetachedScanEvidence: persist, readPersistedScanEvidence: read } =
+    await import('../scripts/run-tests-bounded.mjs');
+  const directory = mkdtempSync(join(tmpdir(), 'palaco-evidence-test-'));
+  try {
+    const tx = create();
+    const evidence = execute(tx, '/root', () => [], null,
+      () => ({ dev: 1, ino: 1, isDirectory: () => true, isSymbolicLink: () => false }));
+    const r = resource(tx, evidence), m = manifest(tx, evidence);
+    const c = commitment(tx, evidence), d = digest(tx, evidence);
+    const path = persist(directory, r, m, c, d);
+    assert.equal(read(directory, d).authorization, 'DENY');
+    assert.equal(read(directory, d).integrity, 'VERIFIED');
+    const original = readFileSync(path, 'utf8');
+    assert.throws(() => persist(directory, r, m, c, d), /EEXIST/);
+    assert.equal(readFileSync(path, 'utf8'), original);
+    assert.deepEqual(readdirSync(directory), [d + '.evidence']);
+    writeFileSync(path, original.slice(0, -1));
+    assert.throws(() => read(directory, d), /Invalid detached/);
+    writeFileSync(path, Buffer.from([255]));
+    assert.throws(() => read(directory, d), /Invalid stored evidence UTF-8/);
+    assert.throws(() => read(directory, '../escape'), /Invalid stored evidence digest/);
+  } finally { rmSync(directory, { recursive: true, force: true }); }
+});
+
+test('phase 206: persisted evidence rejects symlinks and oversized files', async () => {
+  const { mkdtempSync, rmSync, writeFileSync, symlinkSync, truncateSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { readPersistedScanEvidence: read } = await import('../scripts/run-tests-bounded.mjs');
+  const directory = mkdtempSync(join(tmpdir(), 'palaco-evidence-test-'));
+  try {
+    const d = 'a'.repeat(64), target = join(directory, 'target');
+    writeFileSync(target, 'fixture');
+    const path = join(directory, d + '.evidence');
+    symlinkSync(target, path);
+    assert.throws(() => read(directory, d), /ELOOP/);
+    rmSync(path);
+    writeFileSync(path, '');
+    truncateSync(path, 13000001);
+    assert.throws(() => read(directory, d), /Invalid stored evidence file/);
+  } finally { rmSync(directory, { recursive: true, force: true }); }
+});
