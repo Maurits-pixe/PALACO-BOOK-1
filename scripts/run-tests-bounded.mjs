@@ -1870,6 +1870,80 @@ export function readPersistedScanEvidence(directory, expectedDigest) {
     applyPredicate(executionStringSlice, text, [prefix[0].length]), prefix[2], expectedDigest);
 }
 
+// Canonical historical ledger snapshots; append returns a new snapshot.
+// A separately trusted count and head are mandatory for rollback detection.
+const evidenceLedgerHeader = 'PALACO-BOOK1-LEDGER-V1\n';
+const evidenceLedgerGenesis = '0'.repeat(64);
+const MAX_EVIDENCE_LEDGER_RECORDS = 1000;
+
+function evidenceLedgerHash(record) {
+  const hash = createHash('sha256');
+  applyPredicate(resourceHashUpdate, hash, ['PALACO-BOOK1-LEDGER-SHA256-V1\0', 'utf8']);
+  applyPredicate(resourceHashUpdate, hash, [record, 'utf8']);
+  return applyPredicate(resourceHashDigest, hash, ['hex']);
+}
+
+function parseEvidenceLedger(ledger, expectedCount, expectedHead) {
+  const invalid = () => { throw new Error('Invalid historical evidence ledger'); };
+  if (typeof ledger !== 'string' || ledger.length > 210000 ||
+      !isSafeIdentityInteger(expectedCount) || expectedCount < 0 ||
+      sameDescriptorValue(expectedCount, -0) || expectedCount > MAX_EVIDENCE_LEDGER_RECORDS ||
+      typeof expectedHead !== 'string' || expectedHead.length !== 64 ||
+      !portableMatches(resourceDigestPattern, expectedHead) ||
+      !applyPredicate(executionStringStartsWith, ledger, [evidenceLedgerHeader])) invalid();
+  const pattern = /([1-9][0-9]{0,3}):([0-9a-f]{64}):([0-9a-f]{64}):([0-9a-f]{64})\n/y;
+  const digests = [];
+  const seen = new IdentitySet();
+  let head = evidenceLedgerGenesis, offset = evidenceLedgerHeader.length;
+  for (let index = 1; index <= expectedCount; index++) {
+    pattern.lastIndex = offset;
+    const match = applyPredicate(executionRegExpExec, pattern, [ledger]);
+    if (!match || +match[1] !== index || match[2] !== head ||
+        applyPredicate(setHas, seen, [match[3]])) invalid();
+    const record = match[1] + ':' + match[2] + ':' + match[3] + '\n';
+    head = evidenceLedgerHash(record);
+    if (head !== match[4]) invalid();
+    applyPredicate(setAdd, seen, [match[3]]);
+    appendExecutionValue(digests, match[3]);
+    offset = pattern.lastIndex;
+  }
+  if (offset !== ledger.length || head !== expectedHead) invalid();
+  return { head, digests, seen };
+}
+
+export function createEvidenceLedger() {
+  return freezeSnapshot({ __proto__: null, ledger: evidenceLedgerHeader,
+    count: 0, head: evidenceLedgerGenesis, authorization: 'DENY' });
+}
+
+export function verifyHistoricalEvidenceLedger(directory, ledger, expectedCount, expectedHead) {
+  const parsed = parseEvidenceLedger(ledger, expectedCount, expectedHead);
+  for (let index = 0; index < parsed.digests.length; index++) {
+    readPersistedScanEvidence(directory, parsed.digests[index]);
+  }
+  return freezeSnapshot({ __proto__: null, count: expectedCount, head: parsed.head,
+    integrity: 'VERIFIED', custody: 'UNVERIFIED', authorization: 'DENY' });
+}
+
+export function appendHistoricalEvidenceLedger(directory, ledger, expectedCount, expectedHead, digest) {
+  const parsed = parseEvidenceLedger(ledger, expectedCount, expectedHead);
+  if (expectedCount === MAX_EVIDENCE_LEDGER_RECORDS ||
+      typeof digest !== 'string' || digest.length !== 64 ||
+      !portableMatches(resourceDigestPattern, digest) ||
+      applyPredicate(setHas, parsed.seen, [digest])) {
+    throw new Error('Invalid historical evidence ledger append');
+  }
+  for (let index = 0; index < parsed.digests.length; index++) {
+    readPersistedScanEvidence(directory, parsed.digests[index]);
+  }
+  readPersistedScanEvidence(directory, digest);
+  const count = expectedCount + 1;
+  const record = count + ':' + parsed.head + ':' + digest;
+  const head = evidenceLedgerHash(record + '\n');
+  return freezeSnapshot({ __proto__: null, ledger: ledger + record + ':' + head + '\n',
+    count, head, authorization: 'DENY' });
+}
+
 // All native execution evidence checks are mandatory and ordered.
 export function verifyNativeExecutionEvidence(transaction, root, directories, files, evidence) {
   verifyNativeScanResourceTransaction(transaction, evidence);
