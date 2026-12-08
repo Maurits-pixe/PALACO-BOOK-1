@@ -4759,3 +4759,34 @@ test('phase 200: integrated gate rejects detached resource evidence before trust
   assert.throws(() => gate(tx, '/root', new Map(), new Map(), copy),
     /Unregistered test-tree resource evidence/);
 });
+
+test('phase 201: canonical envelope round trip preserves resource values but not custody', async () => {
+  const { createScanResourceTransaction: create, executeScanResourceTransaction: execute,
+    encodeScanResourceEnvelope: encode, decodeScanResourceEnvelope: decode,
+    verifyScanResourceEvidenceCustody: custody } = await import('../scripts/run-tests-bounded.mjs');
+  const tx = create();
+  const evidence = execute(tx, '/root', () => []);
+  const envelope = encode(tx, evidence);
+  assert.equal(envelope, 'PALACO-BOOK1-RESOURCE-V1\nentries=0\ndescriptorChecks=0\npathUnits=5\n');
+  const detached = decode(envelope);
+  assert.deepEqual(detached, evidence);
+  assert.notEqual(detached, evidence);
+  assert.throws(() => custody(detached), /Unregistered test-tree resource evidence/);
+  assert.throws(() => encode(tx, detached), /Unregistered test-tree resource evidence/);
+  assert.throws(() => encode(create(), evidence), /transaction mismatch/);
+});
+
+test('phase 201: canonical envelope rejects noncanonical and excessive input', async () => {
+  const { decodeScanResourceEnvelope: decode } = await import('../scripts/run-tests-bounded.mjs');
+  const valid = 'PALACO-BOOK1-RESOURCE-V1\nentries=0\ndescriptorChecks=0\npathUnits=5\n';
+  for (const invalid of [
+    valid.replace('V1', 'V2'), valid.replace('entries=0', 'entries=00'),
+    valid.replace('entries=0', 'entries=-0'), valid.replace('entries=0', 'entries=10001'),
+    valid.replace('pathUnits=5', 'pathUnits=4000001'),
+    valid.replace('descriptorChecks=0', 'descriptorChecks=2000001'),
+    valid.replaceAll('\n', '\r\n'), valid + '\n', valid.trimEnd(),
+    valid.replace('pathUnits=5', 'pathUnits=５'),
+    valid + 'x'.repeat(128), new String(valid),
+  ]) assert.throws(() => decode(invalid), /Invalid test-tree resource (envelope|evidence)/);
+  assert.equal(decode(valid).pathUnits.used, 5);
+});
