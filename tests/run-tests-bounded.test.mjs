@@ -5247,3 +5247,54 @@ test('phase 212: malformed roster digest and signature accessors fail closed', a
   assert.throws(() => verify('.', g.ledger, 0, g.head, encoded, pin, signatures), /Invalid roster-bound/);
   assert.equal(calls, 0);
 });
+
+test('phase 213: revoked witness is rejected even with valid roster-bound signatures', async () => {
+  const { generateKeyPairSync, sign, createHash } = await import('node:crypto');
+  const { createEvidenceLedger: genesis, encodeTrustedWitnessRoster: encodeRoster,
+    decodeTrustedWitnessRoster: decodeRoster, digestTrustedWitnessRoster: rosterDigest,
+    encodeRosterBoundHistoricalCheckpoint: checkpoint, encodeWitnessRevocations: encode,
+    digestWitnessRevocations: digest, extendWitnessRevocations: extend,
+    verifyRevocationAwareHistoricalCheckpoint: verify } = await import('../scripts/run-tests-bounded.mjs');
+  const witness = () => {
+    const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+    const der = publicKey.export({ format: 'der', type: 'spki' });
+    return { privateKey, member: { publicKeyHex: der.toString('hex'), fingerprint: createHash('sha256')
+      .update('PALACO-BOOK1-CHECKPOINT-KEY-SHA256-V1\0').update(der).digest('hex') } };
+  };
+  const a = witness(), b = witness(), g = genesis();
+  const roster = encodeRoster([a.member, b.member]), pin = rosterDigest(roster);
+  const keys = new Map([a,b].map(w => [w.member.fingerprint, w.privateKey]));
+  const signatures = decodeRoster(roster).map(m => sign(null, Buffer.from(checkpoint(0, g.head, m.fingerprint, pin)),
+    keys.get(m.fingerprint)).toString('hex'));
+  const empty = encode([]), emptyPin = digest(empty);
+  assert.equal(verify('.', g.ledger, 0, g.head, roster, pin, signatures, empty, emptyPin).authorization, 'DENY');
+  const updated = extend(empty, emptyPin, a.member.fingerprint);
+  assert.throws(() => verify('.', g.ledger, 0, g.head, roster, pin, signatures, updated.encoded, updated.digest), /Revoked historical/);
+  assert.throws(() => verify('.', g.ledger, 0, g.head, roster, pin, signatures, empty, updated.digest), /revocation anchor mismatch/);
+  assert.throws(() => extend(updated.encoded, updated.digest, a.member.fingerprint), /Invalid witness revocation/);
+  assert.throws(() => extend(empty, updated.digest, b.member.fingerprint), /revocation anchor mismatch/);
+});
+
+test('phase 213: canonical cumulative revocations and malformed inputs', async () => {
+  const { createHash } = await import('node:crypto');
+  const { encodeWitnessRevocations: encode, decodeWitnessRevocations: decode,
+    digestWitnessRevocations: digest, extendWitnessRevocations: extend } =
+    await import('../scripts/run-tests-bounded.mjs');
+  const a = 'a'.repeat(64), b = 'b'.repeat(64);
+  const first = encode([b]), second = extend(first, digest(first), a);
+  assert.equal(second.encoded, encode([a,b]));
+  assert.deepEqual(decode(second.encoded), [a,b]);
+  assert.ok(Object.isFrozen(decode(second.encoded)));
+  assert.equal(second.digest, createHash('sha256')
+    .update('PALACO-BOOK1-WITNESS-REVOCATION-SHA256-V1\0' + second.encoded).digest('hex'));
+  assert.throws(() => encode([a,a]), /Invalid witness revocation/);
+  assert.throws(() => decode(second.encoded + '\n'), /Invalid witness revocation/);
+  assert.throws(() => decode('PALACO-BOOK1-WITNESS-REVOCATION-V1\ncount=2\n' + b + '\n' + a + '\n'), /Invalid witness revocation/);
+  assert.throws(() => encode(['A'.repeat(64)]), /Invalid witness revocation/);
+  assert.throws(() => encode(new Array(1001)), /Invalid witness revocation/);
+  let calls = 0;
+  const accessor = [a];
+  Object.defineProperty(accessor, '0', { get() { calls++; return a; } });
+  assert.throws(() => encode(accessor), /Invalid witness revocation/);
+  assert.equal(calls, 0);
+});
