@@ -4895,3 +4895,47 @@ test('phase 204: commitment rejects incomplete evidence and malformed reference 
     assert.throws(() => verify(tx, evidence, invalid), /Invalid test-tree transaction digest/);
   }
 });
+
+test('phase 205: detached verification checks all components without granting custody', async () => {
+  const { createScanResourceTransaction: create, executeScanResourceTransaction: execute,
+    encodeScanResourceEnvelope: resource, encodeScanFilesystemManifest: manifest,
+    encodeScanTransactionCommitment: commitment, digestScanTransactionCommitment: digest,
+    verifyDetachedScanEvidence: verify } = await import('../scripts/run-tests-bounded.mjs');
+  const tx = create();
+  const evidence = execute(tx, '/root', () => [], null,
+    () => ({ dev: 1, ino: 1, isDirectory: () => true, isSymbolicLink: () => false }));
+  const r = resource(tx, evidence), m = manifest(tx, evidence);
+  const c = commitment(tx, evidence), d = digest(tx, evidence);
+  const result = verify(r, m, c, d);
+  assert.equal(result.integrity, 'VERIFIED');
+  assert.equal(result.claimedSource, 'EXTERNAL_SCAN');
+  assert.equal(result.custody, 'UNVERIFIED');
+  assert.equal(result.authorization, 'DENY');
+  assert.ok(Object.isFrozen(result));
+  assert.throws(() => verify(r, m.replace(':1:1:-', ':1:2:-'), c, d), /Invalid detached/);
+  assert.throws(() => verify(r.replace('pathUnits=5', 'pathUnits=6'), m, c, d), /Invalid detached/);
+  assert.throws(() => verify(r, m, c.replace('EXTERNAL_SCAN', 'NATIVE_SCAN'), d), /Invalid detached/);
+  assert.throws(() => verify(r, m, c, '0'.repeat(64)), /Invalid detached/);
+});
+
+test('phase 205: detached verification rejects self-consistently hashed noncanonical manifests', async () => {
+  const { createHash } = await import('node:crypto');
+  const { digestScanResourceEnvelope: digestResource, verifyDetachedScanEvidence: verify } =
+    await import('../scripts/run-tests-bounded.mjs');
+  const r = 'PALACO-BOOK1-RESOURCE-V1\nentries=1\ndescriptorChecks=0\npathUnits=12\n';
+  const hash = (domain, value) => createHash('sha256').update(domain + '\0' + value, 'utf8').digest('hex');
+  const check = m => {
+    const c = 'PALACO-BOOK1-TRANSACTION-V1\nsource=NATIVE_SCAN\nresource=' + digestResource(r) +
+      '\nfilesystem=' + hash('PALACO-BOOK1-FILESYSTEM-SHA256-V1', m) + '\n';
+    return verify(r, m, c, hash('PALACO-BOOK1-TRANSACTION-SHA256-V1', c));
+  };
+  const header = 'PALACO-BOOK1-FILESYSTEM-V1\ncount=2\n';
+  const valid = header + 'D:5:/root:1:1:-\nF:7:/root/a:1:2:1\n';
+  assert.equal(check(valid).authorization, 'DENY');
+  for (const invalid of [
+    header + 'F:7:/root/a:1:2:1\nD:5:/root:1:1:-\n',
+    valid.replace('D:5:', 'D:05:'), valid.replace(':1:2:1', ':1:2:-'),
+    valid.replace('count=2', 'count=3'), valid + '\n',
+    valid.replace(':1:2:1', ':1:9007199254740992:1'),
+  ]) assert.throws(() => check(invalid), /Invalid detached/);
+});
