@@ -4621,3 +4621,23 @@ test('phase 195: failed and reentrant scan requests consume their transaction id
   assert.equal(calls, 0);
   assert.equal(verify(transaction, evidence), 'EXTERNAL_SCAN');
 });
+
+test('phase 196: native gate rejects authentic external evidence even with correct transaction binding', async () => {
+  const { createScanResourceTransaction: create, executeScanResourceTransaction: execute,
+    verifyScanResourceTransaction: verify, verifyNativeScanResourceTransaction: native } =
+    await import('../scripts/run-tests-bounded.mjs');
+  const first = create(), second = create();
+  const a = execute(first, '/root', () => []);
+  const b = execute(second, '/root', () => []);
+  assert.equal(verify(first, a), 'EXTERNAL_SCAN');
+  assert.throws(() => native(first, a), /Native test-tree resource evidence required/);
+  assert.throws(() => native(first, b), /transaction mismatch/);
+  assert.throws(() => native(create(), a), /transaction mismatch/);
+});
+
+test('phase 196: native transaction gate is exercised by fixed real filesystem probes', async () => {
+  const { measureNativeScannerIsolation } = await import('../scripts/run-tests-bounded.mjs');
+  const samples = measureNativeScannerIsolation();
+  assert.deepEqual(samples.map(sample => sample.files), [100, 1000, 4000]);
+  assert.ok(samples.every(sample => sample.directories === 1));
+});
