@@ -3902,3 +3902,22 @@ test('external scanner cannot select native enumeration through reader propertie
   }), /enumeration descriptor reconciliation budget exceeded/);
   assert.equal(inspections, 0);
 });
+
+test('native scanner isolation verifies real inventories at three bounded sizes', async () => {
+  const { measureNativeScannerIsolation } = await import('../scripts/run-tests-bounded.mjs');
+  const samples = measureNativeScannerIsolation();
+  assert.ok(Object.isFrozen(samples));
+  assert.deepEqual(samples.map(({ size, files, directories, externalBudgetRejected }) =>
+    ({ size, files, directories, externalBudgetRejected })), [
+    { size: 100, files: 100, directories: 1, externalBudgetRejected: false },
+    { size: 1000, files: 1000, directories: 1, externalBudgetRejected: false },
+    { size: 4000, files: 4000, directories: 1, externalBudgetRejected: true },
+  ]);
+  for (const sample of samples) {
+    assert.ok(Object.isFrozen(sample));
+    assert.deepEqual(Object.keys(sample).sort(),
+      ['directories', 'elapsedMs', 'externalBudgetRejected', 'files', 'size']);
+    assert.ok(Number.isFinite(sample.elapsedMs) && sample.elapsedMs >= 0);
+  }
+  console.log('Native scanner isolation timing (diagnostic only):', JSON.stringify(samples));
+});
