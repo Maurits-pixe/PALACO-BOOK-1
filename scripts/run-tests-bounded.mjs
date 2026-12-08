@@ -572,6 +572,11 @@ const MAX_BASELINE_RECORD_CHECKS = 2_000_000;
 const privateRunnerBaselines = new WeakSet();
 const privateNativeScanEvidence = new WeakSet();
 const privateExternalScanEvidence = new WeakSet();
+const privateScanTransactions = new WeakMap();
+const scanTransactionGet = WeakMap.prototype.get;
+const scanTransactionSet = WeakMap.prototype.set;
+const privatePendingScanTransactions = new WeakSet();
+const scanTransactionDelete = WeakSet.prototype.delete;
 const privateBaselineAdd = WeakSet.prototype.add;
 const privateBaselineHas = WeakSet.prototype.has;
 function sealRunnerBaseline(identities) {
@@ -1502,6 +1507,33 @@ export function verifyScanResourceEvidenceCustody(evidence) {
     return 'EXTERNAL_SCAN';
   }
   throw new Error('Unregistered test-tree resource evidence');
+}
+
+// The caller obtains a one-use opaque request identity before executing a scan.
+export function createScanResourceTransaction() {
+  const transaction = freezeSnapshot({ __proto__: null });
+  applyPredicate(privateBaselineAdd, privatePendingScanTransactions, [transaction]);
+  return transaction;
+}
+
+export function executeScanResourceTransaction(transaction, root, readEntries,
+  inspectFile = null, inspectDirectory = null, onDirectory = null, onFile = null) {
+  // Consume before executing callbacks, including on failure or reentrancy.
+  if (!applyPredicate(scanTransactionDelete, privatePendingScanTransactions, [transaction])) {
+    throw new Error('Invalid or consumed test-tree scan transaction');
+  }
+  const evidence = scanNestedFilesystemTests(root, readEntries, inspectFile, inspectDirectory,
+    onDirectory, onFile);
+  applyPredicate(scanTransactionSet, privateScanTransactions, [transaction, evidence]);
+  return evidence;
+}
+
+export function verifyScanResourceTransaction(transaction, evidence) {
+  const source = verifyScanResourceEvidenceCustody(evidence);
+  if (applyPredicate(scanTransactionGet, privateScanTransactions, [transaction]) !== evidence) {
+    throw new Error('Test-tree resource evidence transaction mismatch');
+  }
+  return source;
 }
 
 function scanNestedFilesystemTests(
