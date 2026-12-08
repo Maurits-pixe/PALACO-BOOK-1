@@ -574,6 +574,7 @@ const privateNativeScanEvidence = new WeakSet();
 const privateExternalScanEvidence = new WeakSet();
 const privateScanTransactions = new WeakMap();
 const privateScanMembership = new WeakMap();
+const privateScanIdentities = new WeakMap();
 const scanTransactionGet = WeakMap.prototype.get;
 const scanTransactionSet = WeakMap.prototype.set;
 const privatePendingScanTransactions = new WeakSet();
@@ -1179,7 +1180,7 @@ function checkTestInventory(
       recordCapturedTestTreeFileIdentity(scannedFiles, path, identity));
   verifyNativeScanResourceTransaction(transaction, evidence);
   reconcileNativeInventoryResources(scanRoot, scannedDirectories, scannedFiles, evidence);
-  verifyScanInventoryMembership(transaction, evidence, scannedDirectories, scannedFiles);
+  verifyScanFilesystemIdentities(transaction, evidence, scannedDirectories, scannedFiles);
   verifyUniqueTestTreeInodes(scannedDirectories, scannedFiles);
   if (pinnedDirectories) {
     verifyTestTreeDirectoryIdentities(pinnedDirectories, scannedDirectories);
@@ -1602,12 +1603,41 @@ export function verifyScanInventoryMembership(transaction, evidence, directories
   return true;
 }
 
+// Verify exact numeric identity values against private scanner snapshots.
+export function verifyScanFilesystemIdentities(transaction, evidence, directories, files) {
+  verifyScanInventoryMembership(transaction, evidence, directories, files);
+  const mismatch = () => { throw new Error('Test-tree scan filesystem identity mismatch'); };
+  const expected = applyPredicate(scanTransactionGet, privateScanIdentities, [evidence]);
+  if (!expected || mapSize(expected) !== mapSize(directories) + mapSize(files)) mismatch();
+  const iterator = openIdentityIterator(expected);
+  for (let index = 0; index < mapSize(expected); index++) {
+    const step = nextIdentityEntry(iterator);
+    if (step.done) mismatch();
+    const path = step.value[0];
+    const original = step.value[1];
+    const isFile = applyPredicate(mapHas, files, [path]);
+    const observed = applyPredicate(mapGet, isFile ? files : directories, [path]);
+    if (!observed || typeof observed !== 'object' || isInventoryProxy(observed)) mismatch();
+    const dev = ownDescriptor(observed, 'dev');
+    const ino = ownDescriptor(observed, 'ino');
+    if (!dev || !ino || !hasOwnInventoryProperty(dev, 'value') ||
+        !hasOwnInventoryProperty(ino, 'value') ||
+        !isSafeIdentityInteger(original.dev) || original.dev < 0 ||
+        !isSafeIdentityInteger(original.ino) || original.ino <= 0 ||
+        dev.value !== original.dev || ino.value !== original.ino ||
+        (isFile && original.nlink !== 1)) mismatch();
+  }
+  if (!nextIdentityEntry(iterator).done) mismatch();
+  return true;
+}
+
 function scanNestedFilesystemTests(
   root, readEntries, inspectFile, inspectDirectory, onDirectory, onFile
 ) {
   const privateEnumeration = readEntries === readPrivateScannerEntries;
   const pending = [{ directory: root, depth: 0 }];
   const membership = new IdentityMap();
+  const capturedIdentities = new IdentityMap();
   const entryBudget = createScanResourceCounter(10000, 'Test-tree enumeration entry resource budget exceeded');
   const descriptorBudget = createScanResourceCounter(2000000, 'Test-tree enumeration descriptor reconciliation budget exceeded');
   const pathBudget = createScanResourceCounter(MAX_INVENTORY_CODE_UNITS, 'Test-tree cumulative path resource budget exceeded');
@@ -1630,6 +1660,7 @@ function scanNestedFilesystemTests(
         throw new Error('Test-tree directory became an unsafe filesystem entry');
       }
       // Pin the original values before an observer can mutate its metadata.
+      applyPredicate(mapSet, capturedIdentities, [directory, entryIdentity]);
       if (onDirectory) onDirectory(directory, entryMetadata, entryIdentity);
     }
     const seenNames = new IdentitySet();
@@ -1704,6 +1735,7 @@ function scanNestedFilesystemTests(
             throw new Error('Test-tree regular file must have exactly one hard link');
           }
           if (onFile) {
+            applyPredicate(mapSet, capturedIdentities, [path, originalIdentity]);
             onFile(path, stat, originalIdentity);
             // Reject a file swapped while its identity was being recorded.
             const exitStat = inspectFile(path);
@@ -1731,6 +1763,7 @@ function scanNestedFilesystemTests(
     descriptorChecks: descriptorBudget.evidence(), pathUnits: pathBudget.evidence() });
   verifyScanResourceEvidence(evidence);
   applyPredicate(scanTransactionSet, privateScanMembership, [evidence, membership]);
+  applyPredicate(scanTransactionSet, privateScanIdentities, [evidence, capturedIdentities]);
   applyPredicate(privateBaselineAdd, privateEnumeration ? privateNativeScanEvidence : privateExternalScanEvidence, [evidence]);
   return evidence;
 }
@@ -2004,7 +2037,7 @@ export function measureNativeScannerIsolation() {
         (path, _metadata, identity) => recordCapturedTestTreeFileIdentity(files, path, identity));
       verifyNativeScanResourceTransaction(transaction, evidence);
       reconcileNativeInventoryResources(root, directories, files, evidence);
-      verifyScanInventoryMembership(transaction, evidence, directories, files);
+      verifyScanFilesystemIdentities(transaction, evidence, directories, files);
       verifyUniqueTestTreeInodes(directories, files);
       const elapsedMs = Number(process.hrtime.bigint() - start) / 1e6;
       if (mapSize(files) !== size || mapSize(directories) !== 1) {
