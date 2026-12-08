@@ -1501,6 +1501,31 @@ export function verifyScanResourceEvidence(evidence) {
   return true;
 }
 
+// Canonical, bounded, ASCII-only transport. Decoding never registers custody.
+const resourceEnvelopePattern = /^PALACO-BOOK1-RESOURCE-V1\nentries=(0|[1-9][0-9]{0,4})\ndescriptorChecks=(0|[1-9][0-9]{0,6})\npathUnits=(0|[1-9][0-9]{0,6})\n$/;
+
+export function encodeScanResourceEnvelope(transaction, evidence) {
+  verifyScanResourceTransaction(transaction, evidence);
+  return 'PALACO-BOOK1-RESOURCE-V1\nentries=' + evidence.entries.used +
+    '\ndescriptorChecks=' + evidence.descriptorChecks.used +
+    '\npathUnits=' + evidence.pathUnits.used + '\n';
+}
+
+export function decodeScanResourceEnvelope(envelope) {
+  const invalid = () => { throw new Error('Invalid test-tree resource envelope'); };
+  if (typeof envelope !== 'string' || envelope.length > 128) invalid();
+  const match = applyPredicate(executionRegExpExec, resourceEnvelopePattern, [envelope]);
+  if (match === null || match[0] !== envelope) invalid();
+  const counter = (limit, used) => freezeSnapshot({ __proto__: null, limit, used, remaining: limit - used });
+  const evidence = freezeSnapshot({ __proto__: null,
+    entries: counter(10000, +match[1]),
+    descriptorChecks: counter(2000000, +match[2]),
+    pathUnits: counter(MAX_INVENTORY_CODE_UNITS, +match[3]),
+  });
+  verifyScanResourceEvidence(evidence);
+  return evidence;
+}
+
 // Membership authenticates object identity within this module instance only.
 export function verifyScanResourceEvidenceCustody(evidence) {
   verifyScanResourceEvidence(evidence);
