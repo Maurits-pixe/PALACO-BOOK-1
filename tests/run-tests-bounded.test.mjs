@@ -4700,3 +4700,35 @@ test('phase 198: historical membership evidence cannot cross scan transactions',
   assert.throws(() => verify(first, b, directories, new Map()), /transaction mismatch/);
   assert.throws(() => verify(second, a, directories, new Map()), /transaction mismatch/);
 });
+
+test('phase 199: exact filesystem identity binding rejects unchanged paths with substituted inodes', async () => {
+  const { createScanResourceTransaction: create, executeScanResourceTransaction: execute,
+    verifyScanFilesystemIdentities: verify } = await import('../scripts/run-tests-bounded.mjs');
+  const tx = create();
+  const evidence = execute(tx, '/root', () => [
+    { name: 'a.json', isDirectory: () => false, isFile: () => true },
+  ], () => ({ dev: 1, ino: 2, nlink: 1, isFile: () => true, isSymbolicLink: () => false }),
+  () => ({ dev: 1, ino: 1, isDirectory: () => true, isSymbolicLink: () => false }),
+  () => {}, () => {});
+  const dirs = new Map([['/root', { dev: 1, ino: 1 }]]);
+  const files = new Map([['/root/a.json', { dev: 1, ino: 2 }]]);
+  assert.equal(verify(tx, evidence, dirs, files), true);
+  assert.throws(() => verify(tx, evidence, dirs,
+    new Map([['/root/a.json', { dev: 1, ino: 3 }]])), /filesystem identity mismatch/);
+  assert.throws(() => verify(tx, evidence, new Map([['/root', { dev: 2, ino: 1 }]]), files),
+    /filesystem identity mismatch/);
+  let calls = 0;
+  assert.throws(() => verify(tx, evidence, dirs,
+    new Map([['/root/a.json', { get dev() { calls++; return 1; }, ino: 2 }]])),
+    /filesystem identity mismatch/);
+  assert.equal(calls, 0);
+});
+
+test('phase 199: membership-only scans cannot satisfy complete filesystem identity verification', async () => {
+  const { createScanResourceTransaction: create, executeScanResourceTransaction: execute,
+    verifyScanFilesystemIdentities: verify } = await import('../scripts/run-tests-bounded.mjs');
+  const tx = create();
+  const evidence = execute(tx, '/root', () => []);
+  assert.throws(() => verify(tx, evidence, new Map([['/root', { dev: 1, ino: 1 }]]), new Map()),
+    /filesystem identity mismatch/);
+});
