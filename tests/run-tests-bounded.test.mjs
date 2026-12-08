@@ -3921,3 +3921,29 @@ test('native scanner isolation verifies real inventories at three bounded sizes'
   }
   console.log('Native scanner isolation timing (diagnostic only):', JSON.stringify(samples));
 });
+
+test('native scanner statistics reconcile all repeated measurements', async () => {
+  const { summarizeNativeScannerPerformance } = await import('../scripts/run-tests-bounded.mjs');
+  const report = summarizeNativeScannerPerformance();
+  assert.ok(Object.isFrozen(report));
+  assert.ok(Object.isFrozen(report.trials));
+  assert.ok(Object.isFrozen(report.summaries));
+  assert.equal(report.trials.length, 3);
+  assert.deepEqual(report.summaries.map(summary => summary.size), [100, 1000, 4000]);
+  for (const [index, summary] of report.summaries.entries()) {
+    assert.ok(Object.isFrozen(summary));
+    assert.equal(summary.trials, 3);
+    const durations = report.trials.map(trial => trial[index].elapsedMs).sort((a, b) => a - b);
+    assert.deepEqual([summary.minMs, summary.medianMs, summary.maxMs], durations);
+    assert.equal(summary.medianUsPerFile, summary.medianMs * 1000 / summary.size);
+    for (const trial of report.trials) {
+      assert.ok(Object.isFrozen(trial));
+      assert.ok(Object.isFrozen(trial[index]));
+      assert.equal(trial[index].files, summary.size);
+      assert.equal(trial[index].directories, 1);
+      assert.equal(trial[index].externalBudgetRejected, summary.size === 4000);
+      assert.ok(Number.isFinite(trial[index].elapsedMs) && trial[index].elapsedMs >= 0);
+    }
+  }
+  console.log('Native scanner statistical report (diagnostic only):', JSON.stringify(report));
+});
