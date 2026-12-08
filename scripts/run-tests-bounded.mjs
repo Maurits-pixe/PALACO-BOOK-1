@@ -1245,7 +1245,7 @@ export function validateTestTreeStatType(metadata, kind) {
 // This is a conservative CI policy, not a universal OS guarantee.
 // Distinguish an optional UNC prefix from repeated/mixed path separators.
 export function hasAmbiguousTestTreeSeparators(path) {
-  if (typeof path !== 'string') return true;
+  if (typeof path !== 'string' || path.length > MAX_PORTABLE_PATH_BYTES) return true;
   if (portableMatches(/^[A-Za-z]:/, path)) {
     if (path[2] !== '/' && path[2] !== '\\') return true;
     if (applyPredicate(executionStringIncludes,
@@ -1257,10 +1257,19 @@ export function hasAmbiguousTestTreeSeparators(path) {
     applyPredicate(executionStringStartsWith, path, ['//']);
   const remainder = unc ? applyPredicate(executionStringSlice, path, [2]) : path;
   if (unc && applyPredicate(executionStringIncludes, remainder, [path[0] === '/' ? '\\' : '/'])) return true;
-  const uncSegments = unc ? portablePathSegments(remainder) : null;
-  if (unc && (uncSegments.length < 2 || !uncSegments[0] || !uncSegments[1])) return true;
-  if (unc && (isNonportablePathComponent(uncSegments[0]) ||
-      isNonportablePathComponent(uncSegments[1]))) return true;
+  if (unc) {
+    let start = 0;
+    for (let component = 0; component < 2; component++) {
+      let end = start;
+      while (end < remainder.length && remainder[end] !== '/' && remainder[end] !== '\\') {
+        if (end - start >= 255) return true;
+        end++;
+      }
+      if (end === start || isNonportablePathComponent(
+        applyPredicate(executionStringSlice, remainder, [start, end]))) return true;
+      start = end + 1;
+    }
+  }
   return (unc && (remainder[0] === '/' || remainder[0] === '\\')) ||
     portableMatches(/[\\/]{2}/, remainder) ||
     applyPredicate(executionStringStartsWith, path, ['\\/']) ||
@@ -1268,16 +1277,20 @@ export function hasAmbiguousTestTreeSeparators(path) {
 }
 
 // Check parent path components as well as the names discovered by readdir.
-function portablePathSegments(path) {
-  const segments = [];
-  let start = 0;
-  for (let index = 0; index <= path.length; index++) {
+const MAX_PORTABLE_PATH_BYTES = 4095;
+const MAX_PORTABLE_PATH_COMPONENTS = 128;
+
+function portablePathComponentCount(path, start = 0) {
+  let count = 0;
+  let componentStart = start;
+  for (let index = start; index <= path.length; index++) {
     if (index === path.length || path[index] === '/' || path[index] === '\\') {
-      appendExecutionValue(segments, applyPredicate(executionStringSlice, path, [start, index]));
-      start = index + 1;
+      if (index > componentStart) count++;
+      if (count > MAX_PORTABLE_PATH_COMPONENTS) return count;
+      componentStart = index + 1;
     }
   }
-  return segments;
+  return count;
 }
 
 function isNonportablePathComponent(component) {
@@ -1287,17 +1300,24 @@ function isNonportablePathComponent(component) {
 }
 
 export function hasNonportableTestTreePathComponent(path) {
-  if (typeof path !== 'string') return true;
-  const withoutDrive = portableMatches(/^[A-Za-z]:[\\/]/, path)
-    ? applyPredicate(executionStringSlice, path, [2]) : path;
-  const segments = portablePathSegments(withoutDrive);
-  for (let index = 0; index < segments.length; index++) {
-    if (segments[index] !== '' && isNonportablePathComponent(segments[index])) return true;
+  if (typeof path !== 'string' || path.length > MAX_PORTABLE_PATH_BYTES) return true;
+  let start = portableMatches(/^[A-Za-z]:[\\/]/, path) ? 2 : 0;
+  for (let index = start; index <= path.length; index++) {
+    if (index === path.length || path[index] === '/' || path[index] === '\\') {
+      if (index > start && isNonportablePathComponent(applyPredicate(executionStringSlice, path, [start, index]))) return true;
+      start = index + 1;
+    } else if (index - start >= 255) {
+      return true;
+    }
   }
   return false;
 }
 
 export function validateTestTreePathLength(path) {
+  // UTF-16 code units provide a lower bound on UTF-8 byte length.
+  if (typeof path === 'string' && path.length > MAX_PORTABLE_PATH_BYTES) {
+    throw new Error('Test-tree UTF-8 path exceeds 4095-byte limit');
+  }
   // Reject malformed UTF-16 before UTF-8 conversion and OS path handling.
   if (typeof path !== 'string' || path.length === 0 ||
       applyPredicate(executionStringIncludes, path, ['\0']) || hasUnpairedUtf16Surrogate(path) ||
@@ -1309,17 +1329,11 @@ export function validateTestTreePathLength(path) {
       portableMatches(/(?:^|[\\/])\.{1,2}(?=$|[\\/])/, path)) {
     throw new Error('Invalid test-tree UTF-8 path encoding');
   }
-  if (portableUtf8Length(path) > 4095) {
+  if (portableUtf8Length(path) > MAX_PORTABLE_PATH_BYTES) {
     throw new Error('Test-tree UTF-8 path exceeds 4095-byte limit');
   }
-  const pathWithoutDrive = portableMatches(/^[A-Za-z]:[\\/]/, path)
-    ? applyPredicate(executionStringSlice, path, [2]) : path;
-  const segments = portablePathSegments(pathWithoutDrive);
-  let count = 0;
-  for (let index = 0; index < segments.length; index++) {
-    if (segments[index] !== '') count++;
-  }
-  if (count > 128) {
+  const start = portableMatches(/^[A-Za-z]:[\\/]/, path) ? 2 : 0;
+  if (portablePathComponentCount(path, start) > MAX_PORTABLE_PATH_COMPONENTS) {
     throw new Error('Test-tree path exceeds 128-component limit');
   }
 }
