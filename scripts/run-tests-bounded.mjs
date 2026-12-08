@@ -1246,68 +1246,80 @@ export function validateTestTreeStatType(metadata, kind) {
 // Distinguish an optional UNC prefix from repeated/mixed path separators.
 export function hasAmbiguousTestTreeSeparators(path) {
   if (typeof path !== 'string') return true;
-  // C:folder and C: depend on the drive's current directory on Windows.
-  if (/^[A-Za-z]:/.test(path)) {
+  if (portableMatches(/^[A-Za-z]:/, path)) {
     if (path[2] !== '/' && path[2] !== '\\') return true;
-    // Drive-absolute paths must consistently use one separator style.
-    if (path.slice(3).includes(path[2] === '/' ? '\\' : '/')) return true;
+    if (applyPredicate(executionStringIncludes,
+      applyPredicate(executionStringSlice, path, [3]), [path[2] === '/' ? '\\' : '/'])) return true;
   }
-  // A trailing separator can alias a directory; retain only true volume roots.
-  if (/[\\\\/]$/.test(path) && path !== '/' && path !== '\\' &&
-      !/^[A-Za-z]:[\\\\/]$/.test(path)) return true;
-  const unc = path.startsWith('\\\\') || path.startsWith('//');
-  const remainder = unc ? path.slice(2) : path;
-  // Keep the entire network path in the separator convention of its prefix.
-  if (unc && remainder.includes(path[0] === '/' ? '\\' : '/')) return true;
-  // A UNC prefix must identify both a server and a share, never just a host.
-  const uncSegments = unc ? remainder.split(/[\\/]/) : null;
-  if (unc && (uncSegments.length < 2 || !uncSegments[0] || !uncSegments[1])) {
-    return true;
-  }
-  // Treat the server and share as portable path components as well.
-  // Never interpret device namespaces or reserved aliases as ordinary shares.
-  if (unc && uncSegments.slice(0, 2).some((segment) =>
-    /[<>:"|?*]/.test(segment) || /[. ]$/.test(segment) ||
-    /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i.test(segment) ||
-    Buffer.byteLength(segment, 'utf8') > 255)) {
-    return true;
-  }
-  return (unc && (remainder.startsWith('/') || remainder.startsWith('\\'))) ||
-    /[\\/]{2}/.test(remainder) ||
-    path.startsWith('\\/') || path.startsWith('/\\');
+  if (portableMatches(/[\\\\/]$/, path) && path !== '/' && path !== '\\' &&
+      !portableMatches(/^[A-Za-z]:[\\\\/]$/, path)) return true;
+  const unc = applyPredicate(executionStringStartsWith, path, ['\\\\']) ||
+    applyPredicate(executionStringStartsWith, path, ['//']);
+  const remainder = unc ? applyPredicate(executionStringSlice, path, [2]) : path;
+  if (unc && applyPredicate(executionStringIncludes, remainder, [path[0] === '/' ? '\\' : '/'])) return true;
+  const uncSegments = unc ? portablePathSegments(remainder) : null;
+  if (unc && (uncSegments.length < 2 || !uncSegments[0] || !uncSegments[1])) return true;
+  if (unc && (isNonportablePathComponent(uncSegments[0]) ||
+      isNonportablePathComponent(uncSegments[1]))) return true;
+  return (unc && (remainder[0] === '/' || remainder[0] === '\\')) ||
+    portableMatches(/[\\/]{2}/, remainder) ||
+    applyPredicate(executionStringStartsWith, path, ['\\/']) ||
+    applyPredicate(executionStringStartsWith, path, ['/\\']);
 }
 
 // Check parent path components as well as the names discovered by readdir.
+function portablePathSegments(path) {
+  const segments = [];
+  let start = 0;
+  for (let index = 0; index <= path.length; index++) {
+    if (index === path.length || path[index] === '/' || path[index] === '\\') {
+      appendExecutionValue(segments, applyPredicate(executionStringSlice, path, [start, index]));
+      start = index + 1;
+    }
+  }
+  return segments;
+}
+
+function isNonportablePathComponent(component) {
+  return portableMatches(/[<>:"|?*]/, component) || portableMatches(/[. ]$/, component) ||
+    portableMatches(/^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i, component) ||
+    portableUtf8Length(component) > 255;
+}
+
 export function hasNonportableTestTreePathComponent(path) {
   if (typeof path !== 'string') return true;
-  const withoutDrive = /^[A-Za-z]:[\\/]/.test(path) ? path.slice(2) : path;
-  return withoutDrive.split(/[\\/]/).filter(Boolean).some((component) =>
-    /[<>:"|?*]/.test(component) || /[. ]$/.test(component) ||
-    /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i.test(component) ||
-    Buffer.byteLength(component, 'utf8') > 255);
+  const withoutDrive = portableMatches(/^[A-Za-z]:[\\/]/, path)
+    ? applyPredicate(executionStringSlice, path, [2]) : path;
+  const segments = portablePathSegments(withoutDrive);
+  for (let index = 0; index < segments.length; index++) {
+    if (segments[index] !== '' && isNonportablePathComponent(segments[index])) return true;
+  }
+  return false;
 }
 
 export function validateTestTreePathLength(path) {
-  // Node's UTF-8 conversion replaces malformed UTF-16, so validate first.
-  // NUL may truncate OS-level path handling even when the byte budget fits.
+  // Reject malformed UTF-16 before UTF-8 conversion and OS path handling.
   if (typeof path !== 'string' || path.length === 0 ||
-      path.includes('\0') || hasUnpairedUtf16Surrogate(path) ||
-      path !== path.normalize('NFC') ||
+      applyPredicate(executionStringIncludes, path, ['\0']) || hasUnpairedUtf16Surrogate(path) ||
+      path !== applyPredicate(portableNormalize, path, ['NFC']) ||
       hasAmbiguousTestTreeSeparators(path) ||
       hasNonportableTestTreePathComponent(path) ||
-      /[\x01-\x1f\x7f-\x9f]/.test(path) ||
-      /[\p{Cf}\p{Zl}\p{Zp}]/u.test(path) ||
-      /(?:^|[\\/])\.{1,2}(?=$|[\\/])/.test(path)) {
+      portableMatches(/[\x01-\x1f\x7f-\x9f]/, path) ||
+      portableMatches(/[\p{Cf}\p{Zl}\p{Zp}]/u, path) ||
+      portableMatches(/(?:^|[\\/])\.{1,2}(?=$|[\\/])/, path)) {
     throw new Error('Invalid test-tree UTF-8 path encoding');
   }
-  if (Buffer.byteLength(path, 'utf8') > 4095) {
+  if (portableUtf8Length(path) > 4095) {
     throw new Error('Test-tree UTF-8 path exceeds 4095-byte limit');
   }
-  // The scan's depth limit starts at the supplied root, not its ancestors.
-  // Bound those ancestors as well to avoid unbounded path nesting.
-  const pathWithoutDrive = /^[A-Za-z]:[\\/]/.test(path) ? path.slice(2) : path;
-  const components = pathWithoutDrive.split(/[\\/]/).filter(Boolean);
-  if (components.length > 128) {
+  const pathWithoutDrive = portableMatches(/^[A-Za-z]:[\\/]/, path)
+    ? applyPredicate(executionStringSlice, path, [2]) : path;
+  const segments = portablePathSegments(pathWithoutDrive);
+  let count = 0;
+  for (let index = 0; index < segments.length; index++) {
+    if (segments[index] !== '') count++;
+  }
+  if (count > 128) {
     throw new Error('Test-tree path exceeds 128-component limit');
   }
 }
