@@ -1,4 +1,4 @@
-import {withSharedEvidenceWriter} from './shared-evidence-writer-protocol.mjs';
+import {withSharedEvidenceWriter,assertPublicationAbsent} from './shared-evidence-writer-protocol.mjs';
 // Phase 276: durable monitoring checkpoints, externally anchored restart.
 // No network polling or autonomous authorization. All writers must share a trusted root.
 import {createHash} from 'node:crypto';
@@ -64,17 +64,8 @@ function pinnedHistory(root,pins){
 // A fresh checkpoint is published only after full phase 267 replay, with its
 // prefix bound to the previously anchored monitoring head. A gap requires review.
 export function persistMonitoringCycle(directory,incidentDirectory,pins,entries,expectedHead,trustedNow,maxAge=300000){
+  let seq,body;
   return withSharedEvidenceWriter(directory,'MONITOR_CHECKPOINT',root=>{
-  const prior=pinnedHistory(root,pins);
-  const report=verifyRevocationMonitoring(incidentDirectory,entries,expectedHead,trustedNow,maxAge);
-  if(report.count!==(prior?prior.count+1:1))throw Error('Monitor checkpoint count mismatch');
-  const last=report.reports[report.count-1];
-  if(prior&&(report.reports[prior.count-1].head!==prior.head||trustedNow<prior.checkedAt||
-    trustedNow-prior.checkedAt>=prior.maxAge||maxAge!==prior.maxAge||
-    (prior.disposition==='QUARANTINE_REQUIRED'&&report.disposition!=='QUARANTINE_REQUIRED')))
-    throw Error('Monitoring cycle continuity mismatch');
-  const seq=prior?prior.sequence+1:1;
-  const body=encode(seq,prior?prior.digest:ZERO,report.head,report.count,last.observedAt,trustedNow,maxAge,report.disposition);
   const stage=mkdtempSync(join(root,'.palaco-monitor-')),temp=join(stage,'checkpoint');
   try{
     const fd=openSync(temp,'wx',0o600);
@@ -84,6 +75,18 @@ export function persistMonitoringCycle(directory,incidentDirectory,pins,entries,
     try{fsyncSync(dir);}finally{closeSync(dir);}
     return result(body);
   }finally{rmSync(stage,{recursive:true,force:true});}
+  },root=>{
+  const prior=pinnedHistory(root,pins);
+  const report=verifyRevocationMonitoring(incidentDirectory,entries,expectedHead,trustedNow,maxAge);
+  if(report.count!==(prior?prior.count+1:1))throw Error('Monitor checkpoint count mismatch');
+  const last=report.reports[report.count-1];
+  if(prior&&(report.reports[prior.count-1].head!==prior.head||trustedNow<prior.checkedAt||
+    trustedNow-prior.checkedAt>=prior.maxAge||maxAge!==prior.maxAge||
+    (prior.disposition==='QUARANTINE_REQUIRED'&&report.disposition!=='QUARANTINE_REQUIRED')))
+    throw Error('Monitoring cycle continuity mismatch');
+  seq=prior?prior.sequence+1:1;
+  body=encode(seq,prior?prior.digest:ZERO,report.head,report.count,last.observedAt,trustedNow,maxAge,report.disposition);
+  assertPublicationAbsent(root,seq+'.monitor-checkpoint');
   });
 }
 // Restart requires externally retained exact pins and replay of original evidence.
