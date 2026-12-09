@@ -51,6 +51,22 @@ function capture(input){
 }
 function tuple(v,n){if(!Array.isArray(v)||v.length!==n)throw Error('Invalid X tuple');return v;}
 function hex(v){if(typeof v!=='string'||!/^[0-9a-f]{64}$/.test(v))throw Error('Invalid X digest');return v;}
+// Phase 291: validate complete digest contracts, never accept matching undefined values.
+export function checkXDigestContracts(base,pub,time,native,source,monitor,worker,distribution,expected){
+  const fields=[
+    [base,['digest','custodyDigest','temporalDigest','monitorCheckpointDigest','snapshotDigest','workerEvidenceDigest']],
+    [pub,['digest','custodyDigest']],[time,['digest','causalDigest']],
+    [native,['digest','artifactDigest']],[source,['digest','reportDigest']],
+    [monitor,['digest']],[worker,['digest']],[distribution,['digest']],
+    [expected,['artifactDigest','distributionPin']]
+  ];
+  for(const [proof,keys] of fields)for(const key of keys)hex(own(proof,key));
+  const commit=own(expected,'commit'),repo=own(expected,'repository');
+  if(typeof commit!=='string'||!/^[0-9a-f]{40}$/.test(commit)||
+    typeof repo!=='string'||repo.length>200||!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo))
+    throw Error('Invalid X expected provenance');
+  checkXBindings(base,pub,time,native,source,monitor,worker,distribution,expected);
+}
 // Pure cross-check only. Reports must be obtained by the original verifiers.
 export function checkXBindings(base,pub,time,native,source,monitor,worker,distribution,expected){
   if(pub.custodyDigest!==base.custodyDigest||time.causalDigest!==base.temporalDigest)throw Error('X custody or temporal binding mismatch');
@@ -96,16 +112,16 @@ export async function buildIntegratedAssuranceX(input,spkiPin,token=''){
   if(kernel.digest!==worker.kernelHistory.digest||sha('PALACO-BOOK1-IX-WORKER-EVIDENCE-V1\0'+encodeIXWorkerEvidence(worker,viii.cgroup))!==original.workerEvidenceDigest)
     throw Error('X kernel evidence mismatch');
   const dist=verifyOfflineDistribution(distributionDir,...distribution);
-  checkXBindings(original,pub,time,nativeProof,source,monitor,worker,dist,{commit:expected.commit,repository:expected.repository,
+  checkXDigestContracts(original,pub,time,nativeProof,source,monitor,worker,dist,{commit:expected.commit,repository:expected.repository,
     artifactDigest:expected.artifactDigest,distributionPin:distribution[1]});
   const final=await buildIntegratedAssuranceIX(evidence,issuance,nonce,incident,monitorDir,coordinator,ix,spkiPin,token);
   if(final.digest!==original.digest||verifyOfflineDistribution(distributionDir,...distribution).digest!==dist.digest)
     throw Error('X final replay mismatch');
   idle();
   const disposition=original.disposition==='QUARANTINE_REQUIRED'||monitor.disposition==='QUARANTINE_REQUIRED'?'QUARANTINE_REQUIRED':'NO_CONFLICT_OBSERVED';
-  const encoded=JSON.stringify([1,'INTEGRATED_CONSTITUTIONAL_ASSURANCE_X',original.digest,pub.digest,time.digest,nativeProof.digest,
+  const encoded=JSON.stringify([2,'INTEGRATED_CONSTITUTIONAL_ASSURANCE_X',original.digest,pub.digest,time.digest,nativeProof.digest,
     source.digest,monitor.digest,dist.digest,kernel.digest,disposition,OPEN,'DRAFT','HOLD','DENY','BLOCKED']);
-  return Object.freeze({encoded,digest:sha('PALACO-BOOK1-INTEGRATED-ASSURANCE-X\0'+encoded),baseDigest:original.digest,
+  return Object.freeze({encoded,digest:sha('PALACO-BOOK1-INTEGRATED-ASSURANCE-X-V2\0'+encoded),baseDigest:original.digest,
     publicationDigest:pub.digest,timestampDigest:time.digest,nativeDigest:nativeProof.digest,sourceDigest:source.digest,
     distributionDigest:dist.digest,kernelHistoryDigest:kernel.digest,kernelSampleCount:kernel.sampleCount,
     kernelMaxGapMs:kernel.maxGapMs,disposition,openConditions:OPEN,
