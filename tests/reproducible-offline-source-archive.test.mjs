@@ -1,0 +1,45 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
+import {mkdtempSync,mkdirSync,writeFileSync,rmSync} from 'node:fs';
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
+import {execFileSync} from 'node:child_process';
+import {collectDistributionSource} from '../scripts/distribution-source-equivalence.mjs';
+import {collectDependencyInventory} from '../scripts/offline-dependency-inventory.mjs';
+import {buildReproducibleSourceArchive,verifyReproducibleSourceArchive} from '../scripts/reproducible-offline-source-archive.mjs';
+const sha=v=>createHash('sha256').update(v).digest('hex');
+test('phase 304 exact source archive reproduction and external commitment',{skip:process.platform!=='linux'},()=>{
+  const root=mkdtempSync(join(tmpdir(),'palaco-archive-'));
+  const git=(...args)=>execFileSync('/usr/bin/git',['-C',root,...args],{encoding:'utf8',env:{PATH:'/usr/bin:/bin',GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:'/dev/null'}});
+  try{
+    git('init','-q');mkdirSync(join(root,'scripts'));
+    const pkg={name:'fixture',version:'1.0.0'},p=JSON.stringify(pkg),l=JSON.stringify({lockfileVersion:3,packages:{'':pkg}});
+    writeFileSync(join(root,'package.json'),p);writeFileSync(join(root,'package-lock.json'),l);
+    writeFileSync(join(root,'scripts/z.mjs'),'export const z=2;\n');
+    writeFileSync(join(root,'scripts/a.mjs'),'export const a=1;\n');
+    git('add','.');git('-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-qm','fixture');
+    const commit=git('rev-parse','HEAD').trim(),source=collectDistributionSource(root,commit),dep=collectDependencyInventory(root,commit,sha(p),sha(l)),zero='0'.repeat(64);
+    const args=[root,commit,source.digest,sha(p),sha(l),dep.digest,1,'portable',zero,'a'.repeat(64)];
+    const a=buildReproducibleSourceArchive(...args);
+    assert.equal(a.digest,sha(a.bytes));
+    assert.equal(a.authorization,'DENY');
+    assert.equal(a.dependencyClosure,'UNVERIFIED');
+    assert.equal(a.reproducibility,'TWO_LOCAL_CAPTURES_BYTE_IDENTICAL');
+    const magic=Buffer.from('PALACO-BOOK1-SOURCE-ARCHIVE-V1\n');
+    assert.deepEqual(a.bytes.subarray(0,magic.length),magic);
+    const headerLength=a.bytes.readUInt32BE(magic.length),offset=magic.length+4+headerLength;
+    const header=JSON.parse(a.bytes.subarray(magic.length+4,offset).toString('utf8'));
+    assert.equal(header[2],source.digest);assert.equal(header[3],dep.digest);assert.equal(header[7],'UNSIGNED_DRAFT');
+    assert.equal(a.bytes.subarray(offset).toString('utf8'),'export const a=1;\nexport const z=2;\n');
+    writeFileSync(join(root,'scripts/a.mjs'),'changed working tree');
+    const b=buildReproducibleSourceArchive(...args);
+    assert.deepEqual(b.bytes,a.bytes);
+    assert.equal(verifyReproducibleSourceArchive(a.bytes,a.digest,...args).integrity,'EXACT_LOCAL_REPRODUCTION');
+    const corrupt=Buffer.from(a.bytes);corrupt[corrupt.length-1]^=1;
+    assert.throws(()=>verifyReproducibleSourceArchive(corrupt,a.digest,...args),/external commitment mismatch/);
+    assert.throws(()=>verifyReproducibleSourceArchive(corrupt,sha(corrupt),...args),/exact reproduction mismatch/);
+    assert.throws(()=>buildReproducibleSourceArchive(...args.map((v,i)=>i===2?zero:v)),/source pin mismatch/);
+    assert.throws(()=>buildReproducibleSourceArchive(...args.map((v,i)=>i===5?zero:v)),/inventory commitment mismatch/);
+  }finally{rmSync(root,{recursive:true,force:true});}
+});
