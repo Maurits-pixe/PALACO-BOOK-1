@@ -1,3 +1,4 @@
+import {withSharedEvidenceWriter} from './shared-evidence-writer-protocol.mjs';
 // Phase 276: durable monitoring checkpoints, externally anchored restart.
 // No network polling or autonomous authorization. All writers must share a trusted root.
 import {createHash} from 'node:crypto';
@@ -63,7 +64,8 @@ function pinnedHistory(root,pins){
 // A fresh checkpoint is published only after full phase 267 replay, with its
 // prefix bound to the previously anchored monitoring head. A gap requires review.
 export function persistMonitoringCycle(directory,incidentDirectory,pins,entries,expectedHead,trustedNow,maxAge=300000){
-  const root=realpathSync(directory),prior=pinnedHistory(root,pins);
+  return withSharedEvidenceWriter(directory,'MONITOR_CHECKPOINT',root=>{
+  const prior=pinnedHistory(root,pins);
   const report=verifyRevocationMonitoring(incidentDirectory,entries,expectedHead,trustedNow,maxAge);
   if(report.count!==(prior?prior.count+1:1))throw Error('Monitor checkpoint count mismatch');
   const last=report.reports[report.count-1];
@@ -82,6 +84,7 @@ export function persistMonitoringCycle(directory,incidentDirectory,pins,entries,
     try{fsyncSync(dir);}finally{closeSync(dir);}
     return result(body);
   }finally{rmSync(stage,{recursive:true,force:true});}
+  });
 }
 // Restart requires externally retained exact pins and replay of original evidence.
 // Never infer trusted state from the newest local filename.
