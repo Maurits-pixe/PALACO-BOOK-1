@@ -9,6 +9,7 @@ import {verifyIndependentCrashReproduction} from './independent-crash-evidence-r
 import {resumeMonitoring} from './persistent-revocation-monitoring.mjs';
 import {verifyCoordinatedSnapshot} from './coordinated-evidence-snapshot.mjs';
 import {verifyIndependentlyObservedCgroup} from './independent-cgroup-enforcement.mjs';
+import {checkCgroupPolicy} from './cgroup-memory-process-isolation.mjs';
 const sha=v=>createHash('sha256').update(v).digest('hex');
 const OPEN=Object.freeze(['EXTERNAL_CUSTODY_AND_CLOCK','ORGANIZATIONAL_INDEPENDENCE','LEGACY_FRESHNESS_SIGNING_ORDER',
   'PROVIDER_NATIVE_ATTEMPT_BINDING','EXACT_CRASH_SOURCE_COMMIT_AND_POWER_LOSS','LIVE_MONITORING_AND_GLOBAL_FRESHNESS',
@@ -50,6 +51,27 @@ function capture(input){
 }
 function tuple(v,n){if(!Array.isArray(v)||v.length!==n)throw Error('Invalid IX tuple');return v;}
 function hex(v){if(typeof v!=='string'||!/^[0-9a-f]{64}$/.test(v))throw Error('Invalid IX digest');return v;}
+// Phase 281: bind actual observed policy, not only the snapshot digest.
+// Pure encoding helper; authenticity requires the original worker replay.
+export function encodeIXWorkerEvidence(worker,group){
+  const c=own(worker,'cgroup');
+  const g=own(c,'group'),identity=own(c,'identity');
+  if(typeof group!=='string'||group.length>1024||g!==group||
+    !/^\/[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)*$/.test(g)||g.split('/').some(s=>s==='.'||s==='..')||
+    typeof identity!=='string'||!/^[0-9]{1,20}:[0-9]{1,20}$/.test(identity))throw Error('IX worker identity mismatch');
+  const nums=['memory','swap','tasks','quota','period'].map(k=>own(c,k));
+  if(nums.some(v=>!Number.isSafeInteger(v)))throw Error('Invalid IX worker policy');
+  const [memory,swap,tasks,quota,period]=nums;
+  checkCgroupPolicy({memory:String(memory),swap:String(swap),tasks:String(tasks),cpu:quota+' '+period});
+  const count=own(worker,'fileCount'),budget=own(worker,'bytesReadBudget');
+  if(!Number.isSafeInteger(count)||count<0||count>30000||!Number.isSafeInteger(budget)||budget<0||budget>67108864)
+    throw Error('Invalid IX worker counters');
+  const fields=['workerMembership','resourcePolicy','continuousMembership','oomEnforcement','sandbox','governance','authorization','recoveryExecution'];
+  const values=fields.map(k=>own(worker,k));
+  if(JSON.stringify(values)!==JSON.stringify(['PARENT_OBSERVED_AT_TWO_RENDEZVOUS','KERNEL_CONFIGURED_LIMITS_OBSERVED',
+    'UNVERIFIED','NOT_TESTED','NOT_ESTABLISHED','HOLD','DENY','BLOCKED']))throw Error('IX worker status mismatch');
+  return JSON.stringify([1,hex(own(worker,'digest')),g,identity,...nums,count,budget,...values]);
+}
 // Pure cross-check, not evidence authentication. Called only after original replay.
 export function checkIXContinuity(expected,temporal,attempt,crash,monitor,snapshot,worker){
   if(temporal.nonce!==expected.nonce||temporal.issuanceDigest!==expected.issuanceDigest||
@@ -90,23 +112,27 @@ export async function buildIntegratedAssuranceIX(evidence,issuance,nonceDirector
     ['NONCE_HISTORY',original.nonceHistoryDigest],['MONITORING_HEAD',original.monitoringHead],
     ['CI_PROVENANCE',attemptProof.provenanceDigest],['PORTABLE_BUNDLE',original.portableDigest],['ASSURANCE',original.digest]];
   const external=verifyExternalCustodyHistory(...custody,anchors);
+  const workerEvidence=encodeIXWorkerEvidence(worker,viii.cgroup);
+  const workerDigest=sha('PALACO-BOOK1-IX-WORKER-EVIDENCE-V1\0'+workerEvidence);
   const final=await buildIntegratedAssuranceVIII(evidence,issuance,nonceDirectory,incidentDirectory,viii,spkiPin,token);
   if(final.digest!==original.digest)throw Error('IX base continuity mismatch');
   verifyCoordinatedSnapshot(coordinator,evidence,issuance,op.snapshotDigest);
+  const finalWorker=await verifyIndependentlyObservedCgroup(evidence,issuance,op.snapshotDigest,viii.cgroup);
+  if(encodeIXWorkerEvidence(finalWorker,viii.cgroup)!==workerEvidence)throw Error('IX worker evidence changed');
   const finalMonitor=resumeMonitoring(monitorDirectory,incidentDirectory,monitoringPins,...monitor);
   if(finalMonitor.digest!==resumed.digest)throw Error('IX monitoring checkpoint changed');
   const disposition=original.disposition==='QUARANTINE_REQUIRED'||resumed.disposition==='QUARANTINE_REQUIRED'?'QUARANTINE_REQUIRED':'NO_CONFLICT_OBSERVED';
-  const encoded=JSON.stringify([1,'INTEGRATED_CONSTITUTIONAL_ASSURANCE_IX',original.digest,external.digest,t.digest,
-    attemptProof.digest,reproduced.digest,resumed.digest,snapshot.digest,worker.digest,disposition,OPEN,'DRAFT','HOLD','DENY','BLOCKED']);
-  return Object.freeze({encoded,digest:sha('PALACO-BOOK1-INTEGRATED-ASSURANCE-IX\0'+encoded),
+  const encoded=JSON.stringify([2,'INTEGRATED_CONSTITUTIONAL_ASSURANCE_IX',original.digest,external.digest,t.digest,
+    attemptProof.digest,reproduced.digest,resumed.digest,snapshot.digest,workerDigest,disposition,OPEN,'DRAFT','HOLD','DENY','BLOCKED']);
+  return Object.freeze({encoded,digest:sha('PALACO-BOOK1-INTEGRATED-ASSURANCE-IX-V2\0'+encoded),
     baseDigest:original.digest,custodyDigest:external.digest,temporalDigest:t.digest,attemptDigest:attemptProof.digest,
     crashReproductionDigest:reproduced.digest,monitorCheckpointDigest:resumed.digest,snapshotDigest:snapshot.digest,
-    disposition,platformMatrix:'NOT_VERIFIED_BY_THIS_REPORT',openConditions:OPEN,
+    workerEvidenceDigest:workerDigest,disposition,platformMatrix:'NOT_VERIFIED_BY_THIS_REPORT',openConditions:OPEN,
     certification:'NOT_CERTIFIED',governance:'HOLD',authorization:'DENY',recoveryExecution:'BLOCKED'});
 }
 export async function reverifyIntegratedAssuranceIX(encoded,pin,...args){
   hex(pin);
-  if(typeof encoded!=='string'||encoded.length>100000||sha('PALACO-BOOK1-INTEGRATED-ASSURANCE-IX\0'+encoded)!==pin)
+  if(typeof encoded!=='string'||encoded.length>100000||sha('PALACO-BOOK1-INTEGRATED-ASSURANCE-IX-V2\0'+encoded)!==pin)
     throw Error('IX commitment mismatch');
   const result=await buildIntegratedAssuranceIX(...args);
   if(result.encoded!==encoded||result.digest!==pin)throw Error('IX reproduction mismatch');
