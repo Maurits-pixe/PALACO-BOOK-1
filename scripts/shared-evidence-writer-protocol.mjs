@@ -45,3 +45,11 @@ export function assertSharedWriterIdle(directory){
   try{lstatSync(join(root,LOCK));}catch(e){if(e.code==='ENOENT')return true;throw e;}
   throw Error('Shared evidence writer busy or interrupted');
 }
+
+// Read-only destination preflight under the shared lock. Never remove an existing receipt.
+export function assertPublicationAbsent(root,name){
+  if(typeof name!=='string'||!/^(?:[0-9a-f]{64}\.(?:freshness-spent|nonce-issuance|split-view)|[1-9][0-9]?\.monitor-checkpoint)$/.test(name))
+    throw Error('Invalid shared publication name');
+  try{lstatSync(join(root,name));}catch(e){if(e.code==='ENOENT')return;throw e;}
+  const error=Error('EEXIST: evidence publication already exists');error.code='EEXIST';throw error;
+}
