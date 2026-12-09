@@ -14,6 +14,7 @@ import { createRecoveryChallengeRegistry } from '../scripts/recovery-challenge-r
 import { encodeGovernanceReviewEnvelope,digestGovernanceReviewEnvelope } from '../scripts/run-tests-bounded.mjs';
 import { encodeChallengeIssuance } from '../scripts/challenge-issuance-custody.mjs';
 import { readIssuanceEvidence,persistIssuanceEvidence } from '../scripts/durable-issuance-evidence.mjs';
+import { encodeSemanticCrashReport } from '../scripts/semantic-crash-evidence.mjs';
 const sha=v=>createHash('sha256').update(v).digest('hex');
 function pair(role){
   const {publicKey,privateKey}=generateKeyPairSync('ed25519');
@@ -67,6 +68,7 @@ test('phase 248 actual publisher survives controlled child termination without o
     const args=[history,prev,sha(prev),next,sig(next,checkpointSigner),registry,rd,1,authority.entry.publicKeyHex,authority.entry.fingerprint,sig(registry,authority)];
     const expected=JSON.stringify([1,encoded,sha(encoded),signature]);
     const digest=sha('PALACO-BOOK1-DURABLE-ISSUANCE-V1\0'+expected);
+    const observations=[];
     for(const point of ['BEFORE_LINK','AFTER_LINK','AFTER_DIRECTORY_SYNC']){
       const store=join(root,point);mkdirSync(store);
       const childArgs=[store,evidence,encoded,sha(encoded),signature,...args];
@@ -89,6 +91,10 @@ test('phase 248 actual publisher survives controlled child termination without o
         assert.equal(readFileSync(target,'utf8'),expected);
       }
       assert.equal(readFileSync(join(evidence,incident+'.quarantine'),'utf8'),body);
+      // Emit only after all scenario assertions have passed.
+      observations.push([point,run.signal,true,existsSync(target),true,point==='BEFORE_LINK'?null:true,true]);
     }
+    const report=encodeSemanticCrashReport(observations);
+    console.log('PHASE_263_CRASH_REPORT_BASE64 '+Buffer.from(report).toString('base64'));
   }finally{rmSync(root,{recursive:true,force:true});}
 });
