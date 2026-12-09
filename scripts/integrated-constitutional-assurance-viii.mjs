@@ -35,8 +35,13 @@ function capture(value){
       result=Array.from({length:v.length},(_,i)=>visit(own(v,String(i)),depth+1));
     }else{
       if(Object.getPrototypeOf(v)!==Object.prototype&&Object.getPrototypeOf(v)!==null)throw Error('Invalid VIII object');
-      const keys=Object.keys(v);
+      const keys=Reflect.ownKeys(v);
       if(keys.length>64)throw Error('VIII object field limit');
+      for(const k of keys){
+        if(typeof k!=='string'||k.length>128||['__proto__','constructor','prototype'].includes(k))
+          throw Error('Invalid VIII object key');
+        bytes+=Buffer.byteLength(k);if(bytes>32*1024*1024)throw Error('VIII input budget exceeded');
+      }
       result=Object.fromEntries(keys.map(k=>[k,visit(own(v,k),depth+1)]));
     }
     active.delete(v);
@@ -66,16 +71,22 @@ export async function buildIntegratedAssuranceVIII(evidence,issuance,nonceDirect
   const crash=tuple(own(vii,'crash'),10),report=own(a,'crashReport');
   const history=tuple(own(a,'nonceHistory'),9),monitor=tuple(own(a,'monitoring'),4),portable=tuple(own(a,'portable'),7);
   const pins=own(a,'incidentPins'),group=own(a,'cgroup'),now=monitor[2];
-  const anchor=[...op.freshness,...base.storage,...base.revocation,...base.registry];
+  // Phase 271: reject malformed cross-layer shapes before dereferencing or I/O.
+  for(const path of [evidence,issuance,nonceDirectory,incidentDirectory])
+    if(typeof path!=='string'||!path.length||path.length>4096||path.includes('\0'))throw Error('Invalid VIII root');
+  const anchor=[...tuple(own(op,'freshness'),4),...tuple(own(base,'storage'),4),
+    ...tuple(own(base,'revocation'),4),...tuple(own(base,'registry'),6)];
   if(now!==op.freshness[3])throw Error('VIII trusted time mismatch');
   if(!Array.isArray(history[0])||!Array.isArray(history[1])||history[0].length!==history[1].length)
     throw Error('VIII nonce history coverage mismatch');
-  const matching=history[0].map((row,i)=>[row,history[1][i]]).filter(([row])=>row[0]===op.freshness[2]);
+  if(history[0].length>64)throw Error('VIII nonce history limit');
+  const matching=history[0].map((row,i)=>[tuple(row,4),tuple(history[1][i],6)]).filter(([row])=>row[0]===op.freshness[2]);
   if(matching.length!==1||matching[0][0][3]!==vii.markerDigest||!same(matching[0][1][5],anchor))
     throw Error('VIII nonce history binding mismatch');
   if(!Array.isArray(monitor[0])||!monitor[0].length)throw Error('VIII missing monitoring history');
   const last=tuple(monitor[0][monitor[0].length-1],7);
-  const historicalAnchor=[...anchor];historicalAnchor[3]=last[2][3];
+  if(monitor[0].length>32)throw Error('VIII monitoring limit');
+  const historicalAnchor=[...anchor];historicalAnchor[3]=tuple(last[2],18)[3];
   if(!same(last[1],vii.revocationFreshness)||!same(last[2],historicalAnchor)||
     !same(last[3],vii.observations.slice(0,2))||!same(last[4],base.independence)||!same(last[5],op.roster))
     throw Error('VIII monitoring binding mismatch');
@@ -102,6 +113,9 @@ export async function buildIntegratedAssuranceVIII(evidence,issuance,nonceDirect
   if(finalOriginal.digest!==original.digest)throw Error('VIII base changed during verification');
   verifyNonceHistory(nonceDirectory,...history);
   auditSplitViewIncidents(incidentDirectory,pins);
+  const finalMonitoring=verifyRevocationMonitoring(incidentDirectory,...monitor);
+  if(finalMonitoring.head!==monitored.head||finalMonitoring.disposition!==monitored.disposition)
+    throw Error('VIII monitoring changed during verification');
   const quarantine=original.disposition==='QUARANTINE_REQUIRED'||monitored.disposition==='QUARANTINE_REQUIRED'||incidents.count>0;
   const incidentRows=incidents.receipts.map(r=>[r.incident,r.storageDigest]).sort((x,y)=>x[0]<y[0]?-1:1);
   const encoded=JSON.stringify([1,'INTEGRATED_CONSTITUTIONAL_ASSURANCE_VIII',original.digest,semantic.digest,provider.digest,
