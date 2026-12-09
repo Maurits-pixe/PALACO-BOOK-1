@@ -1,3 +1,4 @@
+import {withSharedEvidenceWriter,assertPublicationAbsent} from './shared-evidence-writer-protocol.mjs';
 // Phase 266: durable conflict evidence, never automatic resolution.
 import {createHash} from 'node:crypto';
 import {types} from 'node:util';
@@ -41,7 +42,8 @@ function receipt(comparison,body){
     governance:'HOLD',authorization:'DENY',recoveryExecution:'BLOCKED'});
 }
 export function persistSplitViewIncident(directory,...inputs){
-  const {body,comparison}=reproduce(inputs),root=realpathSync(directory);
+  const {body,comparison}=reproduce(inputs);
+  return withSharedEvidenceWriter(directory,'SPLIT_VIEW_INCIDENT',root=>{
   const stage=mkdtempSync(join(root,'.palaco-split-view-')),temp=join(stage,'incident');
   try{
     const fd=openSync(temp,'wx',0o600);
@@ -51,6 +53,7 @@ export function persistSplitViewIncident(directory,...inputs){
     try{fsyncSync(dir);}finally{closeSync(dir);}
     return receipt(comparison,body);
   }finally{rmSync(stage,{recursive:true,force:true});}
+  },root=>assertPublicationAbsent(root,comparison.digest+'.split-view'));
 }
 // Both incident identity and storage digest must be independently retained.
 export function readSplitViewIncident(directory,incident,storagePin){
