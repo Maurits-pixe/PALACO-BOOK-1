@@ -25,6 +25,48 @@ function hex(v,n=64){
   if(typeof v!=='string'||v.length!==n||!/^[0-9a-f]+$/.test(v))throw new Error('Invalid VII digest');
   return v;
 }
+// Phase 261: schema-directed capture, no generic traversal or caller getters.
+function captureInput(input){
+  let bytes=0;
+  function primitive(v){
+    if(typeof v==='number'&&Number.isSafeInteger(v))return v;
+    if(typeof v!=='string')throw new Error('Invalid VII primitive');
+    if(v.length>720000)throw new Error('VII field size limit');
+    const size=Buffer.byteLength(v);
+    if(size>720000)throw new Error('VII field size limit');
+    bytes+=size;
+    if(bytes>8*1024*1024)throw new Error('VII aggregate input limit');
+    return v;
+  }
+  function row(v,n){return Object.freeze(tuple(v,n).map(primitive));}
+  function list(v,max,fn){
+    if(types.isProxy(v)||!Array.isArray(v)||v.length>max)throw new Error('Invalid VII list');
+    return Object.freeze(Array.from({length:v.length},(_,i)=>fn(own(v,String(i)))));
+  }
+  const op=own(input,'operational'),b=own(op,'base');
+  const base=Object.freeze({
+    registry:row(own(b,'registry'),6),revocation:row(own(b,'revocation'),4),
+    independence:row(own(b,'independence'),5),storage:row(own(b,'storage'),4),
+    checkpoint:row(own(b,'checkpoint'),4),history:list(own(b,'history'),10000,primitive),
+    bundles:list(own(b,'bundles'),10000,primitive),spent:list(own(b,'spent'),64,primitive),
+    transitionFingerprint:primitive(own(b,'transitionFingerprint')),
+    issuance:list(own(b,'issuance'),64,v=>row(v,3))
+  });
+  const rot=tuple(own(op,'rotation'),7),q=tuple(own(op,'quorum'),2);
+  const operational=Object.freeze({base,rotation:Object.freeze(rot.map((v,i)=>i===3?row(v,6):i===4?row(v,4):primitive(v))),
+    roster:row(own(op,'roster'),5),freshness:row(own(op,'freshness'),4),
+    quorum:Object.freeze([primitive(q[0]),list(q[1],16,v=>row(v,2))]),
+    issuancePins:list(own(op,'issuancePins'),64,v=>row(v,2)),snapshotDigest:primitive(own(op,'snapshotDigest'))});
+  const m=tuple(own(input,'migration'),4),o=tuple(own(input,'observations'),3),c=tuple(own(input,'crash'),10);
+  const fields=['repository','repositoryId','commit','workflowId','runId','attempt','artifactId','artifactDigest','size','signer','provenanceDigest'];
+  const expected=Object.freeze(Object.fromEntries(fields.map(k=>[k,primitive(own(c[8],k))])));
+  return Object.freeze({operational,
+    migration:Object.freeze(m.map((v,i)=>i===3?row(v,5):primitive(v))),
+    revocationFreshness:row(own(input,'revocationFreshness'),6),
+    observations:Object.freeze([row(o[0],3),row(o[1],3),primitive(o[2])]),
+    crash:Object.freeze(c.map((v,i)=>i===8?expected:primitive(v))),
+    markerDigest:primitive(own(input,'markerDigest')),expectedCommit:primitive(own(input,'expectedCommit'))});
+}
 const CONDITIONS=Object.freeze(['EXTERNAL_PIN_AND_CLOCK_AUTHENTICITY','NONCE_ISSUANCE_AND_EXTERNAL_ROLLBACK',
   'REAL_WORLD_INDEPENDENCE','LIVE_CI_PROVIDER_AND_CRASH_SCENARIO_SEMANTICS','GLOBAL_LATEST_REVOCATION_AND_MONITORING',
   'ATOMIC_STORAGE_AND_POWER_LOSS','FULL_SANDBOX_AND_RSS_LIMIT','CROSS_PLATFORM_CERTIFICATION',
@@ -32,6 +74,9 @@ const CONDITIONS=Object.freeze(['EXTERNAL_PIN_AND_CLOCK_AUTHENTICITY','NONCE_ISS
 // The supplied VI object is replayed rather than trusting its detached report.
 // Trusted roots, runtime, code, and externally retained pins are prerequisites.
 export function buildIntegratedAssuranceVII(evidence,issuance,nonceDirectory,input){
+  input=captureInput(input);
+  for(const path of [evidence,issuance,nonceDirectory])
+    if(typeof path!=='string'||!path.length||path.length>4096||path.includes('\0'))throw new Error('Invalid VII root');
   const operational=own(input,'operational'),base=own(operational,'base');
   const reg=tuple(own(base,'registry'),6),rev=tuple(own(base,'revocation'),4),
     ind=tuple(own(base,'independence'),5),storage=tuple(own(base,'storage'),4);
