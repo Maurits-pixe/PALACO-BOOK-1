@@ -1,0 +1,41 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createHash,generateKeyPairSync,sign} from 'node:crypto';
+import {encodeExternalCustodyCheckpoint,verifyExternalCustodyHistory} from '../scripts/independent-external-trust-anchor-custody.mjs';
+const sha=v=>createHash('sha256').update(v).digest('hex');
+function pair(){
+  const {publicKey,privateKey}=generateKeyPairSync('ed25519'),der=publicKey.export({format:'der',type:'spki'});
+  return {fp:sha(der),key:der.toString('hex'),privateKey};
+}
+const sig=(body,p)=>[p.fp,sign(null,Buffer.from(body),p.privateKey).toString('hex')];
+test('phase 272 dual signed external custody prevents rollback and retired key reentry',()=>{
+  const a=pair(),b=pair(),c=pair(),zero='0'.repeat(64),ctx='a'.repeat(64);
+  const rows=['REGISTRY','REVOCATION','ASSESSOR_ROSTER','NONCE_HISTORY','MONITORING_HEAD','CI_PROVENANCE','PORTABLE_BUNDLE','ASSURANCE'].map((k,i)=>[k,String(i+1).repeat(64)]);
+  const next=rows.map(([k,d])=>[k,sha(d)]);
+  const genesis=encodeExternalCustodyCheckpoint(1,zero,ctx,rows,[a.key,b.key],[]);
+  const second=encodeExternalCustodyCheckpoint(2,sha(genesis),ctx,next,[b.key,c.key],[a.fp]);
+  const first=[genesis,[],[sig(genesis,a),sig(genesis,b)]];
+  const advance=[second,[sig(second,a),sig(second,b)],[sig(second,b),sig(second,c)]];
+  const history=[first,advance],initial=[a.fp,b.fp],pin=sha(second);
+  const check=(h=history,i=initial,p=pin,g=2,x=ctx,e=next)=>verifyExternalCustodyHistory(h,i,p,g,x,e);
+  const report=check();
+  assert.equal(report.generation,2);
+  assert.deepEqual(report.retired,[a.fp]);
+  assert.equal(report.authorization,'DENY');
+  assert.equal(report.externalStorage,'UNVERIFIED');
+  assert.equal(report.recoveryExecution,'BLOCKED');
+  assert.equal(encodeExternalCustodyCheckpoint(2,sha(genesis),ctx,[...next].reverse(),[c.key,b.key],[a.fp]),second);
+  assert.throws(()=>check([first]),/coverage mismatch/);
+  assert.throws(()=>check(history,[a.fp,c.fp]),/genesis mismatch/);
+  assert.throws(()=>check(history,initial,zero),/head mismatch/);
+  assert.throws(()=>check(history,initial,pin,2,zero),/succession mismatch/);
+  assert.throws(()=>check(history,initial,pin,2,ctx,rows),/anchor mismatch/);
+  assert.throws(()=>check([first,[second,[sig(second,a),sig(second,a)],advance[2]]]),/Distinct custody signatures/);
+  assert.throws(()=>check([first,[second,advance[1],[sig(second,b),[c.fp,'0'.repeat(128)]]]]),/Invalid custody signature/);
+  assert.throws(()=>encodeExternalCustodyCheckpoint(3,pin,ctx,next,[a.key,b.key],[a.fp]),/revocation overlap/);
+  const bad=encodeExternalCustodyCheckpoint(3,pin,ctx,next,[a.key,b.key],[c.fp]);
+  assert.throws(()=>check([...history,[bad,[sig(bad,b),sig(bad,c)],[sig(bad,a),sig(bad,b)]]],initial,sha(bad),3),/retirement continuity/);
+  assert.throws(()=>encodeExternalCustodyCheckpoint(2,sha(genesis),ctx,next,[b.key,b.key],[]),/Distinct custody keys/);
+  assert.throws(()=>encodeExternalCustodyCheckpoint(2,sha(genesis),ctx,next.slice(1),[b.key,c.key],[]),/coverage mismatch/);
+  assert.throws(()=>check(new Proxy(history,{})),/Invalid custody list/);
+});
