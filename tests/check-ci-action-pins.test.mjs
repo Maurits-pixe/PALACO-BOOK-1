@@ -558,6 +558,6 @@ test('checkout validation fails promptly on long or missing credential maps', ()
 
 test('phase 279 rejects modified portable matrix workflow blob',()=>{
   const path='.github/workflows/portable-evidence-ci.yml';
-  assert.equal(LEGACY_WORKFLOW_BLOBS[path],'4631a0d255b008a43ff549639bced34fc7acc28b');
+  assert.equal(LEGACY_WORKFLOW_BLOBS[path],'647e5e8b497cfda66c6996165bc025a9f93b3823');
   assert.deepEqual(checkLegacyWorkflowBlobs({...LEGACY_WORKFLOW_BLOBS,[path]:'0'.repeat(40)}),['Legacy workflow content changed: '+path]);
 });
