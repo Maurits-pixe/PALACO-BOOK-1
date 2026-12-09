@@ -1,4 +1,4 @@
-import {withSharedEvidenceWriter} from './shared-evidence-writer-protocol.mjs';
+import {withSharedEvidenceWriter,assertPublicationAbsent} from './shared-evidence-writer-protocol.mjs';
 // Phase 254: durable single-use freshness consumption, never execution authority.
 import { createHash } from 'node:crypto';
 import { realpathSync,mkdtempSync,openSync,closeSync,writeFileSync,fsyncSync,linkSync,rmSync,constants,fstatSync,readSync } from 'node:fs';
@@ -35,7 +35,7 @@ function publishVerifiedFreshnessMarker(directory,fresh){
     try{fsyncSync(dir);}finally{closeSync(dir);}
     return result(fresh.nonce,fresh.digest);
   }finally{rmSync(stage,{recursive:true,force:true});}
-  });
+  },root=>assertPublicationAbsent(root,fresh.nonce+'.freshness-spent'));
 }
 // Historical marker inspection is not a new freshness check. Expected nonce,
 // attestation digest and marker digest must be independently retained.
