@@ -1,5 +1,7 @@
 // Phase 278: parent-observed worker membership with a start/finish handshake.
 // Trusted Linux procfs, cgroup mount, runtime and stable administrator policy required.
+import {performance} from 'node:perf_hooks';
+import {encodeKernelSample,commitKernelSampleHistory} from './continuous-kernel-resource-evidence.mjs';
 import {spawn} from 'node:child_process';
 import {readFileSync,realpathSync,statfsSync,lstatSync} from 'node:fs';
 import {join} from 'node:path';
@@ -60,10 +62,20 @@ export async function verifyIndependentlyObservedCgroup(evidence,issuance,digest
       process.execPath,'--max-old-space-size=128','--jitless','--input-type=module','-e',source,'--',evidence,issuance,digest,group],
       {env:{PATH:'/usr/bin:/bin'},stdio:['pipe','pipe','pipe']});
     let stage=0,buffer='',total=0,report,failed=false;
+    const started=performance.now(),samples=[];
+    const sampling=setInterval(()=>{
+      if(failed||stage!==1)return;
+      try{record('SAMPLE');}catch(error){fail(error);}
+    },100);
     const timer=setTimeout(()=>fail(Error('Worker deadline exceeded')),10000);
-    function fail(error){if(failed)return;failed=true;clearTimeout(timer);child.kill('SIGKILL');child.stdin.destroy();reject(error);}
+    function fail(error){if(failed)return;failed=true;clearTimeout(timer);clearInterval(sampling);child.kill('SIGKILL');child.stdin.destroy();reject(error);}
     function check(){if(JSON.stringify(observe(child.pid,group))!==JSON.stringify(initial)||
       JSON.stringify(observe(process.pid,group))!==JSON.stringify(initial))throw Error('Worker cgroup policy changed');}
+    function record(kind){
+      if(samples.length>=128)throw Error('Kernel sample limit exceeded');
+      check();
+      samples.push(encodeKernelSample(initial,Math.floor(performance.now()-started),kind));
+    }
     child.on('error',fail);child.stdin.on('error',fail);
     child.stderr.on('data',chunk=>{total+=chunk.length;if(total>16384)fail(Error('Worker output limit'));});
     child.stdout.on('data',chunk=>{
@@ -76,19 +88,21 @@ export async function verifyIndependentlyObservedCgroup(evidence,issuance,digest
           const line=buffer.slice(0,at);buffer=buffer.slice(at+1);
           const v=JSON.parse(line);
           if(stage===0&&Array.isArray(v)&&v.length===2&&v[0]==='READY'&&v[1]===child.pid){
-            check();stage=1;child.stdin.write('GO\n');
+            record('READY');stage=1;child.stdin.write('GO\n');
           }else if(stage===1&&Array.isArray(v)&&v.length===4&&v[0]==='DONE'&&v[1]===digest&&
             Number.isSafeInteger(v[2])&&v[2]>=0&&v[2]<=30000&&Number.isSafeInteger(v[3])&&v[3]>=0&&v[3]<=67108864){
-            check();stage=2;report={digest:v[1],fileCount:v[2],bytesReadBudget:v[3]};child.stdin.end('FINISH\n');
+            record('DONE');stage=2;report={digest:v[1],fileCount:v[2],bytesReadBudget:v[3]};child.stdin.end('FINISH\n');
           }else throw Error('Invalid worker handshake');
         }
       }catch(error){fail(error);}
     });
     child.on('close',(code,signal)=>{
       if(failed)return;
-      clearTimeout(timer);
+      clearTimeout(timer);clearInterval(sampling);
       if(code!==0||signal||stage!==2||buffer!==''){fail(Error('Incomplete worker verification'));return;}
-      resolve(Object.freeze({...report,cgroup:Object.freeze(initial),workerMembership:'PARENT_OBSERVED_AT_TWO_RENDEZVOUS',
+      let kernelHistory;
+      try{kernelHistory=commitKernelSampleHistory(digest,samples);}catch(error){fail(error);return;}
+      resolve(Object.freeze({...report,kernelHistory,cgroup:Object.freeze(initial),workerMembership:'PARENT_OBSERVED_AT_TWO_RENDEZVOUS',
         resourcePolicy:'KERNEL_CONFIGURED_LIMITS_OBSERVED',continuousMembership:'UNVERIFIED',oomEnforcement:'NOT_TESTED',
         sandbox:'NOT_ESTABLISHED',governance:'HOLD',authorization:'DENY',recoveryExecution:'BLOCKED'}));
     });
