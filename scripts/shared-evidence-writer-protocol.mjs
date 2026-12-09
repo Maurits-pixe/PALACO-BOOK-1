@@ -12,7 +12,7 @@ function sync(root){
 export function withSharedEvidenceWriter(directory,kind,operation,preflight=()=>{}){
   if(typeof constants.O_NOFOLLOW!=='number'||typeof constants.O_DIRECTORY!=='number')throw Error('Unsupported shared writer platform');
   if(typeof directory!=='string'||!directory.length||directory.length>4096||directory.includes('\0'))throw Error('Invalid shared writer directory');
-  if(!['NONCE_ISSUANCE','FRESHNESS_CONSUMPTION','MONITOR_CHECKPOINT','SPLIT_VIEW_INCIDENT'].includes(kind)||
+  if(!['NONCE_ISSUANCE','FRESHNESS_CONSUMPTION','MONITOR_CHECKPOINT','SPLIT_VIEW_INCIDENT','STORAGE_TRANSACTION'].includes(kind)||
     typeof operation!=='function'||typeof preflight!=='function')throw Error('Invalid shared writer operation');
   const root=realpathSync(directory),before=lstatSync(root,{bigint:true});
   if(!before.isDirectory())throw Error('Invalid shared writer root');
