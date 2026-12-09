@@ -231,6 +231,7 @@ test('accepts exactly the established tracked GitHub workflow inventory', () => 
     '.github/workflows/ci.yml',
     '.github/workflows/live-provider-conformance-launcher.yml',
     '.github/workflows/live-provider-conformance.yml',
+    '.github/workflows/portable-evidence-ci.yml',
     '.github/workflows/registry-contract.yml',
     '.github/workflows/veldgids-runtime-ci.yml',
   ];
@@ -244,6 +245,7 @@ test('rejects new, missing, renamed or duplicate tracked workflows', () => {
     '.github/workflows/ci.yml',
     '.github/workflows/live-provider-conformance-launcher.yml',
     '.github/workflows/live-provider-conformance.yml',
+    '.github/workflows/portable-evidence-ci.yml',
     '.github/workflows/registry-contract.yml',
     '.github/workflows/veldgids-runtime-ci.yml',
   ];
@@ -552,4 +554,10 @@ test('checkout validation fails promptly on long or missing credential maps', ()
   assert.ok(checkCiActionPins(mutated).some((error) =>
     error.includes('Checkout must set persist-credentials: false')));
   assert.ok(performance.now() - start < 2500, 'checkout scanner should remain bounded');
+});
+
+test('phase 279 rejects modified portable matrix workflow blob',()=>{
+  const path='.github/workflows/portable-evidence-ci.yml';
+  assert.equal(LEGACY_WORKFLOW_BLOBS[path],'4631a0d255b008a43ff549639bced34fc7acc28b');
+  assert.deepEqual(checkLegacyWorkflowBlobs({...LEGACY_WORKFLOW_BLOBS,[path]:'0'.repeat(40)}),['Legacy workflow content changed: '+path]);
 });
