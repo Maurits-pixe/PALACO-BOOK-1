@@ -23,4 +23,4 @@ jobs:
         with:
           node-version: 22
       - name: Portable cryptographic evidence tests
-        run: node --test tests/cross-platform-crypto-vectors.test.mjs tests/cross-platform-evidence-compatibility.test.mjs tests/independent-external-trust-anchor-custody.test.mjs
+        run: node --test tests/cross-platform-crypto-vectors.test.mjs tests/cross-platform-evidence-compatibility.test.mjs tests/independent-external-trust-anchor-custody.test.mjs tests/offline-distribution-integrity.test.mjs
