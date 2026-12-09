@@ -1,3 +1,4 @@
+import {withSharedEvidenceWriter} from './shared-evidence-writer-protocol.mjs';
 // Phase 254: durable single-use freshness consumption, never execution authority.
 import { createHash } from 'node:crypto';
 import { realpathSync,mkdtempSync,openSync,closeSync,writeFileSync,fsyncSync,linkSync,rmSync,constants,fstatSync,readSync } from 'node:fs';
@@ -24,7 +25,8 @@ export function consumeFreshnessNonce(directory,...verificationInputs){
 // Internal publication primitive. No caller-supplied verification result is accepted.
 function publishVerifiedFreshnessMarker(directory,fresh){
   const body=marker(fresh.nonce,fresh.digest);
-  const root=realpathSync(directory),stage=mkdtempSync(join(root,'.palaco-freshness-')),temp=join(stage,'marker');
+  return withSharedEvidenceWriter(directory,'FRESHNESS_CONSUMPTION',root=>{
+  const stage=mkdtempSync(join(root,'.palaco-freshness-')),temp=join(stage,'marker');
   try{
     const fd=openSync(temp,'wx',0o600);
     try{writeFileSync(fd,body,'utf8');fsyncSync(fd);}finally{closeSync(fd);}
@@ -33,6 +35,7 @@ function publishVerifiedFreshnessMarker(directory,fresh){
     try{fsyncSync(dir);}finally{closeSync(dir);}
     return result(fresh.nonce,fresh.digest);
   }finally{rmSync(stage,{recursive:true,force:true});}
+  });
 }
 // Historical marker inspection is not a new freshness check. Expected nonce,
 // attestation digest and marker digest must be independently retained.
