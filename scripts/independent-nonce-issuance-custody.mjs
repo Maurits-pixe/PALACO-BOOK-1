@@ -1,4 +1,4 @@
-import {withSharedEvidenceWriter} from './shared-evidence-writer-protocol.mjs';
+import {withSharedEvidenceWriter,assertPublicationAbsent} from './shared-evidence-writer-protocol.mjs';
 // Phase 264: signed nonce issuance custody, linked to subsequent freshness consumption.
 import {createHash,createPublicKey,verify} from 'node:crypto';
 import {types} from 'node:util';
@@ -54,7 +54,7 @@ export function persistNonceIssuance(directory,encoded,pin,signature,issuer,fres
     try{fsyncSync(dir);}finally{closeSync(dir);}
     return Object.freeze({...result,storageDigest:sha(body),externalRollbackProtection:'UNVERIFIED'});
   }finally{rmSync(stage,{recursive:true,force:true});}
-  });
+  },root=>assertPublicationAbsent(root,result.nonce+'.nonce-issuance'));
 }
 export function readNonceIssuance(directory,encoded,pin,signature,issuer,storagePin,freshnessInputs){
   const result=verifyNonceIssuance(encoded,pin,signature,issuer,freshnessInputs);
