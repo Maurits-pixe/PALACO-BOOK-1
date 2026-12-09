@@ -19,6 +19,10 @@ function result(nonce,digest){
 // a published marker: do not automatically delete, retry, or authorize recovery.
 export function consumeFreshnessNonce(directory,...verificationInputs){
   const fresh=verifyAnchorFreshness(...verificationInputs);
+  return publishVerifiedFreshnessMarker(directory,fresh);
+}
+// Internal publication primitive. No caller-supplied verification result is accepted.
+function publishVerifiedFreshnessMarker(directory,fresh){
   const body=marker(fresh.nonce,fresh.digest);
   const root=realpathSync(directory),stage=mkdtempSync(join(root,'.palaco-freshness-')),temp=join(stage,'marker');
   try{
