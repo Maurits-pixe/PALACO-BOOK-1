@@ -1,3 +1,4 @@
+import {withSharedEvidenceWriter} from './shared-evidence-writer-protocol.mjs';
 // Phase 264: signed nonce issuance custody, linked to subsequent freshness consumption.
 import {createHash,createPublicKey,verify} from 'node:crypto';
 import {types} from 'node:util';
@@ -42,7 +43,9 @@ export function verifyNonceIssuance(encoded,pin,signature,issuer,freshnessInputs
 function envelope(encoded,pin,signature){return JSON.stringify([1,encoded,pin,signature]);}
 export function persistNonceIssuance(directory,encoded,pin,signature,issuer,freshnessInputs){
   const result=verifyNonceIssuance(encoded,pin,signature,issuer,freshnessInputs);
-  const body=envelope(encoded,pin,signature),root=realpathSync(directory),stage=mkdtempSync(join(root,'.palaco-nonce-issuance-')),temp=join(stage,'receipt');
+  const body=envelope(encoded,pin,signature);
+  return withSharedEvidenceWriter(directory,'NONCE_ISSUANCE',root=>{
+  const stage=mkdtempSync(join(root,'.palaco-nonce-issuance-')),temp=join(stage,'receipt');
   try{
     const fd=openSync(temp,'wx',0o600);
     try{writeFileSync(fd,body);fsyncSync(fd);}finally{closeSync(fd);}
@@ -51,6 +54,7 @@ export function persistNonceIssuance(directory,encoded,pin,signature,issuer,fres
     try{fsyncSync(dir);}finally{closeSync(dir);}
     return Object.freeze({...result,storageDigest:sha(body),externalRollbackProtection:'UNVERIFIED'});
   }finally{rmSync(stage,{recursive:true,force:true});}
+  });
 }
 export function readNonceIssuance(directory,encoded,pin,signature,issuer,storagePin,freshnessInputs){
   const result=verifyNonceIssuance(encoded,pin,signature,issuer,freshnessInputs);
