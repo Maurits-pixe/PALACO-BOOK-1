@@ -24,6 +24,7 @@ export const APPROVED_WORKFLOW_PATHS = Object.freeze([
   '.github/workflows/ci.yml',
   '.github/workflows/live-provider-conformance-launcher.yml',
   '.github/workflows/live-provider-conformance.yml',
+  '.github/workflows/portable-evidence-ci.yml',
   '.github/workflows/registry-contract.yml',
   '.github/workflows/veldgids-runtime-ci.yml',
 ]);
@@ -45,6 +46,8 @@ export function checkTrackedWorkflowPaths(paths) {
 export const LEGACY_WORKFLOW_BLOBS = Object.freeze({
   '.github/workflows/live-provider-conformance-launcher.yml': 'eeecf248f72d74706fca5408f828ceff2da851f6',
   '.github/workflows/live-provider-conformance.yml': '40421c0686734bb7bdbccc79917c695cbbee5d80',
+  // Phase 279: reviewed portable-only matrix, exact content pin.
+  '.github/workflows/portable-evidence-ci.yml': '4631a0d255b008a43ff549639bced34fc7acc28b',
   '.github/workflows/registry-contract.yml': '3784532def0cba62a4d6ba8532c517acd1865eec',
   '.github/workflows/veldgids-runtime-ci.yml': '0131c5613a7a24721492a44d2435429db05a6bc3',
 });
