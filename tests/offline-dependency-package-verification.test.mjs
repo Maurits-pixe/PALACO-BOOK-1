@@ -1,0 +1,49 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
+import {gzipSync} from 'node:zlib';
+import {mkdtempSync,mkdirSync,writeFileSync,rmSync,symlinkSync,linkSync} from 'node:fs';
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
+import {execFileSync} from 'node:child_process';
+import {collectDependencyInventory} from '../scripts/offline-dependency-inventory.mjs';
+import {verifyOfflineDependencyPackages} from '../scripts/offline-dependency-package-verification.mjs';
+const sha=v=>createHash('sha256').update(v).digest('hex');
+test('phase 314 pinned compressed bytes, deduplication and exact cache inventory',{skip:process.platform!=='linux'},()=>{
+  const root=mkdtempSync(join(tmpdir(),'palaco-package-cache-')),repo=join(root,'repo'),cache=join(root,'cache');
+  const git=(...args)=>execFileSync('/usr/bin/git',['-C',repo,...args],{encoding:'utf8',env:{PATH:'/usr/bin:/bin',GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:'/dev/null'}});
+  try{
+    mkdirSync(repo);mkdirSync(cache);git('init','-q');
+    // Synthetic compressed bytes: this test deliberately does not claim valid tar content.
+    const bytes=gzipSync(Buffer.from('fixture payload')),hash=createHash('sha512').update(bytes).digest();
+    const integrity='sha512-'+hash.toString('base64'),name=hash.toString('hex')+'.tgz',file=join(cache,name);
+    const pkg={name:'fixture',version:'1.0.0',dependencies:{a:'1.0.0'}},p=JSON.stringify(pkg);
+    const entry={version:'1.0.0',integrity,resolved:'https://registry.npmjs.org/a/-/a-1.0.0.tgz',hasInstallScript:true};
+    function fixture(overrides={}){
+      const lock=JSON.stringify({lockfileVersion:3,packages:{'':pkg,'node_modules/a':{...entry,...overrides},'node_modules/b':entry}});
+      writeFileSync(join(repo,'package.json'),p);writeFileSync(join(repo,'package-lock.json'),lock);
+      git('add','.');git('-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-qm','fixture');
+      const commit=git('rev-parse','HEAD').trim(),dep=collectDependencyInventory(repo,commit,sha(p),sha(lock));
+      return [repo,commit,sha(p),sha(lock),dep.digest,cache];
+    }
+    const args=fixture();writeFileSync(file,bytes);
+    const check=()=>verifyOfflineDependencyPackages(...args),report=check();
+    assert.equal(report.packageCount,2);assert.equal(report.archiveCount,1);
+    assert.equal(report.totalBytes,bytes.length);assert.equal(report.archiveContents,'NOT_VALIDATED');
+    assert.equal(report.lifecycleExecution,'NOT_PERFORMED');assert.equal(report.authorization,'DENY');
+    assert.equal(check().digest,report.digest);
+    assert.throws(()=>verifyOfflineDependencyPackages(...args.map((v,i)=>i===4?'0'.repeat(64):v)),/inventory commitment mismatch/);
+    const corrupt=Buffer.from(bytes);corrupt[corrupt.length-1]^=1;writeFileSync(file,corrupt);
+    assert.throws(check,/archive integrity mismatch/);
+    writeFileSync(file,bytes);writeFileSync(join(cache,'extra.tgz'),bytes);
+    assert.throws(check,/cache inventory mismatch/);rmSync(join(cache,'extra.tgz'));
+    rmSync(file);assert.throws(check,/cache inventory mismatch/);
+    const outside=join(root,'outside');writeFileSync(outside,bytes);symlinkSync(outside,file);
+    assert.throws(check,/archive size or type/);rmSync(file);linkSync(outside,file);
+    assert.throws(check,/archive size or type/);rmSync(file);writeFileSync(file,bytes);
+    assert.throws(()=>verifyOfflineDependencyPackages(...fixture({integrity:'sha1-AAAA'})),/Unsupported package integrity/);
+    assert.throws(()=>verifyOfflineDependencyPackages(...fixture({resolved:'http://example.invalid/a.tgz'})),/Unsupported offline package entry/);
+    assert.throws(()=>verifyOfflineDependencyPackages(...fixture({resolved:'https://example.invalid/a.tgz?token=x'})),/Unsupported package source/);
+    assert.throws(()=>verifyOfflineDependencyPackages(...fixture({link:true})),/Unsupported offline package entry/);
+  }finally{rmSync(root,{recursive:true,force:true});}
+});
