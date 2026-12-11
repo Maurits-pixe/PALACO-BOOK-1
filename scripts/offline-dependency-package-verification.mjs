@@ -1,0 +1,68 @@
+// Phase 314: read-only verification of compressed package bytes against pinned lock metadata.
+// No archive extraction, package installation, network retrieval or lifecycle execution.
+import {createHash} from 'node:crypto';
+import {realpathSync,lstatSync,openSync,closeSync,fstatSync,readSync,readdirSync,constants} from 'node:fs';
+import {join,isAbsolute} from 'node:path';
+import {verifyDependencyInventory} from './offline-dependency-inventory.mjs';
+const sha=v=>createHash('sha256').update(v).digest('hex');
+const MAX=64*1024*1024,TOTAL=512*1024*1024;
+function sri(value){
+  if(typeof value!=='string'||!/^sha512-[A-Za-z0-9+/]{86}==$/.test(value))throw Error('Unsupported package integrity');
+  const raw=Buffer.from(value.slice(7),'base64');
+  if(raw.length!==64||raw.toString('base64')!==value.slice(7))throw Error('Noncanonical package integrity');
+  return raw.toString('hex');
+}
+function capture(root,name,budget){
+  const path=join(root,name),st=lstatSync(path,{bigint:true});
+  if(!st.isFile()||st.nlink!==1n||st.size<1n||st.size>BigInt(MAX)||st.size>BigInt(budget))throw Error('Invalid package archive size or type');
+  const fd=openSync(path,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
+  try{
+    const a=fstatSync(fd,{bigint:true}),fields=['dev','ino','size','mtimeNs','ctimeNs','mode','nlink'];
+    if(!a.isFile()||fields.some(k=>a[k]!==st[k]))throw Error('Package archive changed');
+    const data=Buffer.alloc(Number(a.size)+1);let n=0;
+    while(n<data.length){const got=readSync(fd,data,n,data.length-n,null);if(!got)break;n+=got;}
+    const b=fstatSync(fd,{bigint:true}),named=lstatSync(path,{bigint:true});
+    if(BigInt(n)!==a.size||fields.some(k=>a[k]!==b[k]||a[k]!==named[k]))throw Error('Package archive changed');
+    const bytes=data.subarray(0,n);
+    if(n<3||bytes[0]!==31||bytes[1]!==139||bytes[2]!==8)throw Error('Invalid package gzip header');
+    return [n,sha(bytes),createHash('sha512').update(bytes).digest('hex')];
+  }finally{closeSync(fd);}
+}
+// Dedicated cache: one <sha512 hex>.tgz per distinct integrity value.
+// All lock entries including optional/dev packages are required by this conservative policy.
+export function verifyOfflineDependencyPackages(gitRoot,commit,packagePin,lockPin,dependencyPin,cacheDirectory){
+  if(process.platform!=='linux'||typeof cacheDirectory!=='string'||!isAbsolute(cacheDirectory)||cacheDirectory.length>4096||cacheDirectory.includes('\0'))
+    throw Error('Invalid package cache root or platform');
+  const inventory=verifyDependencyInventory(gitRoot,commit,packagePin,lockPin,dependencyPin);
+  const rows=JSON.parse(inventory.encoded)[5],expected=new Map();
+  for(const [path,version,integrity,resolved,install,optional,link] of rows){
+    if(link||!version||typeof resolved!=='string'||!resolved.startsWith('https://'))throw Error('Unsupported offline package entry');
+    const url=new URL(resolved);
+    if(url.protocol!=='https:'||url.username||url.password||url.hash||url.search||!url.pathname.endsWith('.tgz'))throw Error('Unsupported package source');
+    const digest=sri(integrity);
+    if(!expected.has(digest))expected.set(digest,[]);
+    expected.get(digest).push(path);
+  }
+  const root=realpathSync(cacheDirectory),before=lstatSync(root,{bigint:true});
+  if(!before.isDirectory())throw Error('Invalid package cache directory');
+  const names=[...expected.keys()].sort().map(v=>v+'.tgz');
+  function pass(){
+    const actual=readdirSync(root).sort();
+    if(JSON.stringify(actual)!==JSON.stringify(names))throw Error('Package cache inventory mismatch');
+    let total=0;const objects=[];
+    for(const name of names){
+      const digest=name.slice(0,-4),[size,hash,observed]=capture(root,name,TOTAL-total);
+      if(observed!==digest)throw Error('Package archive integrity mismatch');
+      total+=size;objects.push([digest,size,hash,expected.get(digest)]);
+    }
+    return {objects,total};
+  }
+  const a=pass(),b=pass(),after=lstatSync(root,{bigint:true});
+  if(JSON.stringify(a)!==JSON.stringify(b)||['dev','ino','mtimeNs','ctimeNs'].some(k=>before[k]!==after[k]))throw Error('Package cache changed');
+  verifyDependencyInventory(gitRoot,commit,packagePin,lockPin,dependencyPin);
+  const encoded=JSON.stringify([1,commit,dependencyPin,a.objects]);
+  return Object.freeze({encoded,digest:sha('PALACO-BOOK1-OFFLINE-PACKAGES-V1\0'+encoded),commit,dependencyDigest:dependencyPin,
+    packageCount:rows.length,archiveCount:a.objects.length,totalBytes:a.total,integrity:'PINNED_COMPRESSED_BYTES_MATCH',
+    archiveContents:'NOT_VALIDATED',packageSemantics:'UNVERIFIED',dependencyClosure:'UNVERIFIED',
+    installation:'NOT_PERFORMED',lifecycleExecution:'NOT_PERFORMED',governance:'HOLD',authorization:'DENY',recoveryExecution:'BLOCKED'});
+}
