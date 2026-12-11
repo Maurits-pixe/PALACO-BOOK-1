@@ -84,6 +84,15 @@ export function checkIXContinuity(expected,temporal,attempt,crash,monitor,snapsh
   if(snapshot.digest!==expected.snapshotDigest||worker.digest!==expected.snapshotDigest)
     throw Error('IX snapshot binding mismatch');
 }
+// Phase 311: bind the roster commitment, not the signer key material.
+export function deriveIXCustodyAnchors(input,original,attemptProof){
+  const a=capture(input),op=own(a,'operational'),base=own(op,'base');
+  const anchors=[['REGISTRY',tuple(own(base,'registry'),6)[1]],['REVOCATION',tuple(own(a,'revocationFreshness'),6)[3]],
+    ['ASSESSOR_ROSTER',tuple(own(op,'roster'),5)[1]],['NONCE_HISTORY',own(original,'nonceHistoryDigest')],
+    ['MONITORING_HEAD',own(original,'monitoringHead')],['CI_PROVENANCE',own(attemptProof,'provenanceDigest')],
+    ['PORTABLE_BUNDLE',own(original,'portableDigest')],['ASSURANCE',own(original,'digest')]];
+  return Object.freeze(anchors.map(([kind,digest])=>Object.freeze([kind,hex(digest)])));
+}
 export async function buildIntegratedAssuranceIX(evidence,issuance,nonceDirectory,incidentDirectory,monitorDirectory,coordinator,input,spkiPin,token=''){
   const a=capture(input),viii=own(a,'viii'),vii=own(viii,'vii'),op=own(vii,'operational'),base=own(op,'base');
   for(const p of [evidence,issuance,nonceDirectory,incidentDirectory,monitorDirectory,coordinator])
@@ -108,9 +117,7 @@ export async function buildIntegratedAssuranceIX(evidence,issuance,nonceDirector
     provenanceDigest:crash[8].provenanceDigest,artifactDigest:crash[8].artifactDigest,commit:vii.expectedCommit,
     crashDigest:crash[1],monitoringHead:original.monitoringHead,snapshotDigest:op.snapshotDigest},
     t,attemptProof,reproduced,resumed,snapshot,worker);
-  const anchors=[['REGISTRY',base.registry[1]],['REVOCATION',vii.revocationFreshness[3]],['ASSESSOR_ROSTER',op.roster[3]],
-    ['NONCE_HISTORY',original.nonceHistoryDigest],['MONITORING_HEAD',original.monitoringHead],
-    ['CI_PROVENANCE',attemptProof.provenanceDigest],['PORTABLE_BUNDLE',original.portableDigest],['ASSURANCE',original.digest]];
+  const anchors=deriveIXCustodyAnchors(vii,original,attemptProof);
   const external=verifyExternalCustodyHistory(...custody,anchors);
   const workerEvidence=encodeIXWorkerEvidence(worker,viii.cgroup);
   const workerDigest=sha('PALACO-BOOK1-IX-WORKER-EVIDENCE-V1\0'+workerEvidence);
