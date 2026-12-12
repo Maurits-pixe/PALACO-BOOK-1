@@ -1,0 +1,138 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
+import {gzipSync} from 'node:zlib';
+import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,readdirSync,chmodSync,rmSync} from 'node:fs';
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
+import {execFileSync} from 'node:child_process';
+import {collectDependencyInventory} from '../scripts/offline-dependency-inventory.mjs';
+import {verifyOfflineDependencyPackages,validateOfflinePackageSource} from '../scripts/offline-dependency-package-verification.mjs';
+import {inspectVerifiedPackageArchive} from '../scripts/verified-package-archive-contents.mjs';
+import {measureBuildToolchain} from '../scripts/measured-build-toolchain.mjs';
+import {planOfflineDependencyStaging,stageOfflineDependencyEnvironment} from '../scripts/controlled-offline-dependency-staging.mjs';
+const sha=b=>createHash('sha256').update(b).digest('hex');
+function entry(name,body){
+  const data=Buffer.from(body),h=Buffer.alloc(512);
+  h.write(name,0,100,'ascii');
+  function oct(n,offset,len){h.write(n.toString(8).padStart(len-1,'0')+'\0',offset,len,'ascii');}
+  oct(0o644,100,8);oct(0,108,8);oct(0,116,8);oct(data.length,124,12);oct(0,136,12);
+  h.fill(32,148,156);h.write('0',156,1);h.write('ustar\0',257,6);h.write('00',263,2);
+  h.write(h.reduce((a,b)=>a+b,0).toString(8).padStart(6,'0')+'\0 ',148,8);
+  return Buffer.concat([h,data,Buffer.alloc((512-data.length%512)%512)]);
+}
+test('phase 325 exact lock path and content commitment planning',()=>{
+  const integrity='sha512-'+Buffer.alloc(64,7).toString('base64'),pin='a'.repeat(64);
+  const row=path=>[path,'1.0.0',integrity,'https://example.invalid/a.tgz',true,false,false,[]];
+  const paths=['node_modules/@scope/a','node_modules/a/node_modules/b'];
+  const plan=planOfflineDependencyStaging(paths.map(row),paths.map(p=>[p,pin]));
+  assert.deepEqual(plan.map(r=>r[1]),['@scope/a','b']);
+  for(const p of ['node_modules/../x','node_modules/a/b','node_modules/CON','node_modules/@scope','node_modules//a'])
+    assert.throws(()=>planOfflineDependencyStaging([row(p)],[[p,pin]]),/Invalid lock package/);
+  assert.throws(()=>planOfflineDependencyStaging([row(paths[0])],[[paths[1],pin]]),/Unsupported offline staging lock entry/);
+  assert.throws(()=>planOfflineDependencyStaging([row(paths[0]),row(paths[0])],[[paths[0],pin],[paths[0],pin]]),/Duplicate staging content pin/);
+});
+test('phase 326 scoped lock paths require an explicit nonempty member',()=>{
+  const integrity='sha512-'+Buffer.alloc(64,7).toString('base64'),pin='a'.repeat(64);
+  const plan=path=>planOfflineDependencyStaging([[path,'1.0.0',integrity,'https://example.invalid/a.tgz',false,false,false,[]]],[[path,pin]]);
+  for(const path of ['node_modules/@scope','node_modules/@scope/','node_modules/a/node_modules/@scope','node_modules/a/node_modules/@scope/']){
+    assert.throws(()=>plan(path),/Invalid lock package name/,path);
+  }
+  assert.equal(plan('node_modules/@scope/undefined')[0][1],'@scope/undefined');
+  assert.equal(plan('node_modules/a/node_modules/@scope/b')[0][1],'@scope/b');
+});
+test('phase 327 staging rejects unsafe tool inventories before filesystem access',()=>{
+  const pin='a'.repeat(64),args=Array(6).fill('not-an-existing-path');
+  const stage=tools=>stageOfflineDependencyEnvironment(args,pin,[],tools,pin,'not-an-absolute-path');
+  let traps=0;
+  const proxy=new Proxy([],{
+    get(){traps++;throw Error('unexpected get');},
+    ownKeys(){traps++;throw Error('unexpected ownKeys');},
+    getOwnPropertyDescriptor(){traps++;throw Error('unexpected descriptor');}
+  });
+  const revoked=Proxy.revocable([],{});revoked.revoke();
+  for(const tools of [proxy,revoked.proxy,null,{},'tools',Array(4),Array(65),Array(1000000)])
+    assert.throws(()=>stage(tools),/Invalid staging toolchain inventory/);
+  assert.equal(traps,0);
+  let getterCalls=0;
+  const accessorRows=Array.from({length:5},()=>Array(6).fill('x'));
+  Object.defineProperty(accessorRows,'0',{get(){getterCalls++;return [];},configurable:true,enumerable:true});
+  assert.throws(()=>stage(accessorRows),/Invalid offline staging entry/);
+  assert.equal(getterCalls,0);
+  for(const count of [5,64])
+    assert.throws(()=>stage(Array.from({length:count},()=>Array(6).fill('x'))),/Invalid staging output parent/);
+});
+test('phase 328 content commitments are bounded and captured before filesystem inspection',()=>{
+  const pin='a'.repeat(64),path='node_modules/a';
+  const tools=Array.from({length:5},()=>Array(6).fill('x'));
+  const stage=(pins,reportPin=pin)=>stageOfflineDependencyEnvironment(Array(6).fill('not-an-existing-path'),reportPin,pins,tools,pin,'/nonexistent-palaco-phase-328');
+  let traps=0;
+  const proxy=new Proxy([],{get(){traps++;throw Error('unexpected get');},ownKeys(){traps++;throw Error('unexpected ownKeys');}});
+  const revoked=Proxy.revocable([],{});revoked.revoke();
+  for(const pins of [proxy,revoked.proxy,null,{},[],Array(1025)])
+    assert.throws(()=>stage(pins),/Invalid offline staging content inventory/);
+  assert.equal(traps,0);
+  let getters=0;
+  const row=[path,pin];
+  Object.defineProperty(row,'1',{get(){getters++;return pin;},enumerable:true});
+  assert.throws(()=>stage([row]),/Invalid offline staging entry/);
+  assert.equal(getters,0);
+  assert.throws(()=>stage([[path,pin],[path,pin]]),/Duplicate staging content pin/);
+  assert.throws(()=>stage([['node_modules/@scope',pin]]),/Invalid lock package name/);
+  for(const bad of ['a'.repeat(63)+'\n','a'.repeat(63)+'\r','A'.repeat(64)]){
+    assert.throws(()=>stage([[path,bad]]),/Invalid offline staging pin/);
+    assert.throws(()=>stage([[path,pin]],bad),/Invalid offline staging pin/);
+  }
+  assert.throws(()=>stage([[path,pin]]),{code:'ENOENT'});
+});
+test('phase 329 planning and cache verification share strict package source policy',()=>{
+  const integrity='sha512-'+Buffer.alloc(64,7).toString('base64'),pin='a'.repeat(64),path='node_modules/a';
+  const plan=resolved=>planOfflineDependencyStaging([[path,'1.0.0',integrity,resolved,false,false,false,[]]],[[path,pin]]);
+  for(const source of [null,{},'http://example.invalid/a.tgz','https://','https://u:p@example.invalid/a.tgz',
+    'https://example.invalid/a.zip','https://example.invalid/a.tgz?','https://example.invalid/a.tgz#',
+    'https://example.invalid/a.tgz?x=1','https://example.invalid/a.tgz#part',
+    'https://example.invalid/a.tgz\n','https://example.invalid/a.\ttgz','https://example.invalid/a b.tgz',
+    'https://example.invalid\\a.tgz','https://example.invalid/'+ 'a'.repeat(2048)+'.tgz']){
+    assert.throws(()=>validateOfflinePackageSource(source),/Unsupported package source/);
+    assert.throws(()=>plan(source),/Unsupported package source/);
+  }
+  for(const source of ['https://example.invalid/a.tgz','https://registry.npmjs.org/@scope/a/-/a-1.0.0.tgz']){
+    assert.doesNotThrow(()=>validateOfflinePackageSource(source));
+    assert.equal(plan(source)[0][0],path);
+  }
+});
+test('phase 325 original Git lock, cache, archive and tool measurements produce separate private trees',{skip:process.platform!=='linux'||!['x64','arm64'].includes(process.arch)},()=>{
+  const root=mkdtempSync(join(tmpdir(),'palaco-dependency-stage-'));
+  try{
+    const repo=join(root,'repo'),cache=join(root,'cache'),out=join(root,'out'),toolDir=join(root,'tools');
+    for(const dir of [repo,cache,out,toolDir])mkdirSync(dir,{mode:0o700});
+    const manifest=JSON.stringify({name:'fixture',version:'1.0.0',scripts:{install:'exit 1'}});
+    const bytes=gzipSync(Buffer.concat([entry('package/package.json',manifest),entry('package/index.js','export {};'),Buffer.alloc(1024)]));
+    const hash=createHash('sha512').update(bytes).digest(),pin=hash.toString('hex');
+    writeFileSync(join(cache,pin+'.tgz'),bytes);
+    const pkg={name:'root',version:'1.0.0',dependencies:{fixture:'1.0.0'}},path='node_modules/fixture';
+    const lock={name:pkg.name,version:pkg.version,lockfileVersion:3,packages:{'':pkg,[path]:{version:'1.0.0',integrity:'sha512-'+hash.toString('base64'),resolved:'https://example.invalid/fixture.tgz',hasInstallScript:true}}};
+    const p=JSON.stringify(pkg),l=JSON.stringify(lock);
+    writeFileSync(join(repo,'package.json'),p);writeFileSync(join(repo,'package-lock.json'),l);
+    const git=(...args)=>execFileSync('/usr/bin/git',['-C',repo,...args],{encoding:'utf8',env:{PATH:'/usr/bin:/bin',GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:'/dev/null'}});
+    git('init','-q');git('add','.');git('-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-qm','fixture');
+    const commit=git('rev-parse','HEAD').trim(),dep=collectDependencyInventory(repo,commit,sha(p),sha(l));
+    const args=[repo,commit,sha(p),sha(l),dep.digest,cache],report=verifyOfflineDependencyPackages(...args);
+    const contents=inspectVerifiedPackageArchive(bytes,pin,'fixture','1.0.0');
+    const tools=['NODE','NPM','TYPESCRIPT','NEXT','NATIVE_COMPILER'].map(id=>{
+      const file=join(toolDir,id),executable=['NODE','NATIVE_COMPILER'].includes(id);
+      writeFileSync(file,id);chmodSync(file,executable?0o755:0o644);
+      return [id,file,'1.0.0',Buffer.byteLength(id),sha(id),executable];
+    });
+    const toolPin=measureBuildToolchain(tools).digest;
+    const stage=(content=contents.digest)=>stageOfflineDependencyEnvironment(args,report.digest,[[path,content]],tools,toolPin,out);
+    assert.throws(()=>stage('0'.repeat(64)),/Staging content commitment mismatch/);
+    assert.equal(readdirSync(out).length,0);
+    const a=stage(),b=stage();
+    assert.equal(a.digest,b.digest);assert.notEqual(a.directory,b.directory);
+    assert.equal(a.packageCount,1);assert.equal(a.installScriptCount,1);
+    assert.equal(a.installation,'NOT_PERFORMED');assert.equal(a.lifecycleExecution,'NOT_PERFORMED');assert.equal(a.authorization,'DENY');
+    assert.equal(readFileSync(join(a.locations[0][1],'package/index.js'),'utf8'),'export {};');
+    assert.equal(readFileSync(join(a.locations[0][1],'package/package.json'),'utf8'),manifest);
+  }finally{rmSync(root,{recursive:true,force:true});}
+});
