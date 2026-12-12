@@ -10,7 +10,7 @@ import {inspectVerifiedPackageArchive} from './verified-package-archive-contents
 import {stageVerifiedPackageArchive} from './offline-package-extraction-safety.mjs';
 import {verifyMeasuredBuildToolchain} from './measured-build-toolchain.mjs';
 const sha=v=>createHash('sha256').update(v).digest('hex');
-function hex(v,n=64){if(typeof v!=='string'||v.length!==n||!/^[a-f0-9]+$/.test(v))throw Error('Invalid offline staging pin');return v;}
+function hex(v,n=64){if(typeof v!=='string'||v.length!==n||/[^a-f0-9]/.test(v))throw Error('Invalid offline staging pin');return v;}
 function tuple(v,n){
   if(types.isProxy(v)||!Array.isArray(v)||v.length!==n||Reflect.ownKeys(v).length!==n+1)throw Error('Invalid offline staging tuple');
   return Array.from({length:n},(_,i)=>{const d=Object.getOwnPropertyDescriptor(v,String(i));
@@ -34,14 +34,22 @@ function nameFromPath(path){
   }
   if(!name)throw Error('Invalid lock package path');return name;
 }
+// Capture bounded, canonical content commitments before any filesystem work.
+function captureContentPins(contentPins){
+  if(types.isProxy(contentPins)||!Array.isArray(contentPins)||contentPins.length<1||contentPins.length>1024)
+    throw Error('Invalid offline staging content inventory');
+  const seen=new Set();
+  return Object.freeze(tuple(contentPins,contentPins.length).map(entry=>{
+    const [path,pin]=tuple(entry,2);hex(pin);
+    if(typeof path!=='string'||seen.has(path))throw Error('Duplicate staging content pin');
+    nameFromPath(path);seen.add(path);
+    return Object.freeze([path,pin]);
+  }));
+}
 export function planOfflineDependencyStaging(lockRows,contentPins){
   if(types.isProxy(lockRows)||!Array.isArray(lockRows)||lockRows.length<1||lockRows.length>1024||
     types.isProxy(contentPins)||!Array.isArray(contentPins)||contentPins.length!==lockRows.length)throw Error('Invalid offline staging inventory');
-  const pins=new Map(),seen=new Set(),rows=[];
-  for(const entry of tuple(contentPins,contentPins.length)){
-    const [path,pin]=tuple(entry,2);hex(pin);
-    if(typeof path!=='string'||pins.has(path))throw Error('Duplicate staging content pin');pins.set(path,pin);
-  }
+  const pins=new Map(captureContentPins(contentPins)),seen=new Set(),rows=[];
   for(const entry of tuple(lockRows,lockRows.length)){
     const [path,version,integrity,resolved,install,optional,link]=tuple(entry,8),name=nameFromPath(path);
     if(seen.has(path.toLowerCase())||!pins.has(path)||link!==false||typeof install!=='boolean'||typeof optional!=='boolean'||
@@ -79,6 +87,7 @@ export function stageOfflineDependencyEnvironment(dependencyInputs,packageReport
   const toolRows=tuple(tools,tools.length).map(row=>tuple(row,6));
   if(process.platform!=='linux'||typeof outputParent!=='string'||!isAbsolute(outputParent)||outputParent.length>4096||outputParent.includes('\0'))
     throw Error('Invalid staging output parent');
+  const capturedPins=captureContentPins(contentPins);
   const st=lstatSync(outputParent,{bigint:true});
   if(!st.isDirectory()||st.uid!==BigInt(process.getuid())||(st.mode&0o022n)!==0n)throw Error('Unsafe staging output parent');
   const parent=realpathSync(outputParent),repo=realpathSync(args[0]),cache=realpathSync(args[5]);
@@ -88,7 +97,7 @@ export function stageOfflineDependencyEnvironment(dependencyInputs,packageReport
   const dep=verifyDependencyInventory(...args.slice(0,5));
   const pkg=verifyOfflineDependencyPackages(...args);
   if(pkg.digest!==packageReportPin)throw Error('Staging package report mismatch');
-  const plan=planOfflineDependencyStaging(JSON.parse(dep.encoded)[5],contentPins);
+  const plan=planOfflineDependencyStaging(JSON.parse(dep.encoded)[5],capturedPins);
   const objects=new Map(JSON.parse(pkg.encoded)[3].map(r=>[r[0],r]));
   let expanded=0;
   // Validate all contents before creating any staging directory.

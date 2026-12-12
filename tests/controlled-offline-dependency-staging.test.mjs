@@ -62,6 +62,29 @@ test('phase 327 staging rejects unsafe tool inventories before filesystem access
   for(const count of [5,64])
     assert.throws(()=>stage(Array.from({length:count},()=>Array(6).fill('x'))),/Invalid staging output parent/);
 });
+test('phase 328 content commitments are bounded and captured before filesystem inspection',()=>{
+  const pin='a'.repeat(64),path='node_modules/a';
+  const tools=Array.from({length:5},()=>Array(6).fill('x'));
+  const stage=(pins,reportPin=pin)=>stageOfflineDependencyEnvironment(Array(6).fill('not-an-existing-path'),reportPin,pins,tools,pin,'/nonexistent-palaco-phase-328');
+  let traps=0;
+  const proxy=new Proxy([],{get(){traps++;throw Error('unexpected get');},ownKeys(){traps++;throw Error('unexpected ownKeys');}});
+  const revoked=Proxy.revocable([],{});revoked.revoke();
+  for(const pins of [proxy,revoked.proxy,null,{},[],Array(1025)])
+    assert.throws(()=>stage(pins),/Invalid offline staging content inventory/);
+  assert.equal(traps,0);
+  let getters=0;
+  const row=[path,pin];
+  Object.defineProperty(row,'1',{get(){getters++;return pin;},enumerable:true});
+  assert.throws(()=>stage([row]),/Invalid offline staging entry/);
+  assert.equal(getters,0);
+  assert.throws(()=>stage([[path,pin],[path,pin]]),/Duplicate staging content pin/);
+  assert.throws(()=>stage([['node_modules/@scope',pin]]),/Invalid lock package name/);
+  for(const bad of ['a'.repeat(63)+'\n','a'.repeat(63)+'\r','A'.repeat(64)]){
+    assert.throws(()=>stage([[path,bad]]),/Invalid offline staging pin/);
+    assert.throws(()=>stage([[path,pin]],bad),/Invalid offline staging pin/);
+  }
+  assert.throws(()=>stage([[path,pin]]),{code:'ENOENT'});
+});
 test('phase 325 original Git lock, cache, archive and tool measurements produce separate private trees',{skip:process.platform!=='linux'||!['x64','arm64'].includes(process.arch)},()=>{
   const root=mkdtempSync(join(tmpdir(),'palaco-dependency-stage-'));
   try{
