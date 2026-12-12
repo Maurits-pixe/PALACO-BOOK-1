@@ -100,12 +100,13 @@ async function build(dir,nodePath=process.execPath){
   });
 }
 // Explicit test execution only. Contextual package/toolchain pins do not prove installed bytes.
-export async function runDualApplicationBuild(first,second,commit,sourcePin,packageReportPin,toolchainPin,confirmation,installedPin=null,installedProfile='STRICT_V1',toolEntries=null){
+export async function runDualApplicationBuild(first,second,commit,sourcePin,packageReportPin,toolchainPin,confirmation,installedPin=null,installedProfile='STRICT_V1',toolEntries=null,requireNextBinding=false){
   if(confirmation!=='TEST_ONLY_NO_DEPLOYMENT')throw Error('Explicit dual build test confirmation required');
   pin(commit,40);for(const p of [sourcePin,packageReportPin,toolchainPin])pin(p);
   if(installedPin!==null)pin(installedPin);
   if(!['STRICT_V1','NPM_BIN_V2'].includes(installedProfile)||(installedPin===null&&installedProfile!=='STRICT_V1'))throw Error('Invalid dual build installed profile');
-  let tools=null,nodePath=process.execPath;
+  if(typeof requireNextBinding!=='boolean'||(requireNextBinding&&toolEntries===null))throw Error('Invalid Next entrypoint binding policy');
+  let tools=null,nodePath=process.execPath,nextTool=null;
   if(toolEntries!==null){
     if(installedPin===null||types.isProxy(toolEntries)||!Array.isArray(toolEntries)||toolEntries.length<5||toolEntries.length>64)
       throw Error('Invalid measured dual build inputs');
@@ -120,6 +121,7 @@ export async function runDualApplicationBuild(first,second,commit,sourcePin,pack
     if(!node||node[1]!==realpathSync(process.execPath)||node[2]!==process.version)
       throw Error('Measured Node runtime binding mismatch');
     nodePath=node[1];
+    nextTool=JSON.parse(measured.encoded)[3].find(r=>r[0]==='NEXT');
   }
   function checkTools(){if(tools!==null)verifyMeasuredBuildToolchain(tools,toolchainPin);}
   const [a,b]=checkDualBuildWorkspaces(first,second);
@@ -127,15 +129,22 @@ export async function runDualApplicationBuild(first,second,commit,sourcePin,pack
   if(ia.encoded!==ib.encoded)throw Error('Dual build source inventories differ');
   function checkInstalled(){
     if(installedPin===null)return;
-    for(const dir of [a,b])verifyInstalledDependencyTree(join(dir,'node_modules'),packageReportPin,installedPin,installedProfile);
+    for(const dir of [a,b]){
+      const installed=verifyInstalledDependencyTree(join(dir,'node_modules'),packageReportPin,installedPin,installedProfile);
+      if(requireNextBinding){
+        const cli=JSON.parse(installed.encoded)[2].find(r=>r[0]==='next/dist/bin/next'&&r[1]==='FILE');
+        if(!nextTool||!cli||cli[3]!==nextTool[3]||cli[4]!==nextTool[4])
+          throw Error('Measured Next entrypoint content mismatch');
+      }
+    }
   }
   checkSource(a,ia);checkSource(b,ib);checkInstalled();checkTools();
   await build(a,nodePath);checkSource(a,ia,true);checkSource(b,ib);checkInstalled();checkTools();
   await build(b,nodePath);checkSource(a,ia,true);checkSource(b,ib,true);checkInstalled();checkTools();
   const report=compareApplicationBuildOutputs(join(a,'.next'),join(b,'.next'),commit,sourcePin,packageReportPin,toolchainPin);
-  const encoded=JSON.stringify(tools!==null?[3,commit,sourcePin,packageReportPin,toolchainPin,installedPin,report.digest,'TWO_LOCAL_NEXT_BUILDS_EXIT_ZERO','MEASURED_NODE_PATH_AND_VERSION_MATCH']:installedPin===null?[1,commit,sourcePin,packageReportPin,toolchainPin,report.digest,'TWO_LOCAL_NEXT_BUILDS_EXIT_ZERO']:[2,commit,sourcePin,packageReportPin,toolchainPin,installedPin,report.digest,'TWO_LOCAL_NEXT_BUILDS_EXIT_ZERO']);
-  return Object.freeze({encoded,digest:sha((tools!==null?'PALACO-BOOK1-ACTUAL-DUAL-BUILD-V3\0':installedPin===null?'PALACO-BOOK1-ACTUAL-DUAL-BUILD-V1\0':'PALACO-BOOK1-ACTUAL-DUAL-BUILD-V2\0')+encoded),commit,buildReportDigest:report.digest,
+  const encoded=JSON.stringify(requireNextBinding?[4,commit,sourcePin,packageReportPin,toolchainPin,installedPin,report.digest,nextTool[4],'TWO_LOCAL_NEXT_BUILDS_EXIT_ZERO','MEASURED_NODE_PATH_AND_VERSION_MATCH','MEASURED_NEXT_ENTRYPOINT_BYTES_MATCH']:tools!==null?[3,commit,sourcePin,packageReportPin,toolchainPin,installedPin,report.digest,'TWO_LOCAL_NEXT_BUILDS_EXIT_ZERO','MEASURED_NODE_PATH_AND_VERSION_MATCH']:installedPin===null?[1,commit,sourcePin,packageReportPin,toolchainPin,report.digest,'TWO_LOCAL_NEXT_BUILDS_EXIT_ZERO']:[2,commit,sourcePin,packageReportPin,toolchainPin,installedPin,report.digest,'TWO_LOCAL_NEXT_BUILDS_EXIT_ZERO']);
+  return Object.freeze({encoded,digest:sha((requireNextBinding?'PALACO-BOOK1-ACTUAL-DUAL-BUILD-V4\0':tools!==null?'PALACO-BOOK1-ACTUAL-DUAL-BUILD-V3\0':installedPin===null?'PALACO-BOOK1-ACTUAL-DUAL-BUILD-V1\0':'PALACO-BOOK1-ACTUAL-DUAL-BUILD-V2\0')+encoded),commit,buildReportDigest:report.digest,
     execution:'TWO_LOCAL_NEXT_BUILDS_EXIT_ZERO',outputComparison:report.reproducibility,
-    installedDependencyIdentity:installedPin===null?'UNVERIFIED':'PINNED_TREE_MATCH_AT_THREE_BOUNDARIES',installedDependencyDigest:installedPin,installedDependencyProfile:installedProfile,toolchainUsage:'UNVERIFIED',toolchainMeasurement:tools===null?'UNVERIFIED':'PINNED_FILES_AT_THREE_BOUNDARIES',nodeRuntimeBinding:tools===null?'UNVERIFIED':'MEASURED_NODE_PATH_AND_VERSION_MATCH',networkIsolation:'NOT_ENFORCED',
+    installedDependencyIdentity:installedPin===null?'UNVERIFIED':'PINNED_TREE_MATCH_AT_THREE_BOUNDARIES',installedDependencyDigest:installedPin,installedDependencyProfile:installedProfile,toolchainUsage:'UNVERIFIED',toolchainMeasurement:tools===null?'UNVERIFIED':'PINNED_FILES_AT_THREE_BOUNDARIES',nodeRuntimeBinding:tools===null?'UNVERIFIED':'MEASURED_NODE_PATH_AND_VERSION_MATCH',nextEntrypointBinding:requireNextBinding?'MEASURED_BYTES_MATCH_AT_THREE_BOUNDARIES':'UNVERIFIED',nextEntrypointDigest:requireNextBinding?nextTool[4]:null,networkIsolation:'NOT_ENFORCED',
     workspaceInventory:'TRACKED_SOURCE_AND_RESERVED_ROOTS_ONLY_AT_OBSERVATIONS',untrackedInputClosure:'UNVERIFIED',independentBuilders:'UNVERIFIED',governance:'HOLD',authorization:'DENY',recoveryExecution:'BLOCKED'});
 }
