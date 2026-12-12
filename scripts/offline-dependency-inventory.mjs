@@ -10,10 +10,38 @@ function git(root,args,max){
   const r=spawnSync('/usr/bin/git',['-C',root,...args],{env:{PATH:'/usr/bin:/bin',GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:'/dev/null',GIT_NO_REPLACE_OBJECTS:'1',GIT_NO_LAZY_FETCH:'1',GIT_TERMINAL_PROMPT:'0'},timeout:5000,maxBuffer:max,killSignal:'SIGKILL'});
   if(r.error||r.status!==0||r.signal)throw Error('Dependency Git inspection failed');return r.stdout;
 }
+// JSON.parse establishes grammar validity, but silently collapses duplicate
+// members. Scan the original spelling, comparing decoded keys per object.
+function verifyUnambiguousMembers(text){
+  const stack=[];
+  for(let i=0;i<text.length;i++){
+    const c=text[i];
+    if(c==='{'||c==='['){
+      if(stack.length>=128)throw Error('Dependency JSON nesting limit');
+      stack.push(c==='{'?new Set():null);
+    }else if(c==='}'||c===']'){
+      stack.pop();
+    }else if(c==='"'){
+      const start=i++;
+      while(i<text.length&&text[i]!=='"'){
+        if(text[i]==='\\')i++;
+        i++;
+      }
+      let next=i+1;
+      while(next<text.length&&' \t\r\n'.includes(text[next]))next++;
+      if(text[next]===':'){
+        const keys=stack[stack.length-1],key=JSON.parse(text.slice(start,i+1));
+        if(keys.has(key))throw Error('Duplicate dependency JSON member');
+        keys.add(key);
+      }
+    }
+  }
+}
 function json(bytes){
   const text=bytes.toString('utf8');
   if(!Buffer.from(text).equals(bytes))throw Error('Invalid dependency UTF-8');
   const obj=JSON.parse(text);
+  verifyUnambiguousMembers(text);
   if(!obj||typeof obj!=='object'||Array.isArray(obj))throw Error('Invalid dependency document');
   return obj;
 }

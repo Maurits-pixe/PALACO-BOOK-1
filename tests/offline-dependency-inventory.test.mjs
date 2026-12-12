@@ -36,3 +36,37 @@ test('phase 303 pinned dependency metadata and missing provenance',{skip:process
     assert.throws(()=>collectDependencyInventory(...commit()),/Unsupported dependency lock schema/);
   }finally{rmSync(root,{recursive:true,force:true});}
 });
+
+test('phase 336 pinned dependency JSON rejects ambiguous members and excessive nesting',{skip:process.platform!=='linux'},()=>{
+  const root=mkdtempSync(join(tmpdir(),'palaco-dependency-json-'));
+  const git=(...args)=>execFileSync('/usr/bin/git',['-C',root,...args],{encoding:'utf8',env:{PATH:'/usr/bin:/bin',GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:'/dev/null'}});
+  try{
+    git('init','-q');
+    const p='{"name":"fixture","version":"1.0.0"}';
+    const l='{"lockfileVersion":3,"packages":{"":'+p+'}}';
+    function inspect(pkg,lock){
+      writeFileSync(join(root,'package.json'),pkg);writeFileSync(join(root,'package-lock.json'),lock);
+      git('add','.');git('-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','--allow-empty','-qm','fixture');
+      return collectDependencyInventory(root,git('rev-parse','HEAD').trim(),sha(pkg),sha(lock));
+    }
+    const add=(json,member)=>json.slice(0,-1)+','+member+'}';
+    for(const bad of [
+      '{"name":"wrong","name":"fixture","version":"1.0.0"}',
+      '{"name":"wrong","\\u006eame":"fixture","version":"1.0.0"}',
+      add(p,'"ignored":{"a":1,"a":2}'),
+      add(p,'"ignored":[{"a":1,"\\u0061":2}]'),
+      add(p,'"ignored":{"a\\"b":1,"a\\u0022b":2}')
+    ])assert.throws(()=>inspect(bad,l),/Duplicate dependency JSON member/);
+    for(const bad of [
+      '{"lockfileVersion":2,"lockfileVersion":3,"packages":{"":'+p+'}}',
+      '{"lockfileVersion":3,"packages":{"":'+p+',"node_modules/a":{"version":"1"},"node_modules/\\u0061":{"version":"2"}}}',
+      '{"lockfileVersion":3,"packages":{},"\\u0070ackages":{"":'+p+'}}'
+    ])assert.throws(()=>inspect(p,bad),/Duplicate dependency JSON member/);
+    const nested=depth=>add(p,'"ignored":'+'['.repeat(depth)+'0'+']'.repeat(depth));
+    assert.throws(()=>inspect(nested(128),l),/Dependency JSON nesting limit/);
+    assert.equal(inspect(nested(127),l).packageCount,0);
+    const valid=add(p,'"ignored":[{"a":1},{"a":2},{"a\\"b":3,"a":4},"{\\"a\\":1,\\"a\\":2}"]');
+    assert.equal(inspect(valid,l).authorization,'DENY');
+    assert.equal(inspect(p,l).packageCount,0);
+  }finally{rmSync(root,{recursive:true,force:true});}
+});
