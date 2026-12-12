@@ -101,6 +101,28 @@ test('phase 329 planning and cache verification share strict package source poli
     assert.equal(plan(source)[0][0],path);
   }
 });
+test('phase 340 raw HTTPS authority must not rely on URL normalization',()=>{
+  const integrity='sha512-'+Buffer.alloc(64,7).toString('base64'),pin='a'.repeat(64),path='node_modules/a';
+  const plan=resolved=>planOfflineDependencyStaging([[path,'1.0.0',integrity,resolved,false,false,false,[]]],[[path,pin]]);
+  for(const source of [
+    'https://@example.invalid/a.tgz','https://:@example.invalid/a.tgz',
+    'https:///example.invalid/a.tgz','https:////example.invalid/a.tgz',
+    'https://%65xample.invalid/a.tgz','https://example%2einvalid/a.tgz',
+    'https://example.invalid:/a.tgz','https://[::1]:/a.tgz',
+    'https://example.invalid','https://example.invalid.tgz'
+  ]){
+    assert.throws(()=>validateOfflinePackageSource(source),/Unsupported package source/,source);
+    assert.throws(()=>plan(source),/Unsupported package source/,source);
+  }
+  for(const source of [
+    'https://example.invalid/a.tgz','https://example.invalid:8443/a.tgz',
+    'https://[::1]:8443/a.tgz','https://registry.npmjs.org/@scope/a/-/a-1.0.0.tgz',
+    'https://registry.npmjs.org/%40scope/a/-/a-1.0.0.tgz'
+  ]){
+    assert.doesNotThrow(()=>validateOfflinePackageSource(source),source);
+    assert.equal(plan(source)[0][0],path);
+  }
+});
 test('phase 325 original Git lock, cache, archive and tool measurements produce separate private trees',{skip:process.platform!=='linux'||!['x64','arm64'].includes(process.arch)},()=>{
   const root=mkdtempSync(join(tmpdir(),'palaco-dependency-stage-'));
   try{

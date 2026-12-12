@@ -150,6 +150,11 @@ test('phase 314 pinned compressed bytes, deduplication and exact cache inventory
     assert.throws(()=>verifyOfflineDependencyPackages(...fixture({integrity:'sha1-AAAA'})),/Unsupported package integrity/);
     assert.throws(()=>verifyOfflineDependencyPackages(...fixture({resolved:'http://example.invalid/a.tgz'})),/Unsupported offline package entry/);
     assert.throws(()=>verifyOfflineDependencyPackages(...fixture({resolved:'https://example.invalid/a.tgz?token=x'})),/Unsupported package source/);
+    // Phase 340: authentic pinned Git metadata still cannot authorize an
+    // ambiguous raw HTTPS authority, even when the cached bytes are valid.
+    for(const resolved of ['https://@example.invalid/a.tgz','https:///example.invalid/a.tgz',
+      'https://%65xample.invalid/a.tgz','https://example.invalid:/a.tgz'])
+      assert.throws(()=>verifyOfflineDependencyPackages(...fixture({resolved})),/Unsupported package source/);
     assert.throws(()=>verifyOfflineDependencyPackages(...fixture({link:true})),/Unsupported offline package entry/);
   }finally{rmSync(root,{recursive:true,force:true});}
 });

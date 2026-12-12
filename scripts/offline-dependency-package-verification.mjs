@@ -10,6 +10,12 @@ const MAX=64*1024*1024,TOTAL=512*1024*1024;
 export function validateOfflinePackageSource(resolved){
   if(typeof resolved!=='string'||resolved.length>2048||!resolved.startsWith('https://')||
     /[\u0000-\u0020\u007f\\]/.test(resolved))throw Error('Unsupported package source');
+  // Inspect the literal authority before WHATWG URL normalization can erase
+  // empty userinfo, extra slashes, encoded host bytes or an empty port.
+  const pathStart=resolved.indexOf('/',8);
+  const authority=pathStart===-1?'':resolved.slice(8,pathStart);
+  if(!authority||authority.includes('@')||authority.includes('%')||authority.endsWith(':'))
+    throw Error('Unsupported package source');
   let url;
   try{url=new URL(resolved);}catch{throw Error('Unsupported package source');}
   if(url.protocol!=='https:'||!url.hostname||url.username||url.password||
