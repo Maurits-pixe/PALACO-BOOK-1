@@ -1,0 +1,88 @@
+// Phase 323: private staging from the original verified archive parser.
+// Trusted, non-shared output parent and stable filesystem required. No installation.
+import {createHash} from 'node:crypto';
+import {realpathSync,lstatSync,fstatSync,mkdtempSync,mkdirSync,openSync,closeSync,writeFileSync,readSync,fsyncSync,fchmodSync,readdirSync,constants} from 'node:fs';
+import {join,isAbsolute} from 'node:path';
+import {captureVerifiedPackagePayloads} from './verified-package-archive-contents.mjs';
+const sha=v=>createHash('sha256').update(v).digest('hex');
+const fields=['dev','ino','size','mtimeNs','ctimeNs','mode','nlink'];
+const same=(a,b)=>fields.every(k=>a[k]===b[k]);
+function syncDir(path){
+  const fd=openSync(path,constants.O_RDONLY|constants.O_DIRECTORY|constants.O_NOFOLLOW);
+  try{fsyncSync(fd);}finally{closeSync(fd);}
+}
+function inspectFile(path,row){
+  const st=lstatSync(path,{bigint:true});
+  if(!st.isFile()||st.nlink!==1n||st.size!==BigInt(row[2])||(st.mode&0o777n)!==0o600n)
+    throw Error('Staged package file type, mode or size mismatch');
+  const fd=openSync(path,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
+  try{
+    const a=fstatSync(fd,{bigint:true});
+    if(!same(a,st))throw Error('Staged package file changed');
+    const hash=createHash('sha256'),buf=Buffer.alloc(65536);let n=0;
+    while(n<row[2]){
+      const got=readSync(fd,buf,0,Math.min(buf.length,row[2]-n),null);
+      if(!got)throw Error('Staged package file truncated');hash.update(buf.subarray(0,got));n+=got;
+    }
+    if(readSync(fd,buf,0,1,null)||!same(a,fstatSync(fd,{bigint:true}))||!same(a,lstatSync(path,{bigint:true})))
+      throw Error('Staged package file changed');
+    if(hash.digest('hex')!==row[3])throw Error('Staged package file digest mismatch');
+  }finally{closeSync(fd);}
+}
+function verifyTree(root,expected){
+  const seen=new Set();
+  function walk(dir,prefix){
+    const before=lstatSync(dir,{bigint:true});
+    if(!before.isDirectory()||(before.mode&0o777n)!==0o700n)throw Error('Staged package directory mode mismatch');
+    for(const name of readdirSync(dir)){
+      const path=prefix+name,row=expected.get(path);
+      if(!row||seen.has(path))throw Error('Unexpected staged package entry');
+      seen.add(path);const full=join(dir,name);
+      if(row[1]==='DIRECTORY')walk(full,path+'/');else inspectFile(full,row);
+    }
+    if(!same(before,lstatSync(dir,{bigint:true})))throw Error('Staged package directory changed');
+  }
+  walk(root,'');
+  if(seen.size!==expected.size)throw Error('Missing staged package entry');
+}
+export function stageVerifiedPackageArchive(bytes,compressedPin,name,version,contentsPin,outputParent){
+  if(process.platform!=='linux'||typeof outputParent!=='string'||!isAbsolute(outputParent)||outputParent.length>4096||outputParent.includes('\0'))
+    throw Error('Invalid staging parent or platform');
+  if(typeof contentsPin!=='string'||!/^[a-f0-9]{64}$/.test(contentsPin))throw Error('Invalid package contents pin');
+  const named=lstatSync(outputParent,{bigint:true});
+  if(!named.isDirectory()||(named.mode&0o022n)!==0n||named.uid!==BigInt(process.getuid()))
+    throw Error('Staging parent must be privately controlled');
+  const parent=realpathSync(outputParent),{report,payloads}=captureVerifiedPackagePayloads(bytes,compressedPin,name,version);
+  if(report.digest!==contentsPin)throw Error('Package contents commitment mismatch');
+  const expected=new Map(),rows=JSON.parse(report.encoded)[4];
+  for(const [path,kind,mode,size,digest] of rows){
+    const parts=path.split('/');
+    for(let i=1;i<parts.length;i++){
+      const prefix=parts.slice(0,i).join('/');
+      if(!expected.has(prefix))expected.set(prefix,[prefix,'DIRECTORY']);
+    }
+    expected.set(path,kind==='DIRECTORY'?[path,kind]:[path,kind,size,digest]);
+    if(expected.size>30000)throw Error('Staging object limit');
+  }
+  const data=new Map(payloads.map(p=>[p.path,p.bytes]));
+  for(const row of expected.values())if(row[1]==='FILE'){
+    const b=data.get(row[0]);if(!b||b.length!==row[2]||sha(b)!==row[3])throw Error('Captured payload mismatch');
+  }
+  const ordered=[...expected.values()].sort((a,b)=>a[0]<b[0]?-1:1);
+  const root=mkdtempSync(join(parent,'palaco-package-review-'));
+  // Failure leaves a private incomplete staging tree, never published or reused.
+  for(const row of ordered){
+    const path=join(root,row[0]);
+    if(row[1]==='DIRECTORY'){mkdirSync(path,{mode:0o700});continue;}
+    const fd=openSync(path,constants.O_WRONLY|constants.O_CREAT|constants.O_EXCL|constants.O_NOFOLLOW,0o600);
+    try{fchmodSync(fd,0o600);writeFileSync(fd,data.get(row[0]));fsyncSync(fd);}finally{closeSync(fd);}
+  }
+  for(const row of [...ordered].reverse())if(row[1]==='DIRECTORY')syncDir(join(root,row[0]));
+  syncDir(root);syncDir(parent);
+  verifyTree(root,expected);verifyTree(root,expected);
+  const encoded=JSON.stringify([1,compressedPin,contentsPin,ordered,'PRIVATE_NONEXECUTABLE_STAGING']);
+  return Object.freeze({directory:root,encoded,digest:sha('PALACO-BOOK1-PACKAGE-STAGING-V1\0'+encoded),
+    compressedDigest:compressedPin,contentsDigest:contentsPin,fileCount:payloads.length,objectCount:ordered.length,
+    extraction:'PRIVATE_STAGING_VERIFIED',archiveModes:'NORMALIZED_TO_0600_0700',installation:'NOT_PERFORMED',
+    execution:'NOT_PERFORMED',powerLossDurability:'UNVERIFIED',governance:'HOLD',authorization:'DENY',recoveryExecution:'BLOCKED'});
+}
