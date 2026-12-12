@@ -71,10 +71,11 @@ export async function verifyLocalFunctionalAcceptance(port,buildReportPin,runtim
   if(encodeLocalAcceptanceCases(rows).digest!==caseSetPin)throw Error('Acceptance case set mismatch');
   const observed=[];
   for(const row of rows)observed.push(await probe(port,row));
-  const encoded=JSON.stringify([1,buildReportPin,runtimeBoundaryPin,caseSetPin,observed]);
-  return Object.freeze({encoded,digest:sha('PALACO-BOOK1-LOCAL-FUNCTIONAL-ACCEPTANCE-V1\0'+encoded),
+  // V2 binds the observed HTTP endpoint; V1 omitted the port.
+  const encoded=JSON.stringify([2,buildReportPin,runtimeBoundaryPin,caseSetPin,['http','127.0.0.1',port],observed]);
+  return Object.freeze({encoded,digest:sha('PALACO-BOOK1-LOCAL-FUNCTIONAL-ACCEPTANCE-V2\0'+encoded),
     buildReportDigest:buildReportPin,runtimeBoundaryDigest:runtimeBoundaryPin,caseSetDigest:caseSetPin,
-    caseCount:observed.length,acceptance:'PINNED_LOOPBACK_HTTP_RESPONSES_MATCH',serviceProcessBinding:'UNVERIFIED',
+    endpoint:'http://127.0.0.1:'+port,caseCount:observed.length,acceptance:'PINNED_LOOPBACK_HTTP_RESPONSES_MATCH',serviceProcessBinding:'UNVERIFIED',
     applicationIdentity:'UNVERIFIED',offlineIsolation:'UNVERIFIED',browserInteraction:'NOT_TESTED',
     databasePersistence:'NOT_TESTED',governance:'HOLD',authorization:'DENY',recoveryExecution:'BLOCKED'});
 }
