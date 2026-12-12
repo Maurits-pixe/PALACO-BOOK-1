@@ -52,10 +52,21 @@ export function verifyOfflineDependencyPackages(gitRoot,commit,packagePin,lockPi
     if(!expected.has(digest))expected.set(digest,[]);
     expected.get(digest).push(path);
   }
-  const root=realpathSync(cacheDirectory),before=lstatSync(root,{bigint:true});
+  // Bind the named cache to its canonical directory; never silently follow aliases.
+  const before=lstatSync(cacheDirectory,{bigint:true});
   if(!before.isDirectory())throw Error('Invalid package cache directory');
+  const root=realpathSync(cacheDirectory);
+  if(root!==cacheDirectory)throw Error('Noncanonical package cache directory');
+  const rootFields=['dev','ino','mode','uid','gid','nlink','mtimeNs','ctimeNs'];
+  function verifyCacheRoot(){
+    const current=lstatSync(root,{bigint:true});
+    if(!current.isDirectory()||realpathSync(cacheDirectory)!==root||
+      rootFields.some(k=>before[k]!==current[k]))throw Error('Package cache changed');
+  }
+  verifyCacheRoot();
   const names=[...expected.keys()].sort().map(v=>v+'.tgz');
   function pass(){
+    verifyCacheRoot();
     const actual=readdirSync(root).sort();
     if(JSON.stringify(actual)!==JSON.stringify(names))throw Error('Package cache inventory mismatch');
     let total=0;const objects=[];
@@ -64,11 +75,13 @@ export function verifyOfflineDependencyPackages(gitRoot,commit,packagePin,lockPi
       if(observed!==digest)throw Error('Package archive integrity mismatch');
       total+=size;objects.push([digest,size,hash,expected.get(digest)]);
     }
+    verifyCacheRoot();
     return {objects,total};
   }
-  const a=pass(),b=pass(),after=lstatSync(root,{bigint:true});
-  if(JSON.stringify(a)!==JSON.stringify(b)||['dev','ino','mtimeNs','ctimeNs'].some(k=>before[k]!==after[k]))throw Error('Package cache changed');
+  const a=pass(),b=pass();
+  if(JSON.stringify(a)!==JSON.stringify(b))throw Error('Package cache changed');
   verifyDependencyInventory(gitRoot,commit,packagePin,lockPin,dependencyPin);
+  verifyCacheRoot();
   const encoded=JSON.stringify([1,commit,dependencyPin,a.objects]);
   return Object.freeze({encoded,digest:sha('PALACO-BOOK1-OFFLINE-PACKAGES-V1\0'+encoded),commit,dependencyDigest:dependencyPin,
     packageCount:rows.length,archiveCount:a.objects.length,totalBytes:a.total,integrity:'PINNED_COMPRESSED_BYTES_MATCH',

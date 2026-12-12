@@ -32,6 +32,15 @@ test('phase 314 pinned compressed bytes, deduplication and exact cache inventory
     assert.equal(report.totalBytes,bytes.length);assert.equal(report.archiveContents,'NOT_VALIDATED');
     assert.equal(report.lifecycleExecution,'NOT_PERFORMED');assert.equal(report.authorization,'DENY');
     assert.equal(check().digest,report.digest);
+    // Phase 330: reject aliases even when they resolve to the original valid bytes.
+    const cacheAlias=join(root,'cache-alias'),parentAlias=join(root,'parent-alias');
+    symlinkSync(cache,cacheAlias,'dir');symlinkSync(root,parentAlias,'dir');
+    const withCache=directory=>verifyOfflineDependencyPackages(...args.slice(0,5),directory);
+    assert.throws(()=>withCache(cacheAlias),/Invalid package cache directory/);
+    for(const alias of [join(parentAlias,'cache'),cache+'/',cache+'/../cache',cache+'/.'])
+      assert.throws(()=>withCache(alias),/Noncanonical package cache directory/);
+    assert.equal(withCache(cache).digest,report.digest);
+    rmSync(cacheAlias);rmSync(parentAlias);
     assert.throws(()=>verifyOfflineDependencyPackages(...args.map((v,i)=>i===4?'0'.repeat(64):v)),/inventory commitment mismatch/);
     const corrupt=Buffer.from(bytes);corrupt[corrupt.length-1]^=1;writeFileSync(file,corrupt);
     assert.throws(check,/archive integrity mismatch/);
