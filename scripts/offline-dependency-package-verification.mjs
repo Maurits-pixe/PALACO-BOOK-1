@@ -93,7 +93,7 @@ export function verifyOfflineDependencyPackages(gitRoot,commit,packagePin,lockPi
       if(remaining.size!==0)throw Error('Package cache inventory mismatch');
     }finally{dir.closeSync();}
   }
-  function pass(){
+  function pass(previousIdentities=null){
     verifyCacheRoot();
     verifyCacheInventory();
     verifyCacheRoot();
@@ -109,6 +109,10 @@ export function verifyOfflineDependencyPackages(gitRoot,commit,packagePin,lockPi
       return st;
     });
     verifyCacheRoot();
+    // Reject changes anywhere in the second preflight before opening any
+    // archive again. The later cross-pass and final checks remain mandatory.
+    if(previousIdentities!==null&&preflight.some((identity,i)=>!sameArchive(previousIdentities[i],identity)))
+      throw Error('Package archive identity changed between passes');
     let total=0;const objects=[],identities=[];
     for(let i=0;i<names.length;i++){
       const name=names[i],digest=name.slice(0,-4);
@@ -120,7 +124,7 @@ export function verifyOfflineDependencyPackages(gitRoot,commit,packagePin,lockPi
     if(BigInt(total)!==budget)throw Error('Package cache aggregate size changed');
     return {objects,total,identities};
   }
-  const a=pass(),b=pass();
+  const a=pass(),b=pass(a.identities);
   if(JSON.stringify(a.objects)!==JSON.stringify(b.objects)||a.total!==b.total)throw Error('Package cache changed');
   if(a.identities.some((identity,i)=>!sameArchive(identity,b.identities[i])))
     throw Error('Package archive identity changed between passes');

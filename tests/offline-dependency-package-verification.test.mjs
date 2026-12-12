@@ -76,18 +76,32 @@ test('phase 314 pinned compressed bytes, deduplication and exact cache inventory
     // Phase 331: mutate real metadata without altering bytes or the directory.
     // Patch only the named archive lstat, then restore the builtin in finally.
     const realLstat=fs.lstatSync,mode=realLstat(file).mode&0o777;
-    function changeModeAt(call,diagnostic){
-      let reads=0;
+    const realArchiveOpen=fs.openSync;
+    function changeModeAt(call,diagnostic,expectedOpens){
+      let reads=0,opens=0;
+      fs.openSync=function(path,...options){
+        if(path===file&&typeof options[0]==='number'&&(options[0]&fs.constants.O_NOFOLLOW)!==0)opens++;
+        return realArchiveOpen(path,...options);
+      };
       fs.lstatSync=function(path,...options){
         if(path===file&&++reads===call)fs.chmodSync(file,mode^0o100);
         return realLstat(path,...options);
       };
       syncBuiltinESMExports();
-      try{assert.throws(check,diagnostic);assert.equal(reads,call===3?4:call);}
-      finally{fs.lstatSync=realLstat;syncBuiltinESMExports();fs.chmodSync(file,mode);}
+      try{
+        assert.throws(check,diagnostic);
+        assert.equal(reads,call);
+        assert.equal(opens,expectedOpens);
+      }finally{
+        fs.lstatSync=realLstat;fs.openSync=realArchiveOpen;
+        syncBuiltinESMExports();fs.chmodSync(file,mode);
+      }
     }
-    changeModeAt(3,/Package archive identity changed between passes/);
-    changeModeAt(5,/Package archive identity changed after verification/);
+    // Phase 335: a changed second preflight must not open the archive again.
+    changeModeAt(3,/Package archive identity changed between passes/,1);
+    // A later mutation still fails even after the second payload read.
+    changeModeAt(4,/Package archive changed/,2);
+    changeModeAt(5,/Package archive identity changed after verification/,2);
     // Independent stable runs remain portable even with different local modes.
     fs.chmodSync(file,mode^0o100);
     assert.equal(check().digest,report.digest);
