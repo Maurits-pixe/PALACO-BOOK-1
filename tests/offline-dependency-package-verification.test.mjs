@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {gzipSync} from 'node:zlib';
 import {mkdtempSync,mkdirSync,writeFileSync,rmSync,symlinkSync,linkSync} from 'node:fs';
+import fs from 'node:fs';
+import {syncBuiltinESMExports} from 'node:module';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {execFileSync} from 'node:child_process';
@@ -41,6 +43,26 @@ test('phase 314 pinned compressed bytes, deduplication and exact cache inventory
       assert.throws(()=>withCache(alias),/Noncanonical package cache directory/);
     assert.equal(withCache(cache).digest,report.digest);
     rmSync(cacheAlias);rmSync(parentAlias);
+    // Phase 331: mutate real metadata without altering bytes or the directory.
+    // Patch only the named archive lstat, then restore the builtin in finally.
+    const realLstat=fs.lstatSync,mode=realLstat(file).mode&0o777;
+    function changeModeAt(call,diagnostic){
+      let reads=0;
+      fs.lstatSync=function(path,...options){
+        if(path===file&&++reads===call)fs.chmodSync(file,mode^0o100);
+        return realLstat(path,...options);
+      };
+      syncBuiltinESMExports();
+      try{assert.throws(check,diagnostic);assert.equal(reads,call===3?4:call);}
+      finally{fs.lstatSync=realLstat;syncBuiltinESMExports();fs.chmodSync(file,mode);}
+    }
+    changeModeAt(3,/Package archive identity changed between passes/);
+    changeModeAt(5,/Package archive identity changed after verification/);
+    // Independent stable runs remain portable even with different local modes.
+    fs.chmodSync(file,mode^0o100);
+    assert.equal(check().digest,report.digest);
+    fs.chmodSync(file,mode);
+    assert.equal(check().digest,report.digest);
     assert.throws(()=>verifyOfflineDependencyPackages(...args.map((v,i)=>i===4?'0'.repeat(64):v)),/inventory commitment mismatch/);
     const corrupt=Buffer.from(bytes);corrupt[corrupt.length-1]^=1;writeFileSync(file,corrupt);
     assert.throws(check,/archive integrity mismatch/);

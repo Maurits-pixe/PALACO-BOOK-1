@@ -22,20 +22,23 @@ function sri(value){
   if(raw.length!==64||raw.toString('base64')!==value.slice(7))throw Error('Noncanonical package integrity');
   return raw.toString('hex');
 }
+// Local continuity evidence is deliberately excluded from the portable report.
+const archiveFields=['dev','ino','size','mtimeNs','ctimeNs','mode','nlink','uid','gid'];
+const sameArchive=(a,b)=>a.isFile()&&b.isFile()&&archiveFields.every(k=>a[k]===b[k]);
 function capture(root,name,budget){
   const path=join(root,name),st=lstatSync(path,{bigint:true});
   if(!st.isFile()||st.nlink!==1n||st.size<1n||st.size>BigInt(MAX)||st.size>BigInt(budget))throw Error('Invalid package archive size or type');
   const fd=openSync(path,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
   try{
-    const a=fstatSync(fd,{bigint:true}),fields=['dev','ino','size','mtimeNs','ctimeNs','mode','nlink'];
-    if(!a.isFile()||fields.some(k=>a[k]!==st[k]))throw Error('Package archive changed');
+    const a=fstatSync(fd,{bigint:true});
+    if(!sameArchive(a,st))throw Error('Package archive changed');
     const data=Buffer.alloc(Number(a.size)+1);let n=0;
     while(n<data.length){const got=readSync(fd,data,n,data.length-n,null);if(!got)break;n+=got;}
     const b=fstatSync(fd,{bigint:true}),named=lstatSync(path,{bigint:true});
-    if(BigInt(n)!==a.size||fields.some(k=>a[k]!==b[k]||a[k]!==named[k]))throw Error('Package archive changed');
+    if(BigInt(n)!==a.size||!sameArchive(a,b)||!sameArchive(a,named))throw Error('Package archive changed');
     const bytes=data.subarray(0,n);
     if(n<3||bytes[0]!==31||bytes[1]!==139||bytes[2]!==8)throw Error('Invalid package gzip header');
-    return [n,sha(bytes),createHash('sha512').update(bytes).digest('hex')];
+    return [n,sha(bytes),createHash('sha512').update(bytes).digest('hex'),a];
   }finally{closeSync(fd);}
 }
 // Dedicated cache: one <sha512 hex>.tgz per distinct integrity value.
@@ -69,18 +72,25 @@ export function verifyOfflineDependencyPackages(gitRoot,commit,packagePin,lockPi
     verifyCacheRoot();
     const actual=readdirSync(root).sort();
     if(JSON.stringify(actual)!==JSON.stringify(names))throw Error('Package cache inventory mismatch');
-    let total=0;const objects=[];
+    let total=0;const objects=[],identities=[];
     for(const name of names){
-      const digest=name.slice(0,-4),[size,hash,observed]=capture(root,name,TOTAL-total);
+      const digest=name.slice(0,-4),[size,hash,observed,identity]=capture(root,name,TOTAL-total);
       if(observed!==digest)throw Error('Package archive integrity mismatch');
-      total+=size;objects.push([digest,size,hash,expected.get(digest)]);
+      total+=size;objects.push([digest,size,hash,expected.get(digest)]);identities.push(identity);
     }
     verifyCacheRoot();
-    return {objects,total};
+    return {objects,total,identities};
   }
   const a=pass(),b=pass();
-  if(JSON.stringify(a)!==JSON.stringify(b))throw Error('Package cache changed');
+  if(JSON.stringify(a.objects)!==JSON.stringify(b.objects)||a.total!==b.total)throw Error('Package cache changed');
+  if(a.identities.some((identity,i)=>!sameArchive(identity,b.identities[i])))
+    throw Error('Package archive identity changed between passes');
   verifyDependencyInventory(gitRoot,commit,packagePin,lockPin,dependencyPin);
+  verifyCacheRoot();
+  for(let i=0;i<names.length;i++){
+    if(!sameArchive(a.identities[i],lstatSync(join(root,names[i]),{bigint:true})))
+      throw Error('Package archive identity changed after verification');
+  }
   verifyCacheRoot();
   const encoded=JSON.stringify([1,commit,dependencyPin,a.objects]);
   return Object.freeze({encoded,digest:sha('PALACO-BOOK1-OFFLINE-PACKAGES-V1\0'+encoded),commit,dependencyDigest:dependencyPin,
