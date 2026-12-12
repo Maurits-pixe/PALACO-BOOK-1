@@ -38,15 +38,15 @@ function probe(port,row){
       maxHeaderSize:8192,headers:{'Accept-Encoding':'identity','Connection':'close','Accept':mime}},res=>{
       res.on('error',e=>finish(e));
       res.on('aborted',()=>finish(Error('Acceptance response aborted')));
-      if(res.statusCode!==status){res.destroy();finish(Error('Acceptance HTTP status mismatch'));return;}
+      if(res.statusCode!==status){finish(Error('Acceptance HTTP status mismatch'));res.destroy();return;}
       const ct=res.headers['content-type'];
       if(typeof ct!=='string'||ct.split(';')[0].trim().toLowerCase()!==mime||
         (res.headers['content-encoding']!==undefined&&res.headers['content-encoding']!=='identity')||
-        res.headers.location!==undefined){res.destroy();finish(Error('Acceptance response header mismatch'));return;}
+        res.headers.location!==undefined){finish(Error('Acceptance response header mismatch'));res.destroy();return;}
       const hash=createHash('sha256');let n=0;
       res.on('data',chunk=>{
         if(settled)return;n+=chunk.length;
-        if(n>size){res.destroy();finish(Error('Acceptance response byte limit'));return;}hash.update(chunk);
+        if(n>size){finish(Error('Acceptance response byte limit'));res.destroy();return;}hash.update(chunk);
       });
       res.on('end',()=>{
         if(settled)return;
