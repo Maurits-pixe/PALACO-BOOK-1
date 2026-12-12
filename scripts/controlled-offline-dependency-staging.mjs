@@ -22,7 +22,12 @@ function nameFromPath(path){
   while(i<parts.length){
     if(parts[i++]!=='node_modules')throw Error('Invalid lock package path');
     name=parts[i++];
-    if(typeof name==='string'&&name.startsWith('@'))name+='/'+parts[i++];
+    if(typeof name==='string'&&name.startsWith('@')){
+      // Reject missing scope members before string concatenation can coerce undefined.
+      const member=parts[i++];
+      if(typeof member!=='string'||member.length===0)throw Error('Invalid lock package name');
+      name+='/'+member;
+    }
     if(typeof name!=='string'||! /^(?:@[a-z0-9_-][a-z0-9_.-]*\/)?[a-z0-9_-][a-z0-9_.-]*$/.test(name)||
       name.length>214||name.split('/').some(s=>s.endsWith('.')||/^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i.test(s)))
       throw Error('Invalid lock package name');

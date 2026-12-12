@@ -32,6 +32,15 @@ test('phase 325 exact lock path and content commitment planning',()=>{
   assert.throws(()=>planOfflineDependencyStaging([row(paths[0])],[[paths[1],pin]]),/Unsupported offline staging lock entry/);
   assert.throws(()=>planOfflineDependencyStaging([row(paths[0]),row(paths[0])],[[paths[0],pin],[paths[0],pin]]),/Duplicate staging content pin/);
 });
+test('phase 326 scoped lock paths require an explicit nonempty member',()=>{
+  const integrity='sha512-'+Buffer.alloc(64,7).toString('base64'),pin='a'.repeat(64);
+  const plan=path=>planOfflineDependencyStaging([[path,'1.0.0',integrity,'https://example.invalid/a.tgz',false,false,false,[]]],[[path,pin]]);
+  for(const path of ['node_modules/@scope','node_modules/@scope/','node_modules/a/node_modules/@scope','node_modules/a/node_modules/@scope/']){
+    assert.throws(()=>plan(path),/Invalid lock package name/,path);
+  }
+  assert.equal(plan('node_modules/@scope/undefined')[0][1],'@scope/undefined');
+  assert.equal(plan('node_modules/a/node_modules/@scope/b')[0][1],'@scope/b');
+});
 test('phase 325 original Git lock, cache, archive and tool measurements produce separate private trees',{skip:process.platform!=='linux'||!['x64','arm64'].includes(process.arch)},()=>{
   const root=mkdtempSync(join(tmpdir(),'palaco-dependency-stage-'));
   try{
