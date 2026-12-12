@@ -17,7 +17,7 @@ test('phase 314 pinned compressed bytes, deduplication and exact cache inventory
   try{
     mkdirSync(repo);mkdirSync(cache);git('init','-q');
     // Synthetic compressed bytes: this test deliberately does not claim valid tar content.
-    const bytes=gzipSync(Buffer.from('fixture payload')),hash=createHash('sha512').update(bytes).digest();
+    const bytes=gzipSync(Buffer.alloc(140000,0x61),{level:0}),hash=createHash('sha512').update(bytes).digest();
     const integrity='sha512-'+hash.toString('base64'),name=hash.toString('hex')+'.tgz',file=join(cache,name);
     const pkg={name:'fixture',version:'1.0.0',dependencies:{a:'1.0.0'}},p=JSON.stringify(pkg);
     const entry={version:'1.0.0',integrity,resolved:'https://registry.npmjs.org/a/-/a-1.0.0.tgz',hasInstallScript:true};
@@ -33,6 +33,36 @@ test('phase 314 pinned compressed bytes, deduplication and exact cache inventory
     assert.equal(report.packageCount,2);assert.equal(report.archiveCount,1);
     assert.equal(report.totalBytes,bytes.length);assert.equal(report.archiveContents,'NOT_VALIDATED');
     assert.equal(report.lifecycleExecution,'NOT_PERFORMED');assert.equal(report.authorization,'DENY');
+    assert.equal(check().digest,report.digest);
+    // Phase 332: exercise real multi-chunk reads and a split gzip header.
+    assert.ok(bytes.length>2*64*1024);
+    assert.deepEqual(JSON.parse(report.encoded)[3][0].slice(0,3),
+      [hash.toString('hex'),bytes.length,sha(bytes)]);
+    const realRead=fs.readSync,realFstat=fs.fstatSync,archiveStat=fs.statSync(file);
+    function withArchiveReads(intercept,run){
+      fs.readSync=function(fd,buffer,offset,length,position){
+        const stat=realFstat(fd);
+        if(stat.dev===archiveStat.dev&&stat.ino===archiveStat.ino){
+          return intercept(fd,buffer,offset,length,position);
+        }
+        return realRead(fd,buffer,offset,length,position);
+      };
+      syncBuiltinESMExports();
+      try{return run();}finally{fs.readSync=realRead;syncBuiltinESMExports();}
+    }
+    let shortReads=0,maxBuffer=0;
+    withArchiveReads((fd,buffer,offset,length,position)=>{
+      maxBuffer=Math.max(maxBuffer,buffer.length);
+      const cap=shortReads++%5===0?1:8191;
+      return realRead(fd,buffer,offset,Math.min(length,cap),position);
+    },()=>assert.equal(check().digest,report.digest));
+    assert.ok(shortReads>4);
+    assert.ok(maxBuffer<=64*1024);
+    withArchiveReads(()=>0,()=>assert.throws(check,/Package archive changed/));
+    withArchiveReads((fd,buffer,offset,length,position)=>{
+      const got=realRead(fd,buffer,offset,length,position);
+      return got===0?1:got;
+    },()=>assert.throws(check,/Package archive changed/));
     assert.equal(check().digest,report.digest);
     // Phase 330: reject aliases even when they resolve to the original valid bytes.
     const cacheAlias=join(root,'cache-alias'),parentAlias=join(root,'parent-alias');

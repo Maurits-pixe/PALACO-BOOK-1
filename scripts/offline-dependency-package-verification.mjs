@@ -32,13 +32,24 @@ function capture(root,name,budget){
   try{
     const a=fstatSync(fd,{bigint:true});
     if(!sameArchive(a,st))throw Error('Package archive changed');
-    const data=Buffer.alloc(Number(a.size)+1);let n=0;
-    while(n<data.length){const got=readSync(fd,data,n,data.length-n,null);if(!got)break;n+=got;}
+    // Bound working memory independently of archive size. Hash each byte once
+    // per pass, including when a read returns fewer bytes than requested.
+    const size=Number(a.size),data=Buffer.alloc(64*1024),header=Buffer.alloc(3);
+    const h256=createHash('sha256'),h512=createHash('sha512');
+    let n=0;
+    while(n<size){
+      const requested=Math.min(data.length,size-n);
+      const got=readSync(fd,data,0,requested,null);
+      if(!Number.isSafeInteger(got)||got<1||got>requested)throw Error('Package archive changed');
+      if(n<3)data.copy(header,n,0,Math.min(got,3-n));
+      const chunk=data.subarray(0,got);
+      h256.update(chunk);h512.update(chunk);n+=got;
+    }
+    const extra=readSync(fd,data,0,1,null);
     const b=fstatSync(fd,{bigint:true}),named=lstatSync(path,{bigint:true});
-    if(BigInt(n)!==a.size||!sameArchive(a,b)||!sameArchive(a,named))throw Error('Package archive changed');
-    const bytes=data.subarray(0,n);
-    if(n<3||bytes[0]!==31||bytes[1]!==139||bytes[2]!==8)throw Error('Invalid package gzip header');
-    return [n,sha(bytes),createHash('sha512').update(bytes).digest('hex'),a];
+    if(extra!==0||BigInt(n)!==a.size||!sameArchive(a,b)||!sameArchive(a,named))throw Error('Package archive changed');
+    if(n<3||header[0]!==31||header[1]!==139||header[2]!==8)throw Error('Invalid package gzip header');
+    return [n,h256.digest('hex'),h512.digest('hex'),a];
   }finally{closeSync(fd);}
 }
 // Dedicated cache: one <sha512 hex>.tgz per distinct integrity value.
