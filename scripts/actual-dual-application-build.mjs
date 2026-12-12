@@ -7,6 +7,7 @@ import {realpathSync,lstatSync,openSync,closeSync,readSync,fstatSync,constants,e
 import {join,isAbsolute,sep} from 'node:path';
 import {verifyApplicationSourceInventory} from './application-source-inventory.mjs';
 import {compareApplicationBuildOutputs} from './reproducible-application-build-review.mjs';
+import {verifyInstalledDependencyTree} from './installed-dependency-tree-measurement.mjs';
 const sha=v=>createHash('sha256').update(v).digest('hex');
 function root(path){
   if(typeof path!=='string'||!isAbsolute(path)||path.length>4096||path.includes('\0')||realpathSync(path)!==path||!lstatSync(path).isDirectory())
@@ -97,19 +98,24 @@ async function build(dir){
   });
 }
 // Explicit test execution only. Contextual package/toolchain pins do not prove installed bytes.
-export async function runDualApplicationBuild(first,second,commit,sourcePin,packageReportPin,toolchainPin,confirmation){
+export async function runDualApplicationBuild(first,second,commit,sourcePin,packageReportPin,toolchainPin,confirmation,installedPin=null){
   if(confirmation!=='TEST_ONLY_NO_DEPLOYMENT')throw Error('Explicit dual build test confirmation required');
   pin(commit,40);for(const p of [sourcePin,packageReportPin,toolchainPin])pin(p);
+  if(installedPin!==null)pin(installedPin);
   const [a,b]=checkDualBuildWorkspaces(first,second);
   const ia=verifyApplicationSourceInventory(a,commit,sourcePin),ib=verifyApplicationSourceInventory(b,commit,sourcePin);
   if(ia.encoded!==ib.encoded)throw Error('Dual build source inventories differ');
-  checkSource(a,ia);checkSource(b,ib);
-  await build(a);checkSource(a,ia,true);checkSource(b,ib);
-  await build(b);checkSource(a,ia,true);checkSource(b,ib,true);
+  function checkInstalled(){
+    if(installedPin===null)return;
+    for(const dir of [a,b])verifyInstalledDependencyTree(join(dir,'node_modules'),packageReportPin,installedPin);
+  }
+  checkSource(a,ia);checkSource(b,ib);checkInstalled();
+  await build(a);checkSource(a,ia,true);checkSource(b,ib);checkInstalled();
+  await build(b);checkSource(a,ia,true);checkSource(b,ib,true);checkInstalled();
   const report=compareApplicationBuildOutputs(join(a,'.next'),join(b,'.next'),commit,sourcePin,packageReportPin,toolchainPin);
-  const encoded=JSON.stringify([1,commit,sourcePin,packageReportPin,toolchainPin,report.digest,'TWO_LOCAL_NEXT_BUILDS_EXIT_ZERO']);
-  return Object.freeze({encoded,digest:sha('PALACO-BOOK1-ACTUAL-DUAL-BUILD-V1\0'+encoded),commit,buildReportDigest:report.digest,
+  const encoded=JSON.stringify(installedPin===null?[1,commit,sourcePin,packageReportPin,toolchainPin,report.digest,'TWO_LOCAL_NEXT_BUILDS_EXIT_ZERO']:[2,commit,sourcePin,packageReportPin,toolchainPin,installedPin,report.digest,'TWO_LOCAL_NEXT_BUILDS_EXIT_ZERO']);
+  return Object.freeze({encoded,digest:sha((installedPin===null?'PALACO-BOOK1-ACTUAL-DUAL-BUILD-V1\0':'PALACO-BOOK1-ACTUAL-DUAL-BUILD-V2\0')+encoded),commit,buildReportDigest:report.digest,
     execution:'TWO_LOCAL_NEXT_BUILDS_EXIT_ZERO',outputComparison:report.reproducibility,
-    installedDependencyIdentity:'UNVERIFIED',toolchainUsage:'UNVERIFIED',networkIsolation:'NOT_ENFORCED',
+    installedDependencyIdentity:installedPin===null?'UNVERIFIED':'PINNED_TREE_MATCH_AT_THREE_BOUNDARIES',installedDependencyDigest:installedPin,toolchainUsage:'UNVERIFIED',networkIsolation:'NOT_ENFORCED',
     workspaceInventory:'TRACKED_SOURCE_AND_RESERVED_ROOTS_ONLY_AT_OBSERVATIONS',untrackedInputClosure:'UNVERIFIED',independentBuilders:'UNVERIFIED',governance:'HOLD',authorization:'DENY',recoveryExecution:'BLOCKED'});
 }
