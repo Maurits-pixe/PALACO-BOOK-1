@@ -2,7 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {gzipSync} from 'node:zlib';
-import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,readdirSync,chmodSync,rmSync} from 'node:fs';
+import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,readdirSync,chmodSync,rmSync,symlinkSync} from 'node:fs';
+import fs from 'node:fs';
+import {syncBuiltinESMExports} from 'node:module';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {execFileSync} from 'node:child_process';
@@ -169,6 +171,33 @@ test('phase 325 original Git lock, cache, archive and tool measurements produce 
     const stage=(content=contents.digest)=>stageOfflineDependencyEnvironment(args,report.digest,[[path,content]],tools,toolPin,out);
     assert.throws(()=>stage('0'.repeat(64)),/Staging content commitment mismatch/);
     assert.equal(readdirSync(out).length,0);
+    // Phase 342: aliases and overlapping output roots are rejected before writes.
+    const alias=join(root,'out-alias'),ancestor=join(root,'ancestor-alias');
+    symlinkSync(out,alias,'dir');symlinkSync(root,ancestor,'dir');
+    const stageAt=parent=>stageOfflineDependencyEnvironment(args,report.digest,[[path,contents.digest]],tools,toolPin,parent);
+    assert.throws(()=>stageAt(alias),/Unsafe staging output parent/);
+    for(const parent of [alias+'/',ancestor+'/out',out+'/',out+'/../out',out+'/.'])
+      assert.throws(()=>stageAt(parent),/Noncanonical staging output parent/,parent);
+    for(const parent of [root,repo,cache])
+      assert.throws(()=>stageAt(parent),/Staging output overlaps inputs/,parent);
+    assert.equal(readdirSync(out).length,0);
+    rmSync(alias);rmSync(ancestor);
+    // A real mode change during staging-root creation must block publication.
+    const changed=join(root,'changed-output');mkdirSync(changed,{mode:0o700});
+    const realMkdtemp=fs.mkdtempSync;
+    let created;
+    fs.mkdtempSync=function(prefix,...options){
+      const directory=realMkdtemp(prefix,...options);
+      if(prefix===join(changed,'palaco-dependency-review-')){
+        created=directory;chmodSync(changed,0o750);
+      }
+      return directory;
+    };
+    syncBuiltinESMExports();
+    try{
+      assert.throws(()=>stageAt(changed),/Staging output parent changed/);
+      assert.ok(created);assert.deepEqual(readdirSync(created),[]);
+    }finally{fs.mkdtempSync=realMkdtemp;syncBuiltinESMExports();chmodSync(changed,0o700);}
     const a=stage(),b=stage();
     assert.equal(a.digest,b.digest);assert.notEqual(a.directory,b.directory);
     assert.equal(a.packageCount,1);assert.equal(a.installScriptCount,1);

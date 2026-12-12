@@ -92,8 +92,18 @@ export function stageOfflineDependencyEnvironment(dependencyInputs,packageReport
   const st=lstatSync(outputParent,{bigint:true});
   if(!st.isDirectory()||st.uid!==BigInt(process.getuid())||(st.mode&0o022n)!==0n)throw Error('Unsafe staging output parent');
   const parent=realpathSync(outputParent),repo=realpathSync(args[0]),cache=realpathSync(args[5]);
-  const overlap=(a,b)=>a===b||a.startsWith(b+sep)||b.startsWith(a+sep);
-  if([repo,cache].some(p=>overlap(parent,p)))throw Error('Staging output overlaps inputs');
+  if(parent!==outputParent)throw Error('Noncanonical staging output parent');
+  const contains=(a,b)=>a===b||b.startsWith(a.endsWith(sep)?a:a+sep);
+  if([repo,cache].some(p=>contains(parent,p)||contains(p,parent)))throw Error('Staging output overlaps inputs');
+  // Own staging writes legitimately change directory timestamps and link count.
+  // Keep the stable identity and permission fields bound instead.
+  const parentFields=['dev','ino','mode','uid','gid'];
+  function verifyParent(){
+    const current=lstatSync(parent,{bigint:true});
+    if(!current.isDirectory()||realpathSync(outputParent)!==parent||
+      parentFields.some(k=>current[k]!==st[k]))throw Error('Staging output parent changed');
+  }
+  verifyParent();
   const measured=verifyMeasuredBuildToolchain(toolRows,toolchainPin);
   const dep=verifyDependencyInventory(...args.slice(0,5));
   const pkg=verifyOfflineDependencyPackages(...args);
@@ -109,14 +119,19 @@ export function stageOfflineDependencyEnvironment(dependencyInputs,packageReport
     if(report.digest!==content)throw Error('Staging content commitment mismatch');
     if((expanded+=report.expandedBytes)>512*1024*1024)throw Error('Offline staging aggregate expansion limit');
   }
+  verifyParent();
   const root=mkdtempSync(join(parent,'palaco-dependency-review-')),records=[],locations=[];
+  verifyParent();
   for(const [path,name,version,pin,content,install,optional] of plan){
+    verifyParent();
     const report=stageVerifiedPackageArchive(readArchive(cache,pin,objects.get(pin)[1]),pin,name,version,content,root);
+    verifyParent();
     records.push([path,name,version,pin,content,report.digest,install,optional]);
     locations.push(Object.freeze([path,report.directory]));
   }
   if(verifyOfflineDependencyPackages(...args).digest!==pkg.digest||
     verifyMeasuredBuildToolchain(toolRows,toolchainPin).encoded!==measured.encoded)throw Error('Offline staging inputs changed');
+  verifyParent();
   const encoded=JSON.stringify([1,dep.commit,dep.digest,pkg.digest,toolchainPin,records,'SEPARATE_PACKAGE_STAGING_ONLY']);
   return Object.freeze({directory:root,locations:Object.freeze(locations),encoded,digest:sha('PALACO-BOOK1-OFFLINE-DEPENDENCY-STAGING-V1\0'+encoded),
     commit:dep.commit,dependencyDigest:dep.digest,packageReportDigest:pkg.digest,toolchainDigest:toolchainPin,
