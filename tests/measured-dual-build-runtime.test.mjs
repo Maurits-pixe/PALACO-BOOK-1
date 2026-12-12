@@ -1,9 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,realpathSync,chmodSync,rmSync,existsSync} from 'node:fs';
+import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,realpathSync,chmodSync,rmSync,existsSync,copyFileSync,lstatSync,constants} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
+import {fileURLToPath} from 'node:url';
 import {execFileSync} from 'node:child_process';
 import {collectApplicationSourceInventory} from '../scripts/application-source-inventory.mjs';
 import {measureInstalledDependencyTree} from '../scripts/installed-dependency-tree-measurement.mjs';
@@ -13,6 +14,27 @@ const sha=v=>createHash('sha256').update(v).digest('hex');
 test('phase 326.5 measured Node executable and toolchain commitment bind dual subprocess review',{skip:process.platform!=='linux'||!['x64','arm64'].includes(process.arch)},async()=>{
   const base=mkdtempSync(join(tmpdir(),'palaco-measured-dual-')),pkg='a'.repeat(64);
   try{
+    // Phase 337: hosted tool-cache binaries can have shared inode or unsafe
+    // mode metadata. Exercise the real runtime binding in an isolated copy
+    // instead of weakening the production verifier or modifying the host.
+    const fixtureNode=process.env.PALACO_MEASURED_DUAL_TEST_NODE;
+    if(fixtureNode===undefined){
+      const privateNode=join(base,'node');
+      const original=realpathSync(process.execPath);
+      copyFileSync(original,privateNode,constants.COPYFILE_EXCL);
+      chmodSync(privateNode,0o700);
+      const st=lstatSync(privateNode);
+      assert.ok(st.isFile());assert.equal(st.nlink,1);assert.equal(st.mode&0o777,0o700);
+      assert.equal(sha(readFileSync(privateNode)),sha(readFileSync(original)));
+      execFileSync(privateNode,['--test',fileURLToPath(import.meta.url)],{
+        env:{PATH:'/usr/bin:/bin',HOME:base,LANG:'C.UTF-8',PALACO_MEASURED_DUAL_TEST_NODE:privateNode},
+        encoding:'utf8',timeout:120000,maxBuffer:1024*1024
+      });
+      return;
+    }
+    assert.equal(realpathSync(process.execPath),fixtureNode);
+    const runtimeStat=lstatSync(fixtureNode);
+    assert.ok(runtimeStat.isFile());assert.equal(runtimeStat.nlink,1);assert.equal(runtimeStat.mode&0o777,0o700);
     const repo=join(base,'source');mkdirSync(repo);writeFileSync(join(repo,'input.txt'),'demo');
     const git=(dir,...args)=>execFileSync('/usr/bin/git',['-C',dir,...args],{encoding:'utf8',env:{PATH:'/usr/bin:/bin',GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:'/dev/null'}});
     git(repo,'init','-q');git(repo,'add','.');git(repo,'-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-qm','fixture');
