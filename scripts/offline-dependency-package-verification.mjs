@@ -1,7 +1,7 @@
 // Phase 314: read-only verification of compressed package bytes against pinned lock metadata.
 // No archive extraction, package installation, network retrieval or lifecycle execution.
 import {createHash} from 'node:crypto';
-import {realpathSync,lstatSync,openSync,closeSync,fstatSync,readSync,readdirSync,constants} from 'node:fs';
+import {realpathSync,lstatSync,openSync,closeSync,fstatSync,readSync,opendirSync,constants} from 'node:fs';
 import {join,isAbsolute} from 'node:path';
 import {verifyDependencyInventory} from './offline-dependency-inventory.mjs';
 const sha=v=>createHash('sha256').update(v).digest('hex');
@@ -79,10 +79,24 @@ export function verifyOfflineDependencyPackages(gitRoot,commit,packagePin,lockPi
   }
   verifyCacheRoot();
   const names=[...expected.keys()].sort().map(v=>v+'.tgz');
+  // Enumerate with a small fixed directory buffer. Refuse an unexpected or
+  // duplicate name immediately instead of materializing an unbounded listing.
+  function verifyCacheInventory(){
+    const remaining=new Set(names);
+    const dir=opendirSync(root,{bufferSize:32});
+    try{
+      for(;;){
+        const entry=dir.readSync();
+        if(entry===null)break;
+        if(!remaining.delete(entry.name))throw Error('Package cache inventory mismatch');
+      }
+      if(remaining.size!==0)throw Error('Package cache inventory mismatch');
+    }finally{dir.closeSync();}
+  }
   function pass(){
     verifyCacheRoot();
-    const actual=readdirSync(root).sort();
-    if(JSON.stringify(actual)!==JSON.stringify(names))throw Error('Package cache inventory mismatch');
+    verifyCacheInventory();
+    verifyCacheRoot();
     let total=0;const objects=[],identities=[];
     for(const name of names){
       const digest=name.slice(0,-4),[size,hash,observed,identity]=capture(root,name,TOTAL-total);

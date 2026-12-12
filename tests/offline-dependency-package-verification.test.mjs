@@ -98,6 +98,37 @@ test('phase 314 pinned compressed bytes, deduplication and exact cache inventory
     assert.throws(check,/archive integrity mismatch/);
     writeFileSync(file,bytes);writeFileSync(join(cache,'extra.tgz'),bytes);
     assert.throws(check,/cache inventory mismatch/);rmSync(join(cache,'extra.tgz'));
+    // Phase 333: bounded directory enumeration and handle closure on all exits.
+    const realOpenDir=fs.opendirSync;
+    function observeDirectoryReads(intercept,run){
+      let reads=0,opens=0,closes=0;
+      fs.opendirSync=function(path,options){
+        const dir=realOpenDir(path,options);
+        if(path!==cache)return dir;
+        opens++;assert.equal(options.bufferSize,32);
+        return {
+          readSync(){reads++;return intercept(dir);},
+          closeSync(){closes++;dir.closeSync();}
+        };
+      };
+      syncBuiltinESMExports();
+      try{run();return {reads,opens,closes};}
+      finally{fs.opendirSync=realOpenDir;syncBuiltinESMExports();}
+    }
+    const stable=observeDirectoryReads(dir=>dir.readSync(),()=>assert.equal(check().digest,report.digest));
+    assert.deepEqual(stable,{reads:4,opens:2,closes:2});
+    const extras=Array.from({length:128},(_,i)=>join(cache,'extra-'+i+'.tgz'));
+    for(const extra of extras)writeFileSync(extra,bytes.subarray(0,1));
+    try{
+      const rejected=observeDirectoryReads(dir=>dir.readSync(),()=>assert.throws(check,/cache inventory mismatch/));
+      assert.ok(rejected.reads<=2);assert.equal(rejected.opens,1);assert.equal(rejected.closes,1);
+    }finally{for(const extra of extras)rmSync(extra);}
+    let first;
+    const duplicate=observeDirectoryReads(dir=>first??(first=dir.readSync()),()=>assert.throws(check,/cache inventory mismatch/));
+    assert.deepEqual(duplicate,{reads:2,opens:1,closes:1});
+    const failed=observeDirectoryReads(()=>{throw Error('fixture directory read failure');},()=>assert.throws(check,/fixture directory read failure/));
+    assert.deepEqual(failed,{reads:1,opens:1,closes:1});
+    assert.equal(check().digest,report.digest);
     rmSync(file);assert.throws(check,/cache inventory mismatch/);
     const outside=join(root,'outside');writeFileSync(outside,bytes);symlinkSync(outside,file);
     assert.throws(check,/archive size or type/);rmSync(file);linkSync(outside,file);
