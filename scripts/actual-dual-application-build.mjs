@@ -1,6 +1,8 @@
 // Phase 326: explicit test-only dual Next.js build in pre-provisioned workspaces.
 // Trusted installed dependencies, tools and OS required. No installation or deployment.
 // Network isolation must be supplied externally; this runner does not enforce it.
+import {types} from 'node:util';
+import {verifyMeasuredBuildToolchain} from './measured-build-toolchain.mjs';
 import {spawn} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {realpathSync,lstatSync,openSync,closeSync,readSync,fstatSync,constants,existsSync,mkdirSync,opendirSync} from 'node:fs';
@@ -77,11 +79,11 @@ export function checkDualBuildWorkspaces(first,second){
   }
   return Object.freeze([a,b]);
 }
-async function build(dir){
+async function build(dir,nodePath=process.execPath){
   const home=join(dir,'.palaco-build-home');mkdirSync(home,{mode:0o700});
   const cli=join(dir,'node_modules/next/dist/bin/next');
   await new Promise((resolve,reject)=>{
-    const child=spawn(process.execPath,[cli,'build'],{cwd:dir,detached:true,
+    const child=spawn(nodePath,[cli,'build'],{cwd:dir,detached:true,
       env:{PATH:'/usr/bin:/bin',HOME:home,CI:'true',NEXT_TELEMETRY_DISABLED:'1',NODE_ENV:'production',TZ:'UTC',LANG:'C.UTF-8'},
       stdio:['ignore','pipe','pipe']});
     let done=false,total=0;
@@ -98,11 +100,28 @@ async function build(dir){
   });
 }
 // Explicit test execution only. Contextual package/toolchain pins do not prove installed bytes.
-export async function runDualApplicationBuild(first,second,commit,sourcePin,packageReportPin,toolchainPin,confirmation,installedPin=null,installedProfile='STRICT_V1'){
+export async function runDualApplicationBuild(first,second,commit,sourcePin,packageReportPin,toolchainPin,confirmation,installedPin=null,installedProfile='STRICT_V1',toolEntries=null){
   if(confirmation!=='TEST_ONLY_NO_DEPLOYMENT')throw Error('Explicit dual build test confirmation required');
   pin(commit,40);for(const p of [sourcePin,packageReportPin,toolchainPin])pin(p);
   if(installedPin!==null)pin(installedPin);
   if(!['STRICT_V1','NPM_BIN_V2'].includes(installedProfile)||(installedPin===null&&installedProfile!=='STRICT_V1'))throw Error('Invalid dual build installed profile');
+  let tools=null,nodePath=process.execPath;
+  if(toolEntries!==null){
+    if(installedPin===null||types.isProxy(toolEntries)||!Array.isArray(toolEntries)||toolEntries.length<5||toolEntries.length>64)
+      throw Error('Invalid measured dual build inputs');
+    function tuple(v,n){
+      if(types.isProxy(v)||!Array.isArray(v)||v.length!==n||Reflect.ownKeys(v).length!==n+1)throw Error('Invalid measured dual build tuple');
+      return Array.from({length:n},(_,i)=>{const d=Object.getOwnPropertyDescriptor(v,String(i));
+        if(!d||!Object.hasOwn(d,'value'))throw Error('Invalid measured dual build entry');return d.value;});
+    }
+    tools=tuple(toolEntries,toolEntries.length).map(r=>Object.freeze(tuple(r,6)));
+    const measured=verifyMeasuredBuildToolchain(tools,toolchainPin);
+    const node=JSON.parse(measured.encoded)[3].find(r=>r[0]==='NODE');
+    if(!node||node[1]!==realpathSync(process.execPath)||node[2]!==process.version)
+      throw Error('Measured Node runtime binding mismatch');
+    nodePath=node[1];
+  }
+  function checkTools(){if(tools!==null)verifyMeasuredBuildToolchain(tools,toolchainPin);}
   const [a,b]=checkDualBuildWorkspaces(first,second);
   const ia=verifyApplicationSourceInventory(a,commit,sourcePin),ib=verifyApplicationSourceInventory(b,commit,sourcePin);
   if(ia.encoded!==ib.encoded)throw Error('Dual build source inventories differ');
@@ -110,13 +129,13 @@ export async function runDualApplicationBuild(first,second,commit,sourcePin,pack
     if(installedPin===null)return;
     for(const dir of [a,b])verifyInstalledDependencyTree(join(dir,'node_modules'),packageReportPin,installedPin,installedProfile);
   }
-  checkSource(a,ia);checkSource(b,ib);checkInstalled();
-  await build(a);checkSource(a,ia,true);checkSource(b,ib);checkInstalled();
-  await build(b);checkSource(a,ia,true);checkSource(b,ib,true);checkInstalled();
+  checkSource(a,ia);checkSource(b,ib);checkInstalled();checkTools();
+  await build(a,nodePath);checkSource(a,ia,true);checkSource(b,ib);checkInstalled();checkTools();
+  await build(b,nodePath);checkSource(a,ia,true);checkSource(b,ib,true);checkInstalled();checkTools();
   const report=compareApplicationBuildOutputs(join(a,'.next'),join(b,'.next'),commit,sourcePin,packageReportPin,toolchainPin);
-  const encoded=JSON.stringify(installedPin===null?[1,commit,sourcePin,packageReportPin,toolchainPin,report.digest,'TWO_LOCAL_NEXT_BUILDS_EXIT_ZERO']:[2,commit,sourcePin,packageReportPin,toolchainPin,installedPin,report.digest,'TWO_LOCAL_NEXT_BUILDS_EXIT_ZERO']);
-  return Object.freeze({encoded,digest:sha((installedPin===null?'PALACO-BOOK1-ACTUAL-DUAL-BUILD-V1\0':'PALACO-BOOK1-ACTUAL-DUAL-BUILD-V2\0')+encoded),commit,buildReportDigest:report.digest,
+  const encoded=JSON.stringify(tools!==null?[3,commit,sourcePin,packageReportPin,toolchainPin,installedPin,report.digest,'TWO_LOCAL_NEXT_BUILDS_EXIT_ZERO','MEASURED_NODE_PATH_AND_VERSION_MATCH']:installedPin===null?[1,commit,sourcePin,packageReportPin,toolchainPin,report.digest,'TWO_LOCAL_NEXT_BUILDS_EXIT_ZERO']:[2,commit,sourcePin,packageReportPin,toolchainPin,installedPin,report.digest,'TWO_LOCAL_NEXT_BUILDS_EXIT_ZERO']);
+  return Object.freeze({encoded,digest:sha((tools!==null?'PALACO-BOOK1-ACTUAL-DUAL-BUILD-V3\0':installedPin===null?'PALACO-BOOK1-ACTUAL-DUAL-BUILD-V1\0':'PALACO-BOOK1-ACTUAL-DUAL-BUILD-V2\0')+encoded),commit,buildReportDigest:report.digest,
     execution:'TWO_LOCAL_NEXT_BUILDS_EXIT_ZERO',outputComparison:report.reproducibility,
-    installedDependencyIdentity:installedPin===null?'UNVERIFIED':'PINNED_TREE_MATCH_AT_THREE_BOUNDARIES',installedDependencyDigest:installedPin,installedDependencyProfile:installedProfile,toolchainUsage:'UNVERIFIED',networkIsolation:'NOT_ENFORCED',
+    installedDependencyIdentity:installedPin===null?'UNVERIFIED':'PINNED_TREE_MATCH_AT_THREE_BOUNDARIES',installedDependencyDigest:installedPin,installedDependencyProfile:installedProfile,toolchainUsage:'UNVERIFIED',toolchainMeasurement:tools===null?'UNVERIFIED':'PINNED_FILES_AT_THREE_BOUNDARIES',nodeRuntimeBinding:tools===null?'UNVERIFIED':'MEASURED_NODE_PATH_AND_VERSION_MATCH',networkIsolation:'NOT_ENFORCED',
     workspaceInventory:'TRACKED_SOURCE_AND_RESERVED_ROOTS_ONLY_AT_OBSERVATIONS',untrackedInputClosure:'UNVERIFIED',independentBuilders:'UNVERIFIED',governance:'HOLD',authorization:'DENY',recoveryExecution:'BLOCKED'});
 }
