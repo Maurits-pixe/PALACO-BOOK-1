@@ -70,3 +70,32 @@ test('phase 336 pinned dependency JSON rejects ambiguous members and excessive n
     assert.equal(inspect(p,l).packageCount,0);
   }finally{rmSync(root,{recursive:true,force:true});}
 });
+
+test('phase 338 dependency flags require booleans when explicitly present',{skip:process.platform!=='linux'},()=>{
+  const root=mkdtempSync(join(tmpdir(),'palaco-dependency-flags-'));
+  const git=(...args)=>execFileSync('/usr/bin/git',['-C',root,...args],{encoding:'utf8',env:{PATH:'/usr/bin:/bin',GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:'/dev/null'}});
+  try{
+    git('init','-q');
+    const pkg={name:'fixture',version:'1.0.0'},p=JSON.stringify(pkg);
+    const entry={version:'1.0.0',integrity:'sha512-fixture',resolved:'https://example.invalid/a.tgz'};
+    function inspect(flags){
+      const l=JSON.stringify({lockfileVersion:3,packages:{'':pkg,'node_modules/a':{...entry,...flags}}});
+      writeFileSync(join(root,'package.json'),p);writeFileSync(join(root,'package-lock.json'),l);
+      git('add','.');git('-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','--allow-empty','-qm','fixture');
+      return collectDependencyInventory(root,git('rev-parse','HEAD').trim(),sha(p),sha(l));
+    }
+    for(const flag of ['link','optional','hasInstallScript']){
+      for(const value of [null,0,1,'true','false',[],{}])
+        assert.throws(()=>inspect({[flag]:value}),{message:'Invalid dependency boolean flag: '+flag});
+    }
+    const row=report=>JSON.parse(report.encoded)[5][0].slice(4,7);
+    const omitted=inspect({});
+    assert.deepEqual(row(omitted),[false,false,false]);
+    assert.deepEqual(row(inspect({link:false,optional:false,hasInstallScript:false})),[false,false,false]);
+    const enabled=inspect({link:true,optional:true,hasInstallScript:true});
+    assert.deepEqual(row(enabled),[true,true,true]);
+    assert.equal(enabled.unresolvedCount,1);
+    assert.equal(enabled.installScriptCount,1);
+    assert.equal(enabled.authorization,'DENY');
+  }finally{rmSync(root,{recursive:true,force:true});}
+});

@@ -82,6 +82,12 @@ export function collectDependencyInventory(root,commit,packagePin,lockPin){
     if(path.length>1024||!path.startsWith('node_modules/')||path.split('/').some(s=>!s||s==='.'||s==='..'||!/^[A-Za-z0-9@_.-]+$/.test(s))||!p||typeof p!=='object'||Array.isArray(p))throw Error('Invalid dependency package entry');
     const version=p.version??null,integrity=p.integrity??null,resolved=p.resolved??null;
     if(version!==null&&(typeof version!=='string'||version.length>512)||integrity!==null&&(typeof integrity!=='string'||integrity.length>1024)||resolved!==null&&(typeof resolved!=='string'||resolved.length>2048))throw Error('Invalid dependency metadata');
+    // Missing flags are false by lockfile convention; explicitly malformed
+    // values must not silently become false in the committed inventory.
+    for(const flag of ['link','optional','hasInstallScript']){
+      if(Object.hasOwn(p,flag)&&typeof p[flag]!=='boolean')
+        throw Error('Invalid dependency boolean flag: '+flag);
+    }
     if(p.link===true||!integrity||!resolved||!version)unresolved.push(path);
     rows.push([path,version,integrity,resolved,p.hasInstallScript===true,p.optional===true,p.link===true,groups.map(k=>[k,declarations(p[k])])]);
   }
