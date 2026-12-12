@@ -47,14 +47,14 @@ function identity(b){
     throw Error('Invalid package manifest identity');
   return [p.name,p.version];
 }
-export function inspectVerifiedPackageArchive(bytes,compressedPin,expectedName,expectedVersion){
+function parseVerifiedPackageArchive(bytes,compressedPin,expectedName,expectedVersion,retainPayloads){
   hex(compressedPin,128);
   if(types.isProxy(bytes)||!Buffer.isBuffer(bytes)||bytes.length<3||bytes.length>MAX_COMPRESSED)throw Error('Invalid package archive bytes');
   const input=Buffer.from(bytes);
   if(createHash('sha512').update(input).digest('hex')!==compressedPin)throw Error('Package compressed integrity mismatch');
   const tar=gunzipSync(input,{maxOutputLength:MAX_EXPANDED});
   if(tar.length<1024||tar.length%512!==0)throw Error('Invalid TAR block length');
-  const seen=new Map(),rows=[];let pos=0,ended=false,manifest=null,rootSeen=false;
+  const seen=new Map(),rows=[],payloads=[];let pos=0,ended=false,manifest=null,rootSeen=false;
   while(pos+512<=tar.length){
     const b=tar.subarray(pos,pos+512);pos+=512;
     if(zero(b)){
@@ -80,13 +80,23 @@ export function inspectVerifiedPackageArchive(bytes,compressedPin,expectedName,e
       if(kind!=='FILE'||manifest!==null)throw Error('Invalid package manifest entry');manifest=identity(data);
     }
     rows.push([path,kind,mode,size,kind==='FILE'?sha(data):null]);
+    if(retainPayloads&&kind==='FILE')payloads.push(Object.freeze({path,bytes:Buffer.from(data)}));
   }
   if(!ended||!manifest||manifest[0]!==expectedName||manifest[1]!==expectedVersion)throw Error('Package archive identity or termination mismatch');
   rows.sort((a,b)=>a[0]<b[0]?-1:1);
   const encoded=JSON.stringify([1,compressedPin,sha(tar),manifest,rows]);
-  return Object.freeze({encoded,digest:sha('PALACO-BOOK1-PACKAGE-ARCHIVE-CONTENTS-V1\0'+encoded),
+  const report=Object.freeze({encoded,digest:sha('PALACO-BOOK1-PACKAGE-ARCHIVE-CONTENTS-V1\0'+encoded),
     compressedDigest:compressedPin,expandedDigest:sha(tar),name:manifest[0],version:manifest[1],
     entryCount:rows.length,expandedBytes:tar.length,integrity:'PINNED_GZIP_AND_STRICT_USTAR_MATCH',
     packageSemantics:'UNVERIFIED',extraction:'NOT_PERFORMED',execution:'NOT_PERFORMED',
     governance:'HOLD',authorization:'DENY',recoveryExecution:'BLOCKED'});
+  return {report,payloads};
+}
+export function inspectVerifiedPackageArchive(bytes,compressedPin,expectedName,expectedVersion){
+  return parseVerifiedPackageArchive(bytes,compressedPin,expectedName,expectedVersion,false).report;
+}
+// Payload copies are for synchronous staging only; consumers must recheck their digests.
+export function captureVerifiedPackagePayloads(bytes,compressedPin,expectedName,expectedVersion){
+  const result=parseVerifiedPackageArchive(bytes,compressedPin,expectedName,expectedVersion,true);
+  return Object.freeze({report:result.report,payloads:Object.freeze(result.payloads)});
 }
