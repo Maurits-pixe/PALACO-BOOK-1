@@ -98,16 +98,17 @@ async function build(dir){
   });
 }
 // Explicit test execution only. Contextual package/toolchain pins do not prove installed bytes.
-export async function runDualApplicationBuild(first,second,commit,sourcePin,packageReportPin,toolchainPin,confirmation,installedPin=null){
+export async function runDualApplicationBuild(first,second,commit,sourcePin,packageReportPin,toolchainPin,confirmation,installedPin=null,installedProfile='STRICT_V1'){
   if(confirmation!=='TEST_ONLY_NO_DEPLOYMENT')throw Error('Explicit dual build test confirmation required');
   pin(commit,40);for(const p of [sourcePin,packageReportPin,toolchainPin])pin(p);
   if(installedPin!==null)pin(installedPin);
+  if(!['STRICT_V1','NPM_BIN_V2'].includes(installedProfile)||(installedPin===null&&installedProfile!=='STRICT_V1'))throw Error('Invalid dual build installed profile');
   const [a,b]=checkDualBuildWorkspaces(first,second);
   const ia=verifyApplicationSourceInventory(a,commit,sourcePin),ib=verifyApplicationSourceInventory(b,commit,sourcePin);
   if(ia.encoded!==ib.encoded)throw Error('Dual build source inventories differ');
   function checkInstalled(){
     if(installedPin===null)return;
-    for(const dir of [a,b])verifyInstalledDependencyTree(join(dir,'node_modules'),packageReportPin,installedPin);
+    for(const dir of [a,b])verifyInstalledDependencyTree(join(dir,'node_modules'),packageReportPin,installedPin,installedProfile);
   }
   checkSource(a,ia);checkSource(b,ib);checkInstalled();
   await build(a);checkSource(a,ia,true);checkSource(b,ib);checkInstalled();
@@ -116,6 +117,6 @@ export async function runDualApplicationBuild(first,second,commit,sourcePin,pack
   const encoded=JSON.stringify(installedPin===null?[1,commit,sourcePin,packageReportPin,toolchainPin,report.digest,'TWO_LOCAL_NEXT_BUILDS_EXIT_ZERO']:[2,commit,sourcePin,packageReportPin,toolchainPin,installedPin,report.digest,'TWO_LOCAL_NEXT_BUILDS_EXIT_ZERO']);
   return Object.freeze({encoded,digest:sha((installedPin===null?'PALACO-BOOK1-ACTUAL-DUAL-BUILD-V1\0':'PALACO-BOOK1-ACTUAL-DUAL-BUILD-V2\0')+encoded),commit,buildReportDigest:report.digest,
     execution:'TWO_LOCAL_NEXT_BUILDS_EXIT_ZERO',outputComparison:report.reproducibility,
-    installedDependencyIdentity:installedPin===null?'UNVERIFIED':'PINNED_TREE_MATCH_AT_THREE_BOUNDARIES',installedDependencyDigest:installedPin,toolchainUsage:'UNVERIFIED',networkIsolation:'NOT_ENFORCED',
+    installedDependencyIdentity:installedPin===null?'UNVERIFIED':'PINNED_TREE_MATCH_AT_THREE_BOUNDARIES',installedDependencyDigest:installedPin,installedDependencyProfile:installedProfile,toolchainUsage:'UNVERIFIED',networkIsolation:'NOT_ENFORCED',
     workspaceInventory:'TRACKED_SOURCE_AND_RESERVED_ROOTS_ONLY_AT_OBSERVATIONS',untrackedInputClosure:'UNVERIFIED',independentBuilders:'UNVERIFIED',governance:'HOLD',authorization:'DENY',recoveryExecution:'BLOCKED'});
 }
