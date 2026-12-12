@@ -1,0 +1,48 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
+import {gzipSync} from 'node:zlib';
+import {mkdtempSync,mkdirSync,readFileSync,readdirSync,lstatSync,chmodSync,rmSync,symlinkSync} from 'node:fs';
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
+import {inspectVerifiedPackageArchive,captureVerifiedPackagePayloads} from '../scripts/verified-package-archive-contents.mjs';
+import {stageVerifiedPackageArchive} from '../scripts/offline-package-extraction-safety.mjs';
+function entry(name,body='',type='0',mode=0o644){
+  const data=Buffer.from(body),h=Buffer.alloc(512);
+  h.write(name,0,100,'ascii');
+  function oct(n,offset,len){h.write(n.toString(8).padStart(len-1,'0')+'\0',offset,len,'ascii');}
+  oct(mode,100,8);oct(0,108,8);oct(0,116,8);oct(data.length,124,12);oct(0,136,12);
+  h.fill(32,148,156);h.write(type,156,1);h.write('ustar\0',257,6);h.write('00',263,2);
+  h.write(h.reduce((a,b)=>a+b,0).toString(8).padStart(6,'0')+'\0 ',148,8);
+  return Buffer.concat([h,data,Buffer.alloc((512-data.length%512)%512)]);
+}
+const manifest=entry('package/package.json',JSON.stringify({name:'fixture',version:'1.0.0',scripts:{install:'exit 1'}}));
+const archive=(...rows)=>gzipSync(Buffer.concat([manifest,...rows,Buffer.alloc(1024)]));
+const sha512=b=>createHash('sha512').update(b).digest('hex');
+test('phase 323 verified payload capture and private staging never execute package scripts',{skip:process.platform!=='linux'},()=>{
+  const parent=mkdtempSync(join(tmpdir(),'palaco-stage-test-'));
+  try{
+    const bytes=archive(entry('package/lib/run.js','export {};','0',0o755),entry('package/empty/','','5',0o755),entry('package/zero',''));
+    const pin=sha512(bytes),r=inspectVerifiedPackageArchive(bytes,pin,'fixture','1.0.0');
+    const capture=captureVerifiedPackagePayloads(bytes,pin,'fixture','1.0.0');
+    assert.equal(capture.report.digest,r.digest);assert.equal(capture.payloads.length,3);
+    const stage=()=>stageVerifiedPackageArchive(bytes,pin,'fixture','1.0.0',r.digest,parent);
+    const a=stage(),b=stage();
+    assert.notEqual(a.directory,b.directory);assert.equal(a.digest,b.digest);
+    assert.equal(a.fileCount,3);assert.equal(a.objectCount,6);
+    assert.equal(readFileSync(join(a.directory,'package/lib/run.js'),'utf8'),'export {};');
+    assert.equal(lstatSync(join(a.directory,'package/lib/run.js')).mode&0o777,0o600);
+    assert.equal(lstatSync(join(a.directory,'package/empty')).mode&0o777,0o700);
+    assert.equal(readFileSync(join(a.directory,'package/zero')).length,0);
+    assert.equal(a.execution,'NOT_PERFORMED');assert.equal(a.authorization,'DENY');
+    const count=readdirSync(parent).length;
+    assert.throws(()=>stageVerifiedPackageArchive(bytes,pin,'fixture','1.0.0','0'.repeat(64),parent),/contents commitment mismatch/);
+    const bad=archive(entry('package/../escape','x'));
+    assert.throws(()=>stageVerifiedPackageArchive(bad,sha512(bad),'fixture','1.0.0',r.digest,parent),/Invalid package archive path/);
+    assert.equal(readdirSync(parent).length,count);
+    const shared=join(parent,'shared');mkdirSync(shared);chmodSync(shared,0o777);
+    assert.throws(()=>stageVerifiedPackageArchive(bytes,pin,'fixture','1.0.0',r.digest,shared),/privately controlled/);
+    const alias=join(parent,'alias');symlinkSync(a.directory,alias);
+    assert.throws(()=>stageVerifiedPackageArchive(bytes,pin,'fixture','1.0.0',r.digest,alias),/privately controlled/);
+  }finally{rmSync(parent,{recursive:true,force:true});}
+});
