@@ -99,3 +99,32 @@ test('phase 338 dependency flags require booleans when explicitly present',{skip
     assert.equal(enabled.authorization,'DENY');
   }finally{rmSync(root,{recursive:true,force:true});}
 });
+
+test('phase 339 lock paths require complete package hops and scoped members',{skip:process.platform!=='linux'},()=>{
+  const root=mkdtempSync(join(tmpdir(),'palaco-dependency-paths-'));
+  const git=(...args)=>execFileSync('/usr/bin/git',['-C',root,...args],{encoding:'utf8',env:{PATH:'/usr/bin:/bin',GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:'/dev/null'}});
+  try{
+    git('init','-q');
+    const pkg={name:'fixture',version:'1.0.0'},p=JSON.stringify(pkg);
+    const entry={version:'1.0.0',integrity:'sha512-fixture',resolved:'https://example.invalid/a.tgz'};
+    function inspect(paths){
+      const packages={'':pkg,...Object.fromEntries(paths.map(path=>[path,entry]))};
+      const l=JSON.stringify({lockfileVersion:3,packages});
+      writeFileSync(join(root,'package.json'),p);writeFileSync(join(root,'package-lock.json'),l);
+      git('add','.');git('-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','--allow-empty','-qm','fixture');
+      return collectDependencyInventory(root,git('rev-parse','HEAD').trim(),sha(p),sha(l));
+    }
+    for(const path of ['node_modules','node_modules/','node_modules/@scope','node_modules/@scope/',
+      'node_modules/@/a','node_modules/@./a','node_modules/@../a','node_modules/a/b',
+      'node_modules/a/node_modules','node_modules/a/node_modules/@scope','node_modules/a/@scope/b',
+      'node_modules/@scope/@member','node_modules/a@b','node_modules//a',
+      'node_modules/a/node_modules/../b','node_modules/'+ 'a'.repeat(1024)])
+      assert.throws(()=>inspect([path]),/Invalid dependency package entry/,path);
+    const valid=['node_modules/a','node_modules/@scope/b','node_modules/a/node_modules/c',
+      'node_modules/@scope/b/node_modules/@other/d','node_modules/Legacy.Name'];
+    const report=inspect(valid);
+    assert.deepEqual(JSON.parse(report.encoded)[5].map(row=>row[0]),[...valid].sort());
+    assert.equal(report.packageCount,valid.length);
+    assert.equal(report.authorization,'DENY');
+  }finally{rmSync(root,{recursive:true,force:true});}
+});

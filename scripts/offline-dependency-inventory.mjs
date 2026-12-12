@@ -54,6 +54,24 @@ function declarations(value){
     return [name,spec];
   }).sort((a,b)=>a[0]<b[0]?-1:1);
 }
+// A lock path must consist of complete node_modules/package hops, not
+// arbitrary descendants. Keep the existing ASCII metadata name alphabet.
+function validPackagePath(path){
+  if(path.length>1024)return false;
+  const parts=path.split('/');
+  const segment=v=>typeof v==='string'&&v!=='.'&&v!=='..'&&/^[A-Za-z0-9_.-]+$/.test(v);
+  let i=0;
+  while(i<parts.length){
+    if(parts[i++]!=='node_modules')return false;
+    let name=parts[i++];
+    if(typeof name==='string'&&name.startsWith('@')){
+      if(!segment(name.slice(1)))return false;
+      name=parts[i++];
+    }
+    if(!segment(name))return false;
+  }
+  return parts.length>=2;
+}
 export function collectDependencyInventory(root,commit,packagePin,lockPin){
   hex(commit,40);hex(packagePin);hex(lockPin);
   if(process.platform!=='linux'||typeof root!=='string'||!isAbsolute(root)||root.length>4096||root.includes('\0'))throw Error('Invalid dependency root or platform');
@@ -79,7 +97,7 @@ export function collectDependencyInventory(root,commit,packagePin,lockPin){
   const rows=[],unresolved=[];
   for(const [path,p] of entries){
     if(path==='')continue;
-    if(path.length>1024||!path.startsWith('node_modules/')||path.split('/').some(s=>!s||s==='.'||s==='..'||!/^[A-Za-z0-9@_.-]+$/.test(s))||!p||typeof p!=='object'||Array.isArray(p))throw Error('Invalid dependency package entry');
+    if(!validPackagePath(path)||!p||typeof p!=='object'||Array.isArray(p))throw Error('Invalid dependency package entry');
     const version=p.version??null,integrity=p.integrity??null,resolved=p.resolved??null;
     if(version!==null&&(typeof version!=='string'||version.length>512)||integrity!==null&&(typeof integrity!=='string'||integrity.length>1024)||resolved!==null&&(typeof resolved!=='string'||resolved.length>2048))throw Error('Invalid dependency metadata');
     // Missing flags are false by lockfile convention; explicitly malformed
