@@ -34,6 +34,13 @@ test('phase 326.1 real subprocess execution, output comparison and failure propa
     const e=workspace('e','process.exit(7)'),f=workspace('f');
     await assert.rejects(run(e,f),/Next build failed/);
     assert.equal(existsSync(join(f,'.next')),false);
+    const x=workspace('x'),y=workspace('y');
+    writeFileSync(join(y,'.env.local'),'UNTRACKED=1');
+    await assert.rejects(run(x,y),/Unexpected dual build source entry/);
+    assert.equal(existsSync(join(x,'.next')),false);
+    const j=workspace('j',fixture+"fs.writeFileSync('untracked.txt','new input');"),k=workspace('k');
+    await assert.rejects(run(j,k),/Unexpected dual build source entry/);
+    assert.equal(existsSync(join(k,'.next')),false);
     const g=workspace('g',fixture+"fs.writeFileSync('input.txt','changed');"),h=workspace('h');
     await assert.rejects(run(g,h),/Dual build source/);
     assert.equal(existsSync(join(h,'.next')),false);
