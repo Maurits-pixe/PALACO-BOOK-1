@@ -41,6 +41,27 @@ test('phase 326 scoped lock paths require an explicit nonempty member',()=>{
   assert.equal(plan('node_modules/@scope/undefined')[0][1],'@scope/undefined');
   assert.equal(plan('node_modules/a/node_modules/@scope/b')[0][1],'@scope/b');
 });
+test('phase 327 staging rejects unsafe tool inventories before filesystem access',()=>{
+  const pin='a'.repeat(64),args=Array(6).fill('not-an-existing-path');
+  const stage=tools=>stageOfflineDependencyEnvironment(args,pin,[],tools,pin,'not-an-absolute-path');
+  let traps=0;
+  const proxy=new Proxy([],{
+    get(){traps++;throw Error('unexpected get');},
+    ownKeys(){traps++;throw Error('unexpected ownKeys');},
+    getOwnPropertyDescriptor(){traps++;throw Error('unexpected descriptor');}
+  });
+  const revoked=Proxy.revocable([],{});revoked.revoke();
+  for(const tools of [proxy,revoked.proxy,null,{},'tools',Array(4),Array(65),Array(1000000)])
+    assert.throws(()=>stage(tools),/Invalid staging toolchain inventory/);
+  assert.equal(traps,0);
+  let getterCalls=0;
+  const accessorRows=Array.from({length:5},()=>Array(6).fill('x'));
+  Object.defineProperty(accessorRows,'0',{get(){getterCalls++;return [];},configurable:true,enumerable:true});
+  assert.throws(()=>stage(accessorRows),/Invalid offline staging entry/);
+  assert.equal(getterCalls,0);
+  for(const count of [5,64])
+    assert.throws(()=>stage(Array.from({length:count},()=>Array(6).fill('x'))),/Invalid staging output parent/);
+});
 test('phase 325 original Git lock, cache, archive and tool measurements produce separate private trees',{skip:process.platform!=='linux'||!['x64','arm64'].includes(process.arch)},()=>{
   const root=mkdtempSync(join(tmpdir(),'palaco-dependency-stage-'));
   try{

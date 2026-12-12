@@ -73,6 +73,10 @@ export function stageOfflineDependencyEnvironment(dependencyInputs,packageReport
   const args=tuple(dependencyInputs,6);
   if(args.some(v=>typeof v!=='string'))throw Error('Invalid dependency staging inputs');
   hex(packageReportPin);hex(toolchainPin);
+  // Match the measured toolchain inventory bounds before reading caller-controlled length.
+  if(types.isProxy(tools)||!Array.isArray(tools)||tools.length<5||tools.length>64)
+    throw Error('Invalid staging toolchain inventory');
+  const toolRows=tuple(tools,tools.length).map(row=>tuple(row,6));
   if(process.platform!=='linux'||typeof outputParent!=='string'||!isAbsolute(outputParent)||outputParent.length>4096||outputParent.includes('\0'))
     throw Error('Invalid staging output parent');
   const st=lstatSync(outputParent,{bigint:true});
@@ -80,7 +84,6 @@ export function stageOfflineDependencyEnvironment(dependencyInputs,packageReport
   const parent=realpathSync(outputParent),repo=realpathSync(args[0]),cache=realpathSync(args[5]);
   const overlap=(a,b)=>a===b||a.startsWith(b+sep)||b.startsWith(a+sep);
   if([repo,cache].some(p=>overlap(parent,p)))throw Error('Staging output overlaps inputs');
-  const toolRows=tuple(tools,tools.length).map(row=>tuple(row,6));
   const measured=verifyMeasuredBuildToolchain(toolRows,toolchainPin);
   const dep=verifyDependencyInventory(...args.slice(0,5));
   const pkg=verifyOfflineDependencyPackages(...args);
