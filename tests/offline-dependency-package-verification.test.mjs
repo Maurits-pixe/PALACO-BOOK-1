@@ -139,3 +139,45 @@ test('phase 314 pinned compressed bytes, deduplication and exact cache inventory
     assert.throws(()=>verifyOfflineDependencyPackages(...fixture({link:true})),/Unsupported offline package entry/);
   }finally{rmSync(root,{recursive:true,force:true});}
 });
+
+test('phase 334 aggregate cache preflight rejects oversized inventory before opening archives',{skip:process.platform!=='linux'},()=>{
+  const root=mkdtempSync(join(tmpdir(),'palaco-cache-budget-')),repo=join(root,'repo'),cache=join(root,'cache');
+  try{
+    mkdirSync(repo);mkdirSync(cache);
+    const git=(...args)=>execFileSync('/usr/bin/git',['-C',repo,...args],{encoding:'utf8',env:{PATH:'/usr/bin:/bin',GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:'/dev/null'}});
+    git('init','-q');
+    const pkg={name:'fixture',version:'1.0.0'},packages={'':pkg},files=[];
+    for(let i=0;i<9;i++){
+      const raw=Buffer.alloc(64,i+1),path='node_modules/p'+i;
+      packages[path]={version:'1.0.0',integrity:'sha512-'+raw.toString('base64'),resolved:'https://example.invalid/p'+i+'.tgz'};
+      const file=join(cache,raw.toString('hex')+'.tgz');files.push(file);
+      // Sparse test fixtures: sizes are real; payload integrity is deliberately
+      // not claimed, since the preflight must reject before any file is opened.
+      writeFileSync(file,Buffer.alloc(0));fs.truncateSync(file,64*1024*1024);
+    }
+    const p=JSON.stringify(pkg),l=JSON.stringify({lockfileVersion:3,packages});
+    writeFileSync(join(repo,'package.json'),p);writeFileSync(join(repo,'package-lock.json'),l);
+    git('add','.');git('-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-qm','fixture');
+    const commit=git('rev-parse','HEAD').trim(),dep=collectDependencyInventory(repo,commit,sha(p),sha(l));
+    const check=()=>verifyOfflineDependencyPackages(repo,commit,sha(p),sha(l),dep.digest,cache);
+    const realOpen=fs.openSync;let archiveOpens=0;
+    fs.openSync=function(path,...args){
+      if(files.includes(path)&&typeof args[0]==='number'&&(args[0]&fs.constants.O_NOFOLLOW)!==0){archiveOpens++;throw Error('unexpected archive open');}
+      return realOpen(path,...args);
+    };
+    syncBuiltinESMExports();
+    try{
+      assert.throws(check,/Package cache aggregate byte budget exceeded/);
+      assert.equal(archiveOpens,0);
+      fs.truncateSync(files[0],64*1024*1024+1);
+      assert.throws(check,/Invalid package archive size or type/);
+      assert.equal(archiveOpens,0);
+      fs.truncateSync(files[0],0);
+      assert.throws(check,/Invalid package archive size or type/);
+      assert.equal(archiveOpens,0);
+      rmSync(files[0]);mkdirSync(files[0]);
+      assert.throws(check,/Invalid package archive size or type/);
+      assert.equal(archiveOpens,0);
+    }finally{fs.openSync=realOpen;syncBuiltinESMExports();}
+  }finally{rmSync(root,{recursive:true,force:true});}
+});

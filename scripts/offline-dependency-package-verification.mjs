@@ -25,9 +25,8 @@ function sri(value){
 // Local continuity evidence is deliberately excluded from the portable report.
 const archiveFields=['dev','ino','size','mtimeNs','ctimeNs','mode','nlink','uid','gid'];
 const sameArchive=(a,b)=>a.isFile()&&b.isFile()&&archiveFields.every(k=>a[k]===b[k]);
-function capture(root,name,budget){
-  const path=join(root,name),st=lstatSync(path,{bigint:true});
-  if(!st.isFile()||st.nlink!==1n||st.size<1n||st.size>BigInt(MAX)||st.size>BigInt(budget))throw Error('Invalid package archive size or type');
+function capture(root,name,st){
+  const path=join(root,name);
   const fd=openSync(path,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
   try{
     const a=fstatSync(fd,{bigint:true});
@@ -89,6 +88,7 @@ export function verifyOfflineDependencyPackages(gitRoot,commit,packagePin,lockPi
         const entry=dir.readSync();
         if(entry===null)break;
         if(!remaining.delete(entry.name))throw Error('Package cache inventory mismatch');
+        if(!entry.isFile())throw Error('Invalid package archive size or type');
       }
       if(remaining.size!==0)throw Error('Package cache inventory mismatch');
     }finally{dir.closeSync();}
@@ -97,13 +97,27 @@ export function verifyOfflineDependencyPackages(gitRoot,commit,packagePin,lockPi
     verifyCacheRoot();
     verifyCacheInventory();
     verifyCacheRoot();
+    // Reject the entire inventory before opening any archive if the total
+    // declared filesystem size exceeds the existing compressed-byte budget.
+    let budget=0n;
+    const preflight=names.map(name=>{
+      const st=lstatSync(join(root,name),{bigint:true});
+      if(!st.isFile()||st.nlink!==1n||st.size<1n||st.size>BigInt(MAX))
+        throw Error('Invalid package archive size or type');
+      budget+=st.size;
+      if(budget>BigInt(TOTAL))throw Error('Package cache aggregate byte budget exceeded');
+      return st;
+    });
+    verifyCacheRoot();
     let total=0;const objects=[],identities=[];
-    for(const name of names){
-      const digest=name.slice(0,-4),[size,hash,observed,identity]=capture(root,name,TOTAL-total);
+    for(let i=0;i<names.length;i++){
+      const name=names[i],digest=name.slice(0,-4);
+      const [size,hash,observed,identity]=capture(root,name,preflight[i]);
       if(observed!==digest)throw Error('Package archive integrity mismatch');
       total+=size;objects.push([digest,size,hash,expected.get(digest)]);identities.push(identity);
     }
     verifyCacheRoot();
+    if(BigInt(total)!==budget)throw Error('Package cache aggregate size changed');
     return {objects,total,identities};
   }
   const a=pass(),b=pass();
