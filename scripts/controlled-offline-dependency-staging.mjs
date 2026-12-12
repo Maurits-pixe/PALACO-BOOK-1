@@ -122,16 +122,30 @@ export function stageOfflineDependencyEnvironment(dependencyInputs,packageReport
   verifyParent();
   const root=mkdtempSync(join(parent,'palaco-dependency-review-')),records=[],locations=[];
   verifyParent();
+  const rootIdentity=lstatSync(root,{bigint:true});
+  if(!rootIdentity.isDirectory()||realpathSync(root)!==root||
+    rootIdentity.uid!==BigInt(process.getuid())||(rootIdentity.mode&0o7777n)!==0o700n)
+    throw Error('Unsafe dependency staging root');
+  function verifyRoot(){
+    verifyParent();
+    const current=lstatSync(root,{bigint:true});
+    if(!current.isDirectory()||realpathSync(root)!==root||
+      parentFields.some(k=>current[k]!==rootIdentity[k]))
+      throw Error('Dependency staging root changed');
+  }
+  verifyRoot();
   for(const [path,name,version,pin,content,install,optional] of plan){
-    verifyParent();
-    const report=stageVerifiedPackageArchive(readArchive(cache,pin,objects.get(pin)[1]),pin,name,version,content,root);
-    verifyParent();
+    verifyRoot();
+    const bytes=readArchive(cache,pin,objects.get(pin)[1]);
+    verifyRoot();
+    const report=stageVerifiedPackageArchive(bytes,pin,name,version,content,root);
+    verifyRoot();
     records.push([path,name,version,pin,content,report.digest,install,optional]);
     locations.push(Object.freeze([path,report.directory]));
   }
   if(verifyOfflineDependencyPackages(...args).digest!==pkg.digest||
     verifyMeasuredBuildToolchain(toolRows,toolchainPin).encoded!==measured.encoded)throw Error('Offline staging inputs changed');
-  verifyParent();
+  verifyRoot();
   const encoded=JSON.stringify([1,dep.commit,dep.digest,pkg.digest,toolchainPin,records,'SEPARATE_PACKAGE_STAGING_ONLY']);
   return Object.freeze({directory:root,locations:Object.freeze(locations),encoded,digest:sha('PALACO-BOOK1-OFFLINE-DEPENDENCY-STAGING-V1\0'+encoded),
     commit:dep.commit,dependencyDigest:dep.digest,packageReportDigest:pkg.digest,toolchainDigest:toolchainPin,

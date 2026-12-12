@@ -198,6 +198,52 @@ test('phase 325 original Git lock, cache, archive and tool measurements produce 
       assert.throws(()=>stageAt(changed),/Staging output parent changed/);
       assert.ok(created);assert.deepEqual(readdirSync(created),[]);
     }finally{fs.mkdtempSync=realMkdtemp;syncBuiltinESMExports();chmodSync(changed,0o700);}
+    // Phase 343: bind the newly created private root, not just its parent.
+    const realOpen=fs.openSync;
+    function rootMutation(kind,diagnostic,expectedPackageRoots){
+      let stagingRoot,packageRoots=0,mutated=false;
+      fs.mkdtempSync=function(prefix,...options){
+        const directory=realMkdtemp(prefix,...options);
+        if(prefix===join(out,'palaco-dependency-review-')){
+          stagingRoot=directory;
+          if(kind==='unsafe-initial-mode')chmodSync(stagingRoot,0o750);
+        }else if(stagingRoot&&prefix===join(stagingRoot,'palaco-package-review-')){
+          packageRoots++;
+          if(kind==='during-extraction')chmodSync(stagingRoot,0o750);
+        }
+        return directory;
+      };
+      fs.openSync=function(file,...options){
+        if(stagingRoot&&!mutated&&file===join(cache,pin+'.tgz')&&
+          typeof options[0]==='number'&&(options[0]&fs.constants.O_NOFOLLOW)!==0){
+          if(kind==='before-extraction')chmodSync(stagingRoot,0o750);
+          if(kind==='replace-root'){
+            fs.renameSync(stagingRoot,stagingRoot+'-original');
+            mkdirSync(stagingRoot,{mode:0o700});
+          }
+          mutated=true;
+        }
+        return realOpen(file,...options);
+      };
+      syncBuiltinESMExports();
+      try{
+        assert.throws(()=>stage(),diagnostic);
+        assert.ok(stagingRoot);
+        assert.equal(packageRoots,expectedPackageRoots);
+        if(expectedPackageRoots===0)assert.deepEqual(readdirSync(stagingRoot),[]);
+      }finally{
+        fs.mkdtempSync=realMkdtemp;fs.openSync=realOpen;syncBuiltinESMExports();
+        if(stagingRoot){
+          rmSync(stagingRoot,{recursive:true,force:true});
+          rmSync(stagingRoot+'-original',{recursive:true,force:true});
+        }
+      }
+    }
+    rootMutation('unsafe-initial-mode',/Unsafe dependency staging root/,0);
+    rootMutation('before-extraction',/Dependency staging root changed/,0);
+    rootMutation('replace-root',/Dependency staging root changed/,0);
+    rootMutation('during-extraction',/Dependency staging root changed/,1);
+    assert.deepEqual(readdirSync(out),[]);
     const a=stage(),b=stage();
     assert.equal(a.digest,b.digest);assert.notEqual(a.directory,b.directory);
     assert.equal(a.packageCount,1);assert.equal(a.installScriptCount,1);
