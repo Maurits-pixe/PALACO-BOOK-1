@@ -5,7 +5,7 @@ import {realpathSync,lstatSync,fstatSync,mkdtempSync,mkdirSync,openSync,closeSyn
 import {join,isAbsolute} from 'node:path';
 import {captureVerifiedPackagePayloads} from './verified-package-archive-contents.mjs';
 const sha=v=>createHash('sha256').update(v).digest('hex');
-const fields=['dev','ino','size','mtimeNs','ctimeNs','mode','nlink'];
+const fields=['dev','ino','size','mtimeNs','ctimeNs','mode','nlink','uid','gid'];
 const same=(a,b)=>fields.every(k=>a[k]===b[k]);
 function syncDir(path){
   const fd=openSync(path,constants.O_RDONLY|constants.O_DIRECTORY|constants.O_NOFOLLOW);
@@ -13,7 +13,7 @@ function syncDir(path){
 }
 function inspectFile(path,row){
   const st=lstatSync(path,{bigint:true});
-  if(!st.isFile()||st.nlink!==1n||st.size!==BigInt(row[2])||(st.mode&0o777n)!==0o600n)
+  if(!st.isFile()||st.nlink!==1n||st.size!==BigInt(row[2])||st.uid!==BigInt(process.getuid())||(st.mode&0o7777n)!==0o600n)
     throw Error('Staged package file type, mode or size mismatch');
   const fd=openSync(path,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
   try{
@@ -27,23 +27,28 @@ function inspectFile(path,row){
     if(readSync(fd,buf,0,1,null)||!same(a,fstatSync(fd,{bigint:true}))||!same(a,lstatSync(path,{bigint:true})))
       throw Error('Staged package file changed');
     if(hash.digest('hex')!==row[3])throw Error('Staged package file digest mismatch');
+    return a;
   }finally{closeSync(fd);}
 }
 function verifyTree(root,expected){
-  const seen=new Set();
+  const seen=new Set(),identities=new Map();
   function walk(dir,prefix){
     const before=lstatSync(dir,{bigint:true});
-    if(!before.isDirectory()||(before.mode&0o777n)!==0o700n)throw Error('Staged package directory mode mismatch');
+    if(!before.isDirectory()||before.uid!==BigInt(process.getuid())||
+      (before.mode&0o7777n)!==0o700n||realpathSync(dir)!==dir)
+      throw Error('Staged package directory mode mismatch');
+    identities.set(prefix?prefix.slice(0,-1):'',before);
     for(const name of readdirSync(dir)){
       const path=prefix+name,row=expected.get(path);
       if(!row||seen.has(path))throw Error('Unexpected staged package entry');
       seen.add(path);const full=join(dir,name);
-      if(row[1]==='DIRECTORY')walk(full,path+'/');else inspectFile(full,row);
+      if(row[1]==='DIRECTORY')walk(full,path+'/');else identities.set(path,inspectFile(full,row));
     }
     if(!same(before,lstatSync(dir,{bigint:true})))throw Error('Staged package directory changed');
   }
   walk(root,'');
   if(seen.size!==expected.size)throw Error('Missing staged package entry');
+  return identities;
 }
 export function stageVerifiedPackageArchive(bytes,compressedPin,name,version,contentsPin,outputParent){
   if(process.platform!=='linux'||typeof outputParent!=='string'||!isAbsolute(outputParent)||outputParent.length>4096||outputParent.includes('\0'))
@@ -79,7 +84,14 @@ export function stageVerifiedPackageArchive(bytes,compressedPin,name,version,con
   }
   for(const row of [...ordered].reverse())if(row[1]==='DIRECTORY')syncDir(join(root,row[0]));
   syncDir(root);syncDir(parent);
-  verifyTree(root,expected);verifyTree(root,expected);
+  // Bind local identities across the two independent content checks without
+  // incorporating machine-specific inode metadata into portable evidence.
+  const first=verifyTree(root,expected),second=verifyTree(root,expected);
+  if(first.size!==second.size)throw Error('Staged package identity changed between passes');
+  for(const [path,identity] of first){
+    if(!second.has(path)||!same(identity,second.get(path)))
+      throw Error('Staged package identity changed between passes');
+  }
   const encoded=JSON.stringify([1,compressedPin,contentsPin,ordered,'PRIVATE_NONEXECUTABLE_STAGING']);
   return Object.freeze({directory:root,encoded,digest:sha('PALACO-BOOK1-PACKAGE-STAGING-V1\0'+encoded),
     compressedDigest:compressedPin,contentsDigest:contentsPin,fileCount:payloads.length,objectCount:ordered.length,

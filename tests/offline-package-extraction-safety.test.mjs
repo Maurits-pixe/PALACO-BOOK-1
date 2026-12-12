@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {gzipSync} from 'node:zlib';
 import {mkdtempSync,mkdirSync,readFileSync,readdirSync,lstatSync,chmodSync,rmSync,symlinkSync} from 'node:fs';
+import fs from 'node:fs';
+import {syncBuiltinESMExports} from 'node:module';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {inspectVerifiedPackageArchive,captureVerifiedPackagePayloads} from '../scripts/verified-package-archive-contents.mjs';
@@ -44,5 +46,47 @@ test('phase 323 verified payload capture and private staging never execute packa
     assert.throws(()=>stageVerifiedPackageArchive(bytes,pin,'fixture','1.0.0',r.digest,shared),/privately controlled/);
     const alias=join(parent,'alias');symlinkSync(a.directory,alias);
     assert.throws(()=>stageVerifiedPackageArchive(bytes,pin,'fixture','1.0.0',r.digest,alias),/privately controlled/);
+  }finally{rmSync(parent,{recursive:true,force:true});}
+});
+
+test('phase 344 staged package identities persist across both content passes',{skip:process.platform!=='linux'},()=>{
+  const parent=mkdtempSync(join(tmpdir(),'palaco-stage-continuity-'));
+  const bytes=archive(entry('package/lib/run.js','export {};')),pin=sha512(bytes);
+  const report=inspectVerifiedPackageArchive(bytes,pin,'fixture','1.0.0');
+  const stage=()=>stageVerifiedPackageArchive(bytes,pin,'fixture','1.0.0',report.digest,parent);
+  const realMkdtemp=fs.mkdtempSync,realReaddir=fs.readdirSync;
+  try{
+    const original=stage();
+    function mutateAtSecondPass(mutate){
+      let root,visits=0;
+      fs.mkdtempSync=function(prefix,...options){
+        const directory=realMkdtemp(prefix,...options);
+        if(prefix===join(parent,'palaco-package-review-'))root=directory;
+        return directory;
+      };
+      fs.readdirSync=function(path,...options){
+        if(path===root&&++visits===2)mutate(join(root,'package/lib/run.js'));
+        return realReaddir(path,...options);
+      };
+      syncBuiltinESMExports();
+      try{
+        assert.throws(stage,/Staged package identity changed between passes/);
+        assert.equal(visits,2);
+        assert.equal(readFileSync(join(root,'package/lib/run.js'),'utf8'),'export {};');
+      }finally{
+        fs.mkdtempSync=realMkdtemp;fs.readdirSync=realReaddir;syncBuiltinESMExports();
+      }
+    }
+    mutateAtSecondPass(file=>{
+      const before=lstatSync(file),old=file+'.original';
+      fs.renameSync(file,old);fs.writeFileSync(file,readFileSync(old),{mode:0o600});rmSync(old);
+      assert.notEqual(lstatSync(file).ino,before.ino);
+    });
+    mutateAtSecondPass(file=>{
+      const before=lstatSync(file);
+      fs.utimesSync(file,before.atime,new Date(before.mtimeMs-10000));
+      assert.notEqual(lstatSync(file).mtimeMs,before.mtimeMs);
+    });
+    assert.equal(stage().digest,original.digest);
   }finally{rmSync(parent,{recursive:true,force:true});}
 });
