@@ -5,7 +5,7 @@ import {types} from 'node:util';
 import {lstatSync,openSync,closeSync,fstatSync,readSync,realpathSync,mkdtempSync,constants} from 'node:fs';
 import {join,isAbsolute,sep} from 'node:path';
 import {verifyDependencyInventory} from './offline-dependency-inventory.mjs';
-import {verifyOfflineDependencyPackages} from './offline-dependency-package-verification.mjs';
+import {verifyOfflineDependencyPackages,validateOfflinePackageSource} from './offline-dependency-package-verification.mjs';
 import {inspectVerifiedPackageArchive} from './verified-package-archive-contents.mjs';
 import {stageVerifiedPackageArchive} from './offline-package-extraction-safety.mjs';
 import {verifyMeasuredBuildToolchain} from './measured-build-toolchain.mjs';
@@ -55,6 +55,7 @@ export function planOfflineDependencyStaging(lockRows,contentPins){
     if(seen.has(path.toLowerCase())||!pins.has(path)||link!==false||typeof install!=='boolean'||typeof optional!=='boolean'||
       typeof version!=='string'||version.length>128||!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(version)||
       typeof integrity!=='string'||!/^sha512-[A-Za-z0-9+/]{86}==$/.test(integrity))throw Error('Unsupported offline staging lock entry');
+    validateOfflinePackageSource(resolved);
     const raw=Buffer.from(integrity.slice(7),'base64');
     if(raw.length!==64||raw.toString('base64')!==integrity.slice(7))throw Error('Noncanonical staging integrity');
     seen.add(path.toLowerCase());rows.push(Object.freeze([path,name,version,raw.toString('hex'),pins.get(path),install,optional]));

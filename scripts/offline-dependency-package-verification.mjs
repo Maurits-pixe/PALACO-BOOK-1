@@ -6,6 +6,16 @@ import {join,isAbsolute} from 'node:path';
 import {verifyDependencyInventory} from './offline-dependency-inventory.mjs';
 const sha=v=>createHash('sha256').update(v).digest('hex');
 const MAX=64*1024*1024,TOTAL=512*1024*1024;
+// Shared source policy: validate the raw spelling before URL normalization.
+export function validateOfflinePackageSource(resolved){
+  if(typeof resolved!=='string'||resolved.length>2048||!resolved.startsWith('https://')||
+    /[\u0000-\u0020\u007f\\]/.test(resolved))throw Error('Unsupported package source');
+  let url;
+  try{url=new URL(resolved);}catch{throw Error('Unsupported package source');}
+  if(url.protocol!=='https:'||!url.hostname||url.username||url.password||
+    resolved.includes('?')||resolved.includes('#')||!url.pathname.endsWith('.tgz'))
+    throw Error('Unsupported package source');
+}
 function sri(value){
   if(typeof value!=='string'||!/^sha512-[A-Za-z0-9+/]{86}==$/.test(value))throw Error('Unsupported package integrity');
   const raw=Buffer.from(value.slice(7),'base64');
@@ -37,8 +47,7 @@ export function verifyOfflineDependencyPackages(gitRoot,commit,packagePin,lockPi
   const rows=JSON.parse(inventory.encoded)[5],expected=new Map();
   for(const [path,version,integrity,resolved,install,optional,link] of rows){
     if(link||!version||typeof resolved!=='string'||!resolved.startsWith('https://'))throw Error('Unsupported offline package entry');
-    const url=new URL(resolved);
-    if(url.protocol!=='https:'||url.username||url.password||url.hash||url.search||!url.pathname.endsWith('.tgz'))throw Error('Unsupported package source');
+    validateOfflinePackageSource(resolved);
     const digest=sri(integrity);
     if(!expected.has(digest))expected.set(digest,[]);
     expected.get(digest).push(path);

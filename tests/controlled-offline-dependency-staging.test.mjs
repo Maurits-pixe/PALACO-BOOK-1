@@ -7,7 +7,7 @@ import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {execFileSync} from 'node:child_process';
 import {collectDependencyInventory} from '../scripts/offline-dependency-inventory.mjs';
-import {verifyOfflineDependencyPackages} from '../scripts/offline-dependency-package-verification.mjs';
+import {verifyOfflineDependencyPackages,validateOfflinePackageSource} from '../scripts/offline-dependency-package-verification.mjs';
 import {inspectVerifiedPackageArchive} from '../scripts/verified-package-archive-contents.mjs';
 import {measureBuildToolchain} from '../scripts/measured-build-toolchain.mjs';
 import {planOfflineDependencyStaging,stageOfflineDependencyEnvironment} from '../scripts/controlled-offline-dependency-staging.mjs';
@@ -84,6 +84,22 @@ test('phase 328 content commitments are bounded and captured before filesystem i
     assert.throws(()=>stage([[path,pin]],bad),/Invalid offline staging pin/);
   }
   assert.throws(()=>stage([[path,pin]]),{code:'ENOENT'});
+});
+test('phase 329 planning and cache verification share strict package source policy',()=>{
+  const integrity='sha512-'+Buffer.alloc(64,7).toString('base64'),pin='a'.repeat(64),path='node_modules/a';
+  const plan=resolved=>planOfflineDependencyStaging([[path,'1.0.0',integrity,resolved,false,false,false,[]]],[[path,pin]]);
+  for(const source of [null,{},'http://example.invalid/a.tgz','https://','https://u:p@example.invalid/a.tgz',
+    'https://example.invalid/a.zip','https://example.invalid/a.tgz?','https://example.invalid/a.tgz#',
+    'https://example.invalid/a.tgz?x=1','https://example.invalid/a.tgz#part',
+    'https://example.invalid/a.tgz\n','https://example.invalid/a.\ttgz','https://example.invalid/a b.tgz',
+    'https://example.invalid\\a.tgz','https://example.invalid/'+ 'a'.repeat(2048)+'.tgz']){
+    assert.throws(()=>validateOfflinePackageSource(source),/Unsupported package source/);
+    assert.throws(()=>plan(source),/Unsupported package source/);
+  }
+  for(const source of ['https://example.invalid/a.tgz','https://registry.npmjs.org/@scope/a/-/a-1.0.0.tgz']){
+    assert.doesNotThrow(()=>validateOfflinePackageSource(source));
+    assert.equal(plan(source)[0][0],path);
+  }
 });
 test('phase 325 original Git lock, cache, archive and tool measurements produce separate private trees',{skip:process.platform!=='linux'||!['x64','arm64'].includes(process.arch)},()=>{
   const root=mkdtempSync(join(tmpdir(),'palaco-dependency-stage-'));
