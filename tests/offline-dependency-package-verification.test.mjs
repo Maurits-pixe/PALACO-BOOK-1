@@ -155,6 +155,10 @@ test('phase 314 pinned compressed bytes, deduplication and exact cache inventory
     for(const resolved of ['https://@example.invalid/a.tgz','https:///example.invalid/a.tgz',
       'https://%65xample.invalid/a.tgz','https://example.invalid:/a.tgz'])
       assert.throws(()=>verifyOfflineDependencyPackages(...fixture({resolved})),/Unsupported package source/);
+    // Phase 341: reject path ambiguity in authentic lock objects as well.
+    for(const resolved of ['https://example.invalid/x/../a.tgz','https://example.invalid/%2e/a.tgz',
+      'https://example.invalid/x%2fa.tgz','https://example.invalid/%252e/a.tgz'])
+      assert.throws(()=>verifyOfflineDependencyPackages(...fixture({resolved})),/Unsupported package source/);
     assert.throws(()=>verifyOfflineDependencyPackages(...fixture({link:true})),/Unsupported offline package entry/);
   }finally{rmSync(root,{recursive:true,force:true});}
 });

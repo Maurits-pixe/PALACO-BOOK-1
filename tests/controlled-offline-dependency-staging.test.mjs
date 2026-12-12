@@ -123,6 +123,25 @@ test('phase 340 raw HTTPS authority must not rely on URL normalization',()=>{
     assert.equal(plan(source)[0][0],path);
   }
 });
+test('phase 341 raw HTTPS archive path segments reject ambiguous normalization',()=>{
+  const integrity='sha512-'+Buffer.alloc(64,7).toString('base64'),pin='a'.repeat(64),path='node_modules/a';
+  const plan=resolved=>planOfflineDependencyStaging([[path,'1.0.0',integrity,resolved,false,false,false,[]]],[[path,pin]]);
+  for(const suffix of [
+    './a.tgz','x/../a.tgz','%2e/a.tgz','x/.%2E/a.tgz','x/%2e%2e/a.tgz',
+    'x//a.tgz','x%2fa.tgz','x%5Ca.tgz','%252e%252e/a.tgz',
+    'a%00.tgz','a%20.tgz','a%7f.tgz','a%3f.tgz','a%23.tgz','a%zz.tgz','a%.tgz','%C0%AFa.tgz'
+  ]){
+    const source='https://example.invalid/'+suffix;
+    assert.throws(()=>validateOfflinePackageSource(source),/Unsupported package source/,source);
+    assert.throws(()=>plan(source),/Unsupported package source/,source);
+  }
+  for(const suffix of ['a.tgz','@scope/a/-/a-1.0.0.tgz','%40scope/a/-/a-1.0.0.tgz',
+    'x/a.b-1.0.tgz','x/a%2eb.tgz']){
+    const source='https://example.invalid/'+suffix;
+    assert.doesNotThrow(()=>validateOfflinePackageSource(source),source);
+    assert.equal(plan(source)[0][0],path);
+  }
+});
 test('phase 325 original Git lock, cache, archive and tool measurements produce separate private trees',{skip:process.platform!=='linux'||!['x64','arm64'].includes(process.arch)},()=>{
   const root=mkdtempSync(join(tmpdir(),'palaco-dependency-stage-'));
   try{

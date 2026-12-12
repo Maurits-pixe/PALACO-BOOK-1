@@ -16,6 +16,15 @@ export function validateOfflinePackageSource(resolved){
   const authority=pathStart===-1?'':resolved.slice(8,pathStart);
   if(!authority||authority.includes('@')||authority.includes('%')||authority.endsWith(':'))
     throw Error('Unsupported package source');
+  // Check literal path segments before the URL parser removes dot segments.
+  // Decode once, rejecting encoded delimiters and residual percent escapes.
+  const rawPath=resolved.slice(pathStart);
+  for(const segment of rawPath.slice(1).split('/')){
+    let decoded;
+    try{decoded=decodeURIComponent(segment);}catch{throw Error('Unsupported package source');}
+    if(!decoded||decoded==='.'||decoded==='..'||/[\u0000-\u0020\u007f\/\\%?#]/.test(decoded))
+      throw Error('Unsupported package source');
+  }
   let url;
   try{url=new URL(resolved);}catch{throw Error('Unsupported package source');}
   if(url.protocol!=='https:'||!url.hostname||url.username||url.password||
