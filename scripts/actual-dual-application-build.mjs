@@ -3,7 +3,7 @@
 // Network isolation must be supplied externally; this runner does not enforce it.
 import {spawn} from 'node:child_process';
 import {createHash} from 'node:crypto';
-import {realpathSync,lstatSync,openSync,closeSync,readSync,fstatSync,constants,existsSync,mkdirSync} from 'node:fs';
+import {realpathSync,lstatSync,openSync,closeSync,readSync,fstatSync,constants,existsSync,mkdirSync,opendirSync} from 'node:fs';
 import {join,isAbsolute,sep} from 'node:path';
 import {verifyApplicationSourceInventory} from './application-source-inventory.mjs';
 import {compareApplicationBuildOutputs} from './reproducible-application-build-review.mjs';
@@ -28,7 +28,42 @@ function checkFile(path,size,digest,mode){
       throw Error('Dual build source changed or digest mismatch');
   }finally{closeSync(fd);}
 }
-function checkSource(dir,inventory){for(const [path,mode,size,digest] of inventory.rows)checkFile(join(dir,path),size,digest,mode);}
+// Reject untracked application inputs, including ignored files, before execution.
+// Git metadata, installed dependencies and generated output are separate trust domains.
+function checkSource(dir,inventory,generated=false){
+  const files=new Set(),dirs=new Set(),reserved=new Set(['.git','node_modules','.next','.palaco-build-home']);
+  for(const [path,mode,size,digest] of inventory.rows){
+    const parts=path.split('/');
+    if(reserved.has(parts[0]))throw Error('Dual build source overlaps reserved workspace root');
+    files.add(path);
+    for(let i=1;i<parts.length;i++)dirs.add(parts.slice(0,i).join('/'));
+    checkFile(join(dir,path),size,digest,mode);
+  }
+  let nodes=0;
+  function walk(directory,prefix){
+    const before=lstatSync(directory,{bigint:true});
+    if(!before.isDirectory()||realpathSync(directory)!==directory)throw Error('Dual build source directory mismatch');
+    const handle=opendirSync(directory);
+    try{
+      for(let entry;(entry=handle.readSync())!==null;){
+        if(++nodes>100000)throw Error('Dual build source enumeration limit');
+        if(!prefix&&reserved.has(entry.name)){
+          const full=join(directory,entry.name);
+          if((entry.name==='.next'||entry.name==='.palaco-build-home')&&!generated)
+            throw Error('Dual build output already exists');
+          if(!lstatSync(full).isDirectory()||realpathSync(full)!==full)throw Error('Dual build reserved directory mismatch');
+          continue;
+        }
+        const path=prefix+entry.name,full=join(directory,entry.name);
+        if(dirs.has(path))walk(full,path+'/');
+        else if(!files.has(path)||!lstatSync(full).isFile())throw Error('Unexpected dual build source entry');
+      }
+    }finally{handle.closeSync();}
+    const after=lstatSync(directory,{bigint:true});
+    if(['dev','ino','mtimeNs','ctimeNs','mode'].some(k=>before[k]!==after[k]))throw Error('Dual build source directory changed');
+  }
+  walk(dir,'');
+}
 export function checkDualBuildWorkspaces(first,second){
   if(process.platform!=='linux')throw Error('Unsupported dual build host');
   const a=root(first),b=root(second),x=lstatSync(a),y=lstatSync(b);
@@ -69,12 +104,12 @@ export async function runDualApplicationBuild(first,second,commit,sourcePin,pack
   const ia=verifyApplicationSourceInventory(a,commit,sourcePin),ib=verifyApplicationSourceInventory(b,commit,sourcePin);
   if(ia.encoded!==ib.encoded)throw Error('Dual build source inventories differ');
   checkSource(a,ia);checkSource(b,ib);
-  await build(a);checkSource(a,ia);checkSource(b,ib);
-  await build(b);checkSource(a,ia);checkSource(b,ib);
+  await build(a);checkSource(a,ia,true);checkSource(b,ib);
+  await build(b);checkSource(a,ia,true);checkSource(b,ib,true);
   const report=compareApplicationBuildOutputs(join(a,'.next'),join(b,'.next'),commit,sourcePin,packageReportPin,toolchainPin);
   const encoded=JSON.stringify([1,commit,sourcePin,packageReportPin,toolchainPin,report.digest,'TWO_LOCAL_NEXT_BUILDS_EXIT_ZERO']);
   return Object.freeze({encoded,digest:sha('PALACO-BOOK1-ACTUAL-DUAL-BUILD-V1\0'+encoded),commit,buildReportDigest:report.digest,
     execution:'TWO_LOCAL_NEXT_BUILDS_EXIT_ZERO',outputComparison:report.reproducibility,
     installedDependencyIdentity:'UNVERIFIED',toolchainUsage:'UNVERIFIED',networkIsolation:'NOT_ENFORCED',
-    untrackedInputClosure:'UNVERIFIED',independentBuilders:'UNVERIFIED',governance:'HOLD',authorization:'DENY',recoveryExecution:'BLOCKED'});
+    workspaceInventory:'TRACKED_SOURCE_AND_RESERVED_ROOTS_ONLY_AT_OBSERVATIONS',untrackedInputClosure:'UNVERIFIED',independentBuilders:'UNVERIFIED',governance:'HOLD',authorization:'DENY',recoveryExecution:'BLOCKED'});
 }
