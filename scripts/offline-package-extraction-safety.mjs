@@ -83,18 +83,49 @@ export function stageVerifiedPackageArchive(bytes,compressedPin,name,version,con
   }
   const ordered=[...expected.values()].sort((a,b)=>a[0]<b[0]?-1:1);
   const root=mkdtempSync(join(parent,'palaco-package-review-'));
+  // Bind the original written objects, not just two later observations.
+  const created=new Map(),stableDirectoryFields=['dev','ino','mode','uid','gid'];
+  function rememberDirectory(path,key){
+    const identity=lstatSync(path,{bigint:true});
+    if(!identity.isDirectory()||identity.uid!==BigInt(process.getuid())||
+      (identity.mode&0o7777n)!==0o700n||realpathSync(path)!==path)
+      throw Error('Unsafe newly created package directory');
+    created.set(key,identity);
+  }
+  rememberDirectory(root,'');
   // Failure leaves a private incomplete staging tree, never published or reused.
   for(const row of ordered){
     const path=join(root,row[0]);
-    if(row[1]==='DIRECTORY'){mkdirSync(path,{mode:0o700});continue;}
+    if(row[1]==='DIRECTORY'){
+      mkdirSync(path,{mode:0o700});rememberDirectory(path,row[0]);continue;
+    }
     const fd=openSync(path,constants.O_WRONLY|constants.O_CREAT|constants.O_EXCL|constants.O_NOFOLLOW,0o600);
-    try{fchmodSync(fd,0o600);writeFileSync(fd,data.get(row[0]));fsyncSync(fd);}finally{closeSync(fd);}
+    try{
+      fchmodSync(fd,0o600);writeFileSync(fd,data.get(row[0]));fsyncSync(fd);
+      const identity=fstatSync(fd,{bigint:true});
+      if(!identity.isFile()||identity.nlink!==1n||identity.uid!==BigInt(process.getuid())||
+        identity.size!==BigInt(row[2])||(identity.mode&0o7777n)!==0o600n||
+        !same(identity,lstatSync(path,{bigint:true}))||realpathSync(path)!==path)
+        throw Error('Newly written package file changed');
+      created.set(row[0],identity);
+    }finally{closeSync(fd);}
   }
   for(const row of [...ordered].reverse())if(row[1]==='DIRECTORY')syncDir(join(root,row[0]));
   syncDir(root);syncDir(parent);
   // Bind local identities across the two independent content checks without
   // incorporating machine-specific inode metadata into portable evidence.
-  const first=verifyTree(root,expected),second=verifyTree(root,expected);
+  const first=verifyTree(root,expected);
+  // Directory timestamps and link counts legitimately change as children
+  // are created; regular file identities must remain unchanged in full.
+  if(created.size!==first.size)throw Error('Staged package creation identity changed');
+  for(const [path,identity] of created){
+    const current=first.get(path);
+    if(!current||(identity.isDirectory()
+      ?!current.isDirectory()||stableDirectoryFields.some(k=>identity[k]!==current[k])
+      :!current.isFile()||!same(identity,current)))
+      throw Error('Staged package creation identity changed');
+  }
+  const second=verifyTree(root,expected);
   if(first.size!==second.size)throw Error('Staged package identity changed between passes');
   for(const [path,identity] of first){
     if(!second.has(path)||!same(identity,second.get(path)))

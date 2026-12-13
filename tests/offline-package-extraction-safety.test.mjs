@@ -186,3 +186,52 @@ test('phase 346 staged tree directory enumeration is bounded and closes handles 
     assert.equal(observe('stable').opens,4);
   }finally{rmSync(parent,{recursive:true,force:true});}
 });
+
+test('phase 347 written package identities bind the first content verification',{skip:process.platform!=='linux'},()=>{
+  const parent=mkdtempSync(join(tmpdir(),'palaco-stage-created-'));
+  const bytes=archive(entry('package/lib/run.js','export {};')),pin=sha512(bytes);
+  const report=inspectVerifiedPackageArchive(bytes,pin,'fixture','1.0.0');
+  const stage=()=>stageVerifiedPackageArchive(bytes,pin,'fixture','1.0.0',report.digest,parent);
+  const realMkdtemp=fs.mkdtempSync,realOpenDir=fs.opendirSync;
+  try{
+    const original=stage();
+    function mutateBeforeFirstPass(mutate){
+      let root,visits=0;
+      const realLstat=fs.lstatSync;
+      fs.mkdtempSync=function(prefix,...options){
+        const directory=realMkdtemp(prefix,...options);
+        if(prefix===join(parent,'palaco-package-review-'))root=directory;
+        return directory;
+      };
+      fs.lstatSync=function(path,...options){
+        if(path===root&&options[0]?.bigint===true&&++visits===2)mutate(root);
+        return realLstat(path,...options);
+      };
+      syncBuiltinESMExports();
+      try{
+        assert.throws(stage,/Staged package creation identity changed/);
+        assert.ok(visits>=2);
+        assert.equal(readFileSync(join(root,'package/lib/run.js'),'utf8'),'export {};');
+      }finally{
+        fs.mkdtempSync=realMkdtemp;fs.lstatSync=realLstat;syncBuiltinESMExports();
+      }
+    }
+    mutateBeforeFirstPass(root=>{
+      const file=join(root,'package/lib/run.js'),old=file+'.original';
+      const identity=lstatSync(file);
+      fs.renameSync(file,old);fs.writeFileSync(file,readFileSync(old),{mode:0o600});rmSync(old);
+      assert.notEqual(lstatSync(file).ino,identity.ino);
+    });
+    mutateBeforeFirstPass(root=>{
+      const file=join(root,'package/lib/run.js'),identity=lstatSync(file);
+      fs.utimesSync(file,identity.atime,new Date(identity.mtimeMs-10000));
+    });
+    mutateBeforeFirstPass(root=>{
+      const dir=join(root,'package/lib'),old=dir+'.original',identity=lstatSync(dir);
+      fs.renameSync(dir,old);mkdirSync(dir,{mode:0o700});
+      fs.renameSync(join(old,'run.js'),join(dir,'run.js'));rmSync(old,{recursive:true});
+      assert.notEqual(lstatSync(dir).ino,identity.ino);
+    });
+    assert.equal(stage().digest,original.digest);
+  }finally{rmSync(parent,{recursive:true,force:true});}
+});
