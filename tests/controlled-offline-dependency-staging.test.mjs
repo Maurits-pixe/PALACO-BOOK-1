@@ -169,7 +169,24 @@ test('phase 325 original Git lock, cache, archive and tool measurements produce 
     });
     const toolPin=measureBuildToolchain(tools).digest;
     const stage=(content=contents.digest)=>stageOfflineDependencyEnvironment(args,report.digest,[[path,content]],tools,toolPin,out);
-    assert.throws(()=>stage('0'.repeat(64)),/Staging content commitment mismatch/);
+    // Phase 353: invalid lock-bound plans must not open toolchain or cache payloads.
+    const realPreflightOpen=fs.openSync;
+    const payloadPaths=new Set([join(cache,pin+'.tgz'),...tools.map(row=>row[1])]);
+    let payloadOpens=0;
+    fs.openSync=function(file,...options){
+      if(payloadPaths.has(file))payloadOpens++;
+      return realPreflightOpen(file,...options);
+    };
+    syncBuiltinESMExports();
+    try{
+      const stageWithPins=pins=>stageOfflineDependencyEnvironment(args,report.digest,pins,tools,toolPin,out);
+      assert.throws(()=>stageWithPins([['node_modules/other',contents.digest]]),/Unsupported offline staging lock entry/);
+      assert.throws(()=>stageWithPins([[path,contents.digest],['node_modules/other',contents.digest]]),/Invalid offline staging inventory/);
+      assert.equal(payloadOpens,0);
+      assert.deepEqual(readdirSync(out),[]);
+      assert.throws(()=>stage('0'.repeat(64)),/Staging content commitment mismatch/);
+      assert.ok(payloadOpens>0);
+    }finally{fs.openSync=realPreflightOpen;syncBuiltinESMExports();}
     assert.equal(readdirSync(out).length,0);
     // Phase 342: aliases and overlapping output roots are rejected before writes.
     const alias=join(root,'out-alias'),ancestor=join(root,'ancestor-alias');

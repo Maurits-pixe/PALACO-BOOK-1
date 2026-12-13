@@ -115,11 +115,13 @@ export function stageOfflineDependencyEnvironment(dependencyInputs,packageReport
       parentFields.some(k=>current[k]!==st[k]))throw Error('Staging output parent changed');
   }
   verifyParent();
-  const measured=verifyMeasuredBuildToolchain(toolRows,toolchainPin);
+  // Reconcile all content commitments against the pinned Git lock before
+  // reading toolchain binaries or compressed package payloads.
   const dep=verifyDependencyInventory(...args.slice(0,5));
+  const plan=planOfflineDependencyStaging(JSON.parse(dep.encoded)[5],capturedPins);
+  const measured=verifyMeasuredBuildToolchain(toolRows,toolchainPin);
   const pkg=verifyOfflineDependencyPackages(...args);
   if(pkg.digest!==packageReportPin)throw Error('Staging package report mismatch');
-  const plan=planOfflineDependencyStaging(JSON.parse(dep.encoded)[5],capturedPins);
   const objects=new Map(JSON.parse(pkg.encoded)[3].map(r=>[r[0],r]));
   let expanded=0;
   // Validate all contents before creating any staging directory.
