@@ -101,9 +101,23 @@ export function stageVerifiedPackageArchive(bytes,compressedPin,name,version,con
     }
     const fd=openSync(path,constants.O_WRONLY|constants.O_CREAT|constants.O_EXCL|constants.O_NOFOLLOW,0o600);
     try{
-      fchmodSync(fd,0o600);writeFileSync(fd,data.get(row[0]));fsyncSync(fd);
+      // Bind the empty, exclusively opened file before modifying its contents.
+      const opened=fstatSync(fd,{bigint:true});
+      if(!opened.isFile()||opened.nlink!==1n||opened.uid!==BigInt(process.getuid())||
+        opened.size!==0n||(opened.mode&0o7177n)!==0n||
+        !same(opened,lstatSync(path,{bigint:true}))||realpathSync(path)!==path)
+        throw Error('Unsafe newly opened package file');
+      const stableFileFields=['dev','ino','uid','gid','nlink'];
+      fchmodSync(fd,0o600);
+      const ready=fstatSync(fd,{bigint:true});
+      if(!ready.isFile()||ready.size!==0n||(ready.mode&0o7777n)!==0o600n||
+        stableFileFields.some(k=>opened[k]!==ready[k])||
+        !same(ready,lstatSync(path,{bigint:true}))||realpathSync(path)!==path)
+        throw Error('Newly opened package file changed before write');
+      writeFileSync(fd,data.get(row[0]));fsyncSync(fd);
       const identity=fstatSync(fd,{bigint:true});
       if(!identity.isFile()||identity.nlink!==1n||identity.uid!==BigInt(process.getuid())||
+        stableFileFields.some(k=>opened[k]!==identity[k])||
         identity.size!==BigInt(row[2])||(identity.mode&0o7777n)!==0o600n||
         !same(identity,lstatSync(path,{bigint:true}))||realpathSync(path)!==path)
         throw Error('Newly written package file changed');

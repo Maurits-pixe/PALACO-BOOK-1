@@ -235,3 +235,59 @@ test('phase 347 written package identities bind the first content verification',
     assert.equal(stage().digest,original.digest);
   }finally{rmSync(parent,{recursive:true,force:true});}
 });
+
+test('phase 348 exclusive empty file identity is checked before payload writes',{skip:process.platform!=='linux'},()=>{
+  const parent=mkdtempSync(join(tmpdir(),'palaco-stage-prewrite-'));
+  const bytes=archive(entry('package/a','payload')),pin=sha512(bytes);
+  const report=inspectVerifiedPackageArchive(bytes,pin,'fixture','1.0.0');
+  const stage=()=>stageVerifiedPackageArchive(bytes,pin,'fixture','1.0.0',report.digest,parent);
+  const realOpen=fs.openSync,realChmod=fs.fchmodSync,realWrite=fs.writeFileSync;
+  try{
+    const original=stage();
+    function mutate(kind,diagnostic){
+      let file,descriptor,alias,writes=0;
+      fs.openSync=function(path,flags,...options){
+        const fd=realOpen(path,flags,...options);
+        if(typeof path==='string'&&path.endsWith('/package/a')&&typeof flags==='number'&&
+          (flags&fs.constants.O_EXCL)!==0){
+          file=path;descriptor=fd;alias=file+'.original';
+          if(kind==='replace'){
+            fs.renameSync(file,alias);
+            const replacement=realOpen(file,fs.constants.O_WRONLY|fs.constants.O_CREAT|fs.constants.O_EXCL,0o600);
+            fs.closeSync(replacement);
+          }
+          if(kind==='hardlink')fs.linkSync(file,alias);
+          if(kind==='nonempty')realWrite(fd,'unexpected');
+        }
+        return fd;
+      };
+      fs.fchmodSync=function(fd,mode){
+        realChmod(fd,mode);
+        if(fd===descriptor&&kind==='after-chmod'){
+          fs.renameSync(file,alias);
+          const replacement=realOpen(file,fs.constants.O_WRONLY|fs.constants.O_CREAT|fs.constants.O_EXCL,0o600);
+          fs.closeSync(replacement);
+        }
+      };
+      fs.writeFileSync=function(target,...options){
+        if(target===descriptor)writes++;
+        return realWrite(target,...options);
+      };
+      syncBuiltinESMExports();
+      try{
+        assert.throws(stage,diagnostic);
+        assert.ok(file);assert.equal(writes,0);
+        assert.equal(lstatSync(file).size,kind==='nonempty'?10:0);
+        if(kind!=='nonempty')assert.equal(lstatSync(alias).size,0);
+      }finally{
+        fs.openSync=realOpen;fs.fchmodSync=realChmod;fs.writeFileSync=realWrite;
+        syncBuiltinESMExports();
+      }
+    }
+    mutate('replace',/Unsafe newly opened package file/);
+    mutate('hardlink',/Unsafe newly opened package file/);
+    mutate('nonempty',/Unsafe newly opened package file/);
+    mutate('after-chmod',/Newly opened package file changed before write/);
+    assert.equal(stage().digest,original.digest);
+  }finally{rmSync(parent,{recursive:true,force:true});}
+});
