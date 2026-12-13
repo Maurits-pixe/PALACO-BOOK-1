@@ -6,11 +6,57 @@ import {tmpdir} from 'node:os';
 import {createRequire} from 'node:module';
 import {spawn,spawnSync} from 'node:child_process';
 import {createServer} from 'node:net';
+import {createServer as createHttpServer} from 'node:http';
 import {once} from 'node:events';
 import {createHash} from 'node:crypto';
+import {performance} from 'node:perf_hooks';
 const require=createRequire(import.meta.url);
 const sha=b=>createHash('sha256').update(b).digest('hex');
 // Test-only application. No production data, credentials or public listener.
+// A DevTools port file can appear before Chrome serves its target inventory.
+// Retry read-only discovery within a single monotonic deadline; never replay UI writes.
+async function discoverBrowserTarget(profile,browser,readError,budget=15000){
+  const deadline=performance.now()+budget,portFile=join(profile,'DevToolsActivePort');
+  let lastError;
+  while(performance.now()<deadline){
+    const failure=readError();
+    if(failure)throw failure;
+    if(browser.exitCode!==null||browser.signalCode!==null)throw Error('Browser exited during discovery');
+    try{
+      const lines=readFileSync(portFile,'utf8').split('\n'),raw=lines[0];
+      if(!/^[1-9][0-9]{0,4}$/.test(raw))throw Error('DevTools port not ready');
+      const port=Number(raw);
+      if(port>65535)throw Error('DevTools port out of range');
+      const remaining=Math.floor(deadline-performance.now());
+      if(remaining<=0)break;
+      const response=await fetch('http://127.0.0.1:'+port+'/json/list',{
+        signal:AbortSignal.timeout(Math.min(2000,remaining)),redirect:'error'
+      });
+      if(response.status!==200){await response.body?.cancel();throw Error('DevTools HTTP '+response.status);}
+      const chunks=[];let total=0;
+      for await(const chunk of response.body){
+        total+=chunk.length;
+        if(total>65536)throw Error('DevTools discovery response budget');
+        chunks.push(Buffer.from(chunk));
+      }
+      const targets=JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      if(!Array.isArray(targets))throw Error('Invalid DevTools target inventory');
+      const target=targets.find(t=>t?.type==='page'&&t.url==='about:blank');
+      if(!target)throw Error('Browser page target not ready');
+      const endpoint=new URL(target.webSocketDebuggerUrl);
+      if(endpoint.protocol!=='ws:'||endpoint.hostname!=='127.0.0.1'||
+        Number(endpoint.port)!==port||endpoint.username||endpoint.password||
+        !endpoint.pathname.startsWith('/devtools/page/')||endpoint.search||endpoint.hash)
+        throw Error('Invalid local DevTools endpoint');
+      if(performance.now()>=deadline)break;
+      return endpoint;
+    }catch(error){lastError=error;}
+    const remaining=deadline-performance.now();
+    if(remaining>0)await new Promise(r=>setTimeout(r,Math.min(100,remaining)));
+  }
+  throw Error('Browser DevTools readiness deadline',{cause:lastError});
+}
+
 test('phase 328.5 actual Next API SQLite transaction rollback and restart persistence',{skip:process.platform!=='linux',timeout:80000},async()=>{
   const base=mkdtempSync(join(realpathSync(tmpdir()),'palaco-api-db-'));
   let child=null;
@@ -110,20 +156,7 @@ test('phase 328.5 actual Next API SQLite transaction rollback and restart persis
       let ws;
       const delay=()=>new Promise(r=>setTimeout(r,100));
       try{
-        const deadline=Date.now()+15000;
-        const portFile=join(profile,'DevToolsActivePort');
-        while(!existsSync(portFile)&&Date.now()<deadline){
-          if(browserError)throw browserError;
-          if(browser.exitCode!==null||browser.signalCode!==null)throw Error('Browser exited');
-          await delay();
-        }
-        const port=Number(readFileSync(portFile,'utf8').split('\n')[0]);
-        assert.ok(Number.isInteger(port)&&port>0&&port<=65535);
-        const targets=await (await fetch('http://127.0.0.1:'+port+'/json/list',{signal:AbortSignal.timeout(2000),redirect:'error'})).json();
-        const target=targets.find(t=>t.type==='page'&&t.url==='about:blank');
-        assert.ok(target);
-        const endpoint=new URL(target.webSocketDebuggerUrl);
-        assert.equal(endpoint.protocol,'ws:');assert.equal(endpoint.hostname,'127.0.0.1');assert.equal(Number(endpoint.port),port);
+        const endpoint=await discoverBrowserTarget(profile,browser,()=>browserError);
         ws=new WebSocket(endpoint);
         await new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('CDP connection timeout')),2000);ws.addEventListener('open',()=>{clearTimeout(timer);resolve();},{once:true});ws.addEventListener('error',()=>{clearTimeout(timer);reject(Error('CDP connection failed'));},{once:true});});
         let id=0;
@@ -194,4 +227,35 @@ test('phase 328.5 actual Next API SQLite transaction rollback and restart persis
     }finally{db.close();}
     console.log(JSON.stringify({diagnostic:'ACTUAL_NEXT_SQLITE_API_RESTART',digest:sha(JSON.stringify([1,expected.rows,expected.receipts])),commit:'PASS',rollback:'PASS',duplicate:'PASS',restart:'PASS',integrity:'PASS',rejectedInputs:rejected.length+2,rejectedDatabaseBytes:'UNCHANGED',uiDelivery:'HTML_AND_SCRIPT_HTTP_TEST',browserInteraction:browserVerified?'DOM_CLICK_PASS':'NOT_TESTED',networkIsolation:'NOT_ENFORCED',authorization:'DENY'}));
   }finally{await stop();rmSync(base,{recursive:true,force:true});}
+});
+
+test('phase 354 DevTools discovery tolerates a published port before target readiness',{timeout:10000},async()=>{
+  const profile=mkdtempSync(join(realpathSync(tmpdir()),'palaco-devtools-ready-'));
+  const browser={exitCode:null,signalCode:null};
+  let requests=0;
+  const server=createHttpServer((req,res)=>{
+    requests++;
+    if(requests===1){req.socket.destroy();return;}
+    res.setHeader('Content-Type','application/json');
+    if(requests===2){res.statusCode=503;res.end('{}');return;}
+    if(requests===3){res.end('[]');return;}
+    res.end(JSON.stringify([{type:'page',url:'about:blank',
+      webSocketDebuggerUrl:'ws://127.0.0.1:'+server.address().port+'/devtools/page/fixture'}]));
+  });
+  try{
+    server.listen(0,'127.0.0.1');await once(server,'listening');
+    writeFileSync(join(profile,'DevToolsActivePort'),String(server.address().port)+'\n/devtools/browser/fixture\n');
+    const endpoint=await discoverBrowserTarget(profile,browser,()=>null,5000);
+    assert.equal(endpoint.pathname,'/devtools/page/fixture');assert.equal(requests,4);
+    browser.exitCode=1;
+    await assert.rejects(discoverBrowserTarget(profile,browser,()=>null,1000),/Browser exited during discovery/);
+    browser.exitCode=null;
+    rmSync(join(profile,'DevToolsActivePort'));
+    await assert.rejects(discoverBrowserTarget(profile,browser,()=>null,200),/Browser DevTools readiness deadline/);
+    assert.equal(requests,4);
+  }finally{
+    server.closeAllConnections();
+    await new Promise(resolve=>server.close(resolve));
+    rmSync(profile,{recursive:true,force:true});
+  }
 });
