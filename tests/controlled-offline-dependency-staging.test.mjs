@@ -250,6 +250,59 @@ test('phase 325 original Git lock, cache, archive and tool measurements produce 
     rootMutation('replace-root',/Dependency staging root changed/,0);
     rootMutation('during-extraction',/Package staging write ancestor changed/,1);
     assert.deepEqual(readdirSync(out),[]);
+    // Phase 352: exercise the exact archive read after staging root creation.
+    // The test forces real partial reads and a late metadata change.
+    const archivePath=join(cache,pin+'.tgz'),realRead=fs.readSync,realFstat=fs.fstatSync,realClose=fs.closeSync;
+    const archiveMode=fs.lstatSync(archivePath).mode&0o777;
+    function observeArchiveRead(kind){
+      let stagingRoot,descriptor,stats=0,reads=0,closes=0,changed=false;
+      fs.mkdtempSync=function(prefix,...options){
+        const directory=realMkdtemp(prefix,...options);
+        if(prefix===join(out,'palaco-dependency-review-'))stagingRoot=directory;
+        return directory;
+      };
+      fs.openSync=function(file,...options){
+        const fd=realOpen(file,...options);
+        if(stagingRoot&&file===archivePath&&descriptor===undefined&&closes===0)descriptor=fd;
+        return fd;
+      };
+      fs.fstatSync=function(fd,...options){
+        if(fd===descriptor)stats++;
+        return realFstat(fd,...options);
+      };
+      fs.readSync=function(fd,buffer,offset,length,position){
+        if(fd!==descriptor)return realRead(fd,buffer,offset,length,position);
+        reads++;assert.ok(length<=65536);
+        const got=realRead(fd,buffer,offset,Math.min(length,7),position);
+        if(got===0&&kind==='mode'){
+          chmodSync(archivePath,archiveMode^0o100);changed=true;
+        }
+        return got;
+      };
+      fs.closeSync=function(fd){
+        if(fd===descriptor){closes++;descriptor=undefined;}
+        return realClose(fd);
+      };
+      syncBuiltinESMExports();
+      try{
+        if(kind==='mode'){
+          assert.throws(()=>stage(),/Staging archive changed/);
+          assert.equal(changed,true);
+          assert.deepEqual(readdirSync(stagingRoot),[]);
+        }else{
+          const result=stage();
+          assert.equal(readFileSync(join(result.locations[0][1],'package/index.js'),'utf8'),'export {};');
+        }
+        assert.equal(stats,2);assert.equal(closes,1);assert.ok(reads>2);
+      }finally{
+        fs.mkdtempSync=realMkdtemp;fs.openSync=realOpen;fs.readSync=realRead;
+        fs.fstatSync=realFstat;fs.closeSync=realClose;syncBuiltinESMExports();
+        chmodSync(archivePath,archiveMode);
+        if(stagingRoot)rmSync(stagingRoot,{recursive:true,force:true});
+      }
+    }
+    observeArchiveRead('partial');observeArchiveRead('mode');
+    assert.deepEqual(readdirSync(out),[]);
     const a=stage(),b=stage();
     assert.equal(a.digest,b.digest);assert.notEqual(a.directory,b.directory);
     assert.equal(a.packageCount,1);assert.equal(a.installScriptCount,1);

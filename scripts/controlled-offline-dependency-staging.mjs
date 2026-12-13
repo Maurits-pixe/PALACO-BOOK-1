@@ -63,18 +63,29 @@ export function planOfflineDependencyStaging(lockRows,contentPins){
   return Object.freeze(rows.sort((a,b)=>a[0]<b[0]?-1:1));
 }
 function readArchive(cache,pin,size){
+  if(!Number.isSafeInteger(size)||size<1||size>64*1024*1024)
+    throw Error('Invalid staging archive file');
   const path=join(cache,pin+'.tgz'),st=lstatSync(path,{bigint:true});
-  if(!Number.isSafeInteger(size)||size<1||size>64*1024*1024||!st.isFile()||st.nlink!==1n||st.size!==BigInt(size))
+  if(!st.isFile()||st.nlink!==1n||st.size!==BigInt(size))
     throw Error('Invalid staging archive file');
   const fd=openSync(path,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
-  const fields=['dev','ino','size','mtimeNs','ctimeNs','mode','nlink'];
+  const fields=['dev','ino','size','mtimeNs','ctimeNs','mode','nlink','uid','gid'];
+  const same=(a,b)=>a.isFile()&&b.isFile()&&fields.every(k=>a[k]===b[k]);
   try{
-    const a=fstatSync(fd,{bigint:true}),buf=Buffer.alloc(size);let n=0;
-    if(fields.some(k=>a[k]!==st[k]))throw Error('Staging archive changed');
-    while(n<size){const got=readSync(fd,buf,n,size-n,null);if(!got)throw Error('Staging archive truncated');n+=got;}
-    if(readSync(fd,Buffer.alloc(1),0,1,null)||fields.some(k=>a[k]!==fstatSync(fd,{bigint:true})[k]||a[k]!==lstatSync(path,{bigint:true})[k]))
-      throw Error('Staging archive changed');
-    if(createHash('sha512').update(buf).digest('hex')!==pin)throw Error('Staging archive digest mismatch');
+    const a=fstatSync(fd,{bigint:true});
+    if(!same(a,st))throw Error('Staging archive changed');
+    const buf=Buffer.alloc(size),hash=createHash('sha512');let n=0;
+    while(n<size){
+      const got=readSync(fd,buf,n,Math.min(65536,size-n),null);
+      if(!got)throw Error('Staging archive truncated');
+      hash.update(buf.subarray(n,n+got));n+=got;
+    }
+    if(readSync(fd,Buffer.alloc(1),0,1,null))throw Error('Staging archive changed');
+    // Compare complete observations, rather than a different stat call for
+    // every field. Include ownership without changing portable evidence.
+    const finalDescriptor=fstatSync(fd,{bigint:true}),finalName=lstatSync(path,{bigint:true});
+    if(!same(a,finalDescriptor)||!same(a,finalName))throw Error('Staging archive changed');
+    if(hash.digest('hex')!==pin)throw Error('Staging archive digest mismatch');
     return buf;
   }finally{closeSync(fd);}
 }
