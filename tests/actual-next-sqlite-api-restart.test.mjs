@@ -13,6 +13,17 @@ import {performance} from 'node:perf_hooks';
 const require=createRequire(import.meta.url);
 const sha=b=>createHash('sha256').update(b).digest('hex');
 // Test-only application. No production data, credentials or public listener.
+// Bound decoded bytes during consumption, not after arrayBuffer()/text().
+async function readBoundedResponse(response,limit,label){
+  if(!Number.isSafeInteger(limit)||limit<0)throw Error('Invalid response budget');
+  if(!response.body)return Buffer.alloc(0);
+  const chunks=[];let total=0;
+  for await(const chunk of response.body){
+    if(chunk.byteLength>limit-total)throw Error(label+' response budget');
+    total+=chunk.byteLength;chunks.push(Buffer.from(chunk));
+  }
+  return Buffer.concat(chunks,total);
+}
 // A DevTools port file can appear before Chrome serves its target inventory.
 // Retry read-only discovery within a single monotonic deadline; never replay UI writes.
 async function discoverBrowserTarget(profile,browser,readError,budget=15000){
@@ -33,13 +44,7 @@ async function discoverBrowserTarget(profile,browser,readError,budget=15000){
         signal:AbortSignal.timeout(Math.min(2000,remaining)),redirect:'error'
       });
       if(response.status!==200){await response.body?.cancel();throw Error('DevTools HTTP '+response.status);}
-      const chunks=[];let total=0;
-      for await(const chunk of response.body){
-        total+=chunk.length;
-        if(total>65536)throw Error('DevTools discovery response budget');
-        chunks.push(Buffer.from(chunk));
-      }
-      const targets=JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      const targets=JSON.parse((await readBoundedResponse(response,65536,'DevTools discovery')).toString('utf8'));
       if(!Array.isArray(targets))throw Error('Invalid DevTools target inventory');
       const target=targets.find(t=>t?.type==='page'&&t.url==='about:blank');
       if(!target)throw Error('Browser page target not ready');
@@ -110,9 +115,7 @@ test('phase 328.5 actual Next API SQLite transaction rollback and restart persis
       const url='http://127.0.0.1:'+port+'/api/demo';
       async function request(method='GET',body,contentType='application/json'){
         const res=await fetch(url,{method,headers:{'Content-Type':contentType},body:body===undefined?undefined:JSON.stringify(body),redirect:'error',signal:AbortSignal.timeout(2000)});
-        const chunks=[];let total=0;
-        for await(const b of res.body){total+=b.length;if(total>65536)throw Error('API response budget');chunks.push(Buffer.from(b));}
-        const raw=Buffer.concat(chunks).toString('utf8');
+        const raw=(await readBoundedResponse(res,65536,'API')).toString('utf8');
         return {status:res.status,data:raw?JSON.parse(raw):null};
       }
       const deadline=Date.now()+8000;
@@ -129,8 +132,8 @@ test('phase 328.5 actual Next API SQLite transaction rollback and restart persis
     const page=await fetch(first.origin+'/',{redirect:'error',signal:AbortSignal.timeout(2000)});
     assert.equal(page.status,200);
     assert.match(page.headers.get('content-type'),/^text\/html\b/);
-    const markup=await page.text();
-    assert.ok(Buffer.byteLength(markup)<=2*1024*1024);
+    const markupBytes=await readBoundedResponse(page,2*1024*1024,'Fixture HTML');
+    const markup=markupBytes.toString('utf8');
     assert.match(markup,/<button[^>]*id="save-demo"[^>]*>Save demonstration<\/button>/);
     assert.match(markup,/<output[^>]*id="demo-status"[^>]*>READY<\/output>/);
     const scripts=[...markup.matchAll(/<script[^>]+src="(\/_next\/static\/[^"]+\.js)"[^>]*>/g)].map(m=>m[1]);
@@ -141,8 +144,8 @@ test('phase 328.5 actual Next API SQLite transaction rollback and restart persis
       assert.ok(!src.split('/').includes('..'));
       const asset=await fetch(first.origin+src,{redirect:'error',signal:AbortSignal.timeout(2000)});
       assert.equal(asset.status,200);assert.match(asset.headers.get('content-type'),/javascript/);
-      const bytes=Buffer.from(await asset.arrayBuffer());scriptBytes+=bytes.length;
-      assert.ok(scriptBytes<=8*1024*1024);
+      const bytes=await readBoundedResponse(asset,8*1024*1024-scriptBytes,'Fixture script aggregate');
+      scriptBytes+=bytes.length;
     }
     console.log(JSON.stringify({diagnostic:'ACTUAL_NEXT_FIXTURE_UI_DELIVERY',htmlDigest:sha(markup),scriptCount:new Set(scripts).size,scriptBytes,interaction:'NOT_EXECUTED_IN_BROWSER',authorization:'DENY'}));
     // Real browser, using Node 22 WebSocket and Chrome DevTools Protocol.
@@ -258,4 +261,31 @@ test('phase 354 DevTools discovery tolerates a published port before target read
     await new Promise(resolve=>server.close(resolve));
     rmSync(profile,{recursive:true,force:true});
   }
+});
+
+test('phase 355 fixture responses enforce decoded-byte budgets while streaming',async()=>{
+  function fixture(parts){
+    let delivered=0,cancelled=false;
+    const body=new ReadableStream({
+      pull(controller){
+        if(delivered===parts.length){controller.close();return;}
+        controller.enqueue(Uint8Array.from(parts[delivered++]));
+      },
+      cancel(){cancelled=true;}
+    },{highWaterMark:0});
+    return {response:new Response(body),state:()=>({delivered,cancelled})};
+  }
+  const exact=fixture([[1,2],[3,4]]);
+  assert.deepEqual(await readBoundedResponse(exact.response,4,'Fixture'),Buffer.from([1,2,3,4]));
+  assert.deepEqual(exact.state(),{delivered:2,cancelled:false});
+  const oversized=fixture([[1,2],[3,4,5],[6],[7]]);
+  await assert.rejects(readBoundedResponse(oversized.response,4,'Fixture'),/Fixture response budget/);
+  assert.deepEqual(oversized.state(),{delivered:2,cancelled:true});
+  const exhausted=fixture([[1],[2]]);
+  await assert.rejects(readBoundedResponse(exhausted.response,0,'Fixture script aggregate'),/Fixture script aggregate response budget/);
+  assert.deepEqual(exhausted.state(),{delivered:1,cancelled:true});
+  assert.deepEqual(await readBoundedResponse(new Response(null),0,'Empty'),Buffer.alloc(0));
+  await assert.rejects(readBoundedResponse(new Response(null),-1,'Invalid'),/Invalid response budget/);
+  const unicode=new Response('é');
+  await assert.rejects(readBoundedResponse(unicode,1,'UTF-8'),/UTF-8 response budget/);
 });
