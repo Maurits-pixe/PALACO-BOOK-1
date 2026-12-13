@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtempSync,mkdirSync,writeFileSync,realpathSync,symlinkSync,rmSync} from 'node:fs';
+import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,realpathSync,symlinkSync,rmSync} from 'node:fs';
 import {join,dirname} from 'node:path';
 import {tmpdir} from 'node:os';
 import {createRequire} from 'node:module';
@@ -11,7 +11,7 @@ import {createHash} from 'node:crypto';
 const require=createRequire(import.meta.url);
 const sha=b=>createHash('sha256').update(b).digest('hex');
 // Test-only application. No production data, credentials or public listener.
-test('phase 328.2 actual Next API SQLite transaction rollback and restart persistence',{skip:process.platform!=='linux',timeout:80000},async()=>{
+test('phase 328.3 actual Next API SQLite transaction rollback and restart persistence',{skip:process.platform!=='linux',timeout:80000},async()=>{
   const base=mkdtempSync(join(realpathSync(tmpdir()),'palaco-api-db-'));
   let child=null;
   const env={PATH:'/usr/bin:/bin',HOME:base,CI:'true',NEXT_TELEMETRY_DISABLED:'1',NODE_ENV:'production',TZ:'UTC',LANG:'C.UTF-8'};
@@ -36,11 +36,12 @@ test('phase 328.2 actual Next API SQLite transaction rollback and restart persis
       "import {join} from 'node:path';",
       "export default function handler(req,res){",
       " if(!['GET','POST'].includes(req.method))return res.status(405).end();",
+      " if(req.method==='POST'){const b=req.body;if(req.headers['content-type']!=='application/json'||!b||typeof b!=='object'||Array.isArray(b)||Object.keys(b).sort().join(',')!=='id,invalid'||!Object.hasOwn(b,'id')||!Object.hasOwn(b,'invalid')||!['DEMO-001','DEMO-002'].includes(b.id)||typeof b.invalid!=='boolean')return res.status(400).end();}",
       " const db=new Database(join(process.cwd(),'fixture.sqlite'));",
       " try{db.pragma('foreign_keys = ON');db.pragma('synchronous = FULL');",
       " db.exec('CREATE TABLE IF NOT EXISTS demo(id TEXT PRIMARY KEY NOT NULL,value TEXT NOT NULL); CREATE TABLE IF NOT EXISTS receipt(id TEXT PRIMARY KEY NOT NULL,demo_id TEXT NOT NULL REFERENCES demo(id))');",
       " if(req.method==='GET')return res.status(200).json({rows:db.prepare('SELECT * FROM demo ORDER BY id').all(),receipts:db.prepare('SELECT * FROM receipt ORDER BY id').all()});",
-      " const b=req.body;if(!b||!['DEMO-001','DEMO-002'].includes(b.id)||typeof b.invalid!=='boolean')return res.status(400).end();",
+      " const b=req.body;",
       " try{db.transaction(()=>{db.prepare('INSERT INTO demo VALUES (?,?)').run(b.id,'PALACO FIXTURE');db.prepare('INSERT INTO receipt VALUES (?,?)').run('R-'+b.id,b.invalid?'MISSING':b.id)})();}",
       " catch(e){if(String(e.code).startsWith('SQLITE_CONSTRAINT'))return res.status(409).json({committed:false});throw e;}",
       " return res.status(201).json({committed:true});",
@@ -55,8 +56,8 @@ test('phase 328.2 actual Next API SQLite transaction rollback and restart persis
       let failure=null,bytes=0;child.on('error',e=>{failure=e;});
       for(const stream of [child.stdout,child.stderr])stream.on('data',b=>{bytes+=b.length;if(bytes>1024*1024){failure=Error('Runtime log budget');try{process.kill(-child.pid,'SIGKILL');}catch{}}});
       const url='http://127.0.0.1:'+port+'/api/demo';
-      async function request(method='GET',body){
-        const res=await fetch(url,{method,headers:{'Content-Type':'application/json'},body:body===undefined?undefined:JSON.stringify(body),redirect:'error',signal:AbortSignal.timeout(2000)});
+      async function request(method='GET',body,contentType='application/json'){
+        const res=await fetch(url,{method,headers:{'Content-Type':contentType},body:body===undefined?undefined:JSON.stringify(body),redirect:'error',signal:AbortSignal.timeout(2000)});
         const chunks=[];let total=0;
         for await(const b of res.body){total+=b.length;if(total>65536)throw Error('API response budget');chunks.push(Buffer.from(b));}
         const raw=Buffer.concat(chunks).toString('utf8');
@@ -78,6 +79,17 @@ test('phase 328.2 actual Next API SQLite transaction rollback and restart persis
     assert.deepEqual(await first('POST',{id:'DEMO-001',invalid:false}),{status:409,data:{committed:false}});
     const expected={rows:[{id:'DEMO-001',value:'PALACO FIXTURE'}],receipts:[{id:'R-DEMO-001',demo_id:'DEMO-001'}]};
     assert.deepEqual(await first(),{status:200,data:expected});
+    const databasePath=join(base,'fixture.sqlite');
+    const beforeRejected=sha(readFileSync(databasePath));
+    const rejected=[null,[],{},'DEMO-002',{id:'DEMO-002'},{id:'DEMO-003',invalid:false},{id:'DEMO-002',invalid:'false'},{id:'DEMO-002',invalid:false,extra:true}];
+    for(const input of rejected){
+      assert.deepEqual(await first('POST',input),{status:400,data:null});
+      assert.equal(sha(readFileSync(databasePath)),beforeRejected,'Rejected input changed database bytes');
+    }
+    assert.deepEqual(await first('POST',{id:'DEMO-002',invalid:false},'text/plain'),{status:400,data:null});
+    assert.deepEqual(await first('DELETE'),{status:405,data:null});
+    assert.equal(sha(readFileSync(databasePath)),beforeRejected,'Rejected method or media type changed database bytes');
+    assert.deepEqual(await first(),{status:200,data:expected});
     await stop();
     const second=await start();
     assert.deepEqual(await second(),{status:200,data:expected});
@@ -90,6 +102,6 @@ test('phase 328.2 actual Next API SQLite transaction rollback and restart persis
       assert.deepEqual(db.prepare('SELECT * FROM demo ORDER BY id').all(),expected.rows);
       assert.deepEqual(db.prepare('SELECT * FROM receipt ORDER BY id').all(),expected.receipts);
     }finally{db.close();}
-    console.log(JSON.stringify({diagnostic:'ACTUAL_NEXT_SQLITE_API_RESTART',digest:sha(JSON.stringify([1,expected.rows,expected.receipts])),commit:'PASS',rollback:'PASS',duplicate:'PASS',restart:'PASS',integrity:'PASS',browserInteraction:'NOT_TESTED',networkIsolation:'NOT_ENFORCED',authorization:'DENY'}));
+    console.log(JSON.stringify({diagnostic:'ACTUAL_NEXT_SQLITE_API_RESTART',digest:sha(JSON.stringify([1,expected.rows,expected.receipts])),commit:'PASS',rollback:'PASS',duplicate:'PASS',restart:'PASS',integrity:'PASS',rejectedInputs:rejected.length+2,rejectedDatabaseBytes:'UNCHANGED',browserInteraction:'NOT_TESTED',networkIsolation:'NOT_ENFORCED',authorization:'DENY'}));
   }finally{await stop();rmSync(base,{recursive:true,force:true});}
 });
