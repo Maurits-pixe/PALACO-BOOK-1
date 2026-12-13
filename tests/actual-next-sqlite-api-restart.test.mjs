@@ -1,0 +1,95 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtempSync,mkdirSync,writeFileSync,realpathSync,symlinkSync,rmSync} from 'node:fs';
+import {join,dirname} from 'node:path';
+import {tmpdir} from 'node:os';
+import {createRequire} from 'node:module';
+import {spawn,spawnSync} from 'node:child_process';
+import {createServer} from 'node:net';
+import {once} from 'node:events';
+import {createHash} from 'node:crypto';
+const require=createRequire(import.meta.url);
+const sha=b=>createHash('sha256').update(b).digest('hex');
+// Test-only application. No production data, credentials or public listener.
+test('phase 328.2 actual Next API SQLite transaction rollback and restart persistence',{skip:process.platform!=='linux',timeout:80000},async()=>{
+  const base=mkdtempSync(join(realpathSync(tmpdir()),'palaco-api-db-'));
+  let child=null;
+  const env={PATH:'/usr/bin:/bin',HOME:base,CI:'true',NEXT_TELEMETRY_DISABLED:'1',NODE_ENV:'production',TZ:'UTC',LANG:'C.UTF-8'};
+  async function stop(){
+    if(!child)return;
+    const c=child;child=null;
+    if(c.exitCode!==null||c.signalCode!==null)return;
+    const closed=once(c,'close');
+    try{process.kill(-c.pid,'SIGKILL');}catch(e){if(e.code!=='ESRCH')throw e;}
+    await closed;
+  }
+  try{
+    const modules=dirname(dirname(realpathSync(require.resolve('next/package.json'))));
+    const cli=join(modules,'next/dist/bin/next');
+    symlinkSync(modules,join(base,'node_modules'),'dir');
+    mkdirSync(join(base,'pages/api'),{recursive:true});
+    writeFileSync(join(base,'package.json'),JSON.stringify({name:'palaco-api-fixture',version:'1.0.0',private:true}));
+    writeFileSync(join(base,'next.config.js'),"module.exports={experimental:{cpus:1},eslint:{ignoreDuringBuilds:true},serverExternalPackages:['better-sqlite3']};");
+    writeFileSync(join(base,'pages/index.js'),"export default function Home(){return <main>PALACO DATABASE DEMO</main>}");
+    writeFileSync(join(base,'pages/api/demo.js'),[
+      "import Database from 'better-sqlite3';",
+      "import {join} from 'node:path';",
+      "export default function handler(req,res){",
+      " if(!['GET','POST'].includes(req.method))return res.status(405).end();",
+      " const db=new Database(join(process.cwd(),'fixture.sqlite'));",
+      " try{db.pragma('foreign_keys = ON');db.pragma('synchronous = FULL');",
+      " db.exec('CREATE TABLE IF NOT EXISTS demo(id TEXT PRIMARY KEY NOT NULL,value TEXT NOT NULL); CREATE TABLE IF NOT EXISTS receipt(id TEXT PRIMARY KEY NOT NULL,demo_id TEXT NOT NULL REFERENCES demo(id))');",
+      " if(req.method==='GET')return res.status(200).json({rows:db.prepare('SELECT * FROM demo ORDER BY id').all(),receipts:db.prepare('SELECT * FROM receipt ORDER BY id').all()});",
+      " const b=req.body;if(!b||!['DEMO-001','DEMO-002'].includes(b.id)||typeof b.invalid!=='boolean')return res.status(400).end();",
+      " try{db.transaction(()=>{db.prepare('INSERT INTO demo VALUES (?,?)').run(b.id,'PALACO FIXTURE');db.prepare('INSERT INTO receipt VALUES (?,?)').run('R-'+b.id,b.invalid?'MISSING':b.id)})();}",
+      " catch(e){if(String(e.code).startsWith('SQLITE_CONSTRAINT'))return res.status(409).json({committed:false});throw e;}",
+      " return res.status(201).json({committed:true});",
+      " }finally{db.close();}}"
+    ].join('\n'));
+    const build=spawnSync(process.execPath,[cli,'build'],{cwd:base,env,encoding:'utf8',timeout:35000,maxBuffer:2*1024*1024,killSignal:'SIGKILL'});
+    assert.equal(build.error,undefined);assert.equal(build.status,0,String(build.stderr).slice(-2000));
+    async function start(){
+      const listener=createServer();listener.listen(0,'127.0.0.1');await once(listener,'listening');
+      const port=listener.address().port;await new Promise((resolve,reject)=>listener.close(e=>e?reject(e):resolve()));
+      child=spawn(process.execPath,[cli,'start','--hostname','127.0.0.1','--port',String(port)],{cwd:base,env,detached:true,stdio:['ignore','pipe','pipe']});
+      let failure=null,bytes=0;child.on('error',e=>{failure=e;});
+      for(const stream of [child.stdout,child.stderr])stream.on('data',b=>{bytes+=b.length;if(bytes>1024*1024){failure=Error('Runtime log budget');try{process.kill(-child.pid,'SIGKILL');}catch{}}});
+      const url='http://127.0.0.1:'+port+'/api/demo';
+      async function request(method='GET',body){
+        const res=await fetch(url,{method,headers:{'Content-Type':'application/json'},body:body===undefined?undefined:JSON.stringify(body),redirect:'error',signal:AbortSignal.timeout(2000)});
+        const chunks=[];let total=0;
+        for await(const b of res.body){total+=b.length;if(total>65536)throw Error('API response budget');chunks.push(Buffer.from(b));}
+        const raw=Buffer.concat(chunks).toString('utf8');
+        return {status:res.status,data:raw?JSON.parse(raw):null};
+      }
+      const deadline=Date.now()+8000;
+      while(Date.now()<deadline){
+        if(failure)throw failure;
+        if(child.exitCode!==null||child.signalCode!==null)throw Error('API runtime exited');
+        try{const response=await request();if(response.status===200)return request;}catch{}
+        await new Promise(r=>setTimeout(r,100));
+      }
+      throw Error('API runtime readiness deadline');
+    }
+    const first=await start();
+    assert.deepEqual(await first(),{status:200,data:{rows:[],receipts:[]}});
+    assert.deepEqual(await first('POST',{id:'DEMO-001',invalid:false}),{status:201,data:{committed:true}});
+    assert.deepEqual(await first('POST',{id:'DEMO-002',invalid:true}),{status:409,data:{committed:false}});
+    assert.deepEqual(await first('POST',{id:'DEMO-001',invalid:false}),{status:409,data:{committed:false}});
+    const expected={rows:[{id:'DEMO-001',value:'PALACO FIXTURE'}],receipts:[{id:'R-DEMO-001',demo_id:'DEMO-001'}]};
+    assert.deepEqual(await first(),{status:200,data:expected});
+    await stop();
+    const second=await start();
+    assert.deepEqual(await second(),{status:200,data:expected});
+    await stop();
+    const Database=require('better-sqlite3');
+    const db=new Database(join(base,'fixture.sqlite'),{readonly:true,fileMustExist:true});
+    try{
+      assert.equal(db.pragma('integrity_check',{simple:true}),'ok');
+      assert.deepEqual(db.pragma('foreign_key_check'),[]);
+      assert.deepEqual(db.prepare('SELECT * FROM demo ORDER BY id').all(),expected.rows);
+      assert.deepEqual(db.prepare('SELECT * FROM receipt ORDER BY id').all(),expected.receipts);
+    }finally{db.close();}
+    console.log(JSON.stringify({diagnostic:'ACTUAL_NEXT_SQLITE_API_RESTART',digest:sha(JSON.stringify([1,expected.rows,expected.receipts])),commit:'PASS',rollback:'PASS',duplicate:'PASS',restart:'PASS',integrity:'PASS',browserInteraction:'NOT_TESTED',networkIsolation:'NOT_ENFORCED',authorization:'DENY'}));
+  }finally{await stop();rmSync(base,{recursive:true,force:true});}
+});
