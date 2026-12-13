@@ -11,7 +11,7 @@ import {createHash} from 'node:crypto';
 const require=createRequire(import.meta.url);
 const sha=b=>createHash('sha256').update(b).digest('hex');
 // Test-only application. No production data, credentials or public listener.
-test('phase 328.3 actual Next API SQLite transaction rollback and restart persistence',{skip:process.platform!=='linux',timeout:80000},async()=>{
+test('phase 328.4 actual Next API SQLite transaction rollback and restart persistence',{skip:process.platform!=='linux',timeout:80000},async()=>{
   const base=mkdtempSync(join(realpathSync(tmpdir()),'palaco-api-db-'));
   let child=null;
   const env={PATH:'/usr/bin:/bin',HOME:base,CI:'true',NEXT_TELEMETRY_DISABLED:'1',NODE_ENV:'production',TZ:'UTC',LANG:'C.UTF-8'};
@@ -30,7 +30,13 @@ test('phase 328.3 actual Next API SQLite transaction rollback and restart persis
     mkdirSync(join(base,'pages/api'),{recursive:true});
     writeFileSync(join(base,'package.json'),JSON.stringify({name:'palaco-api-fixture',version:'1.0.0',private:true}));
     writeFileSync(join(base,'next.config.js'),"module.exports={experimental:{cpus:1},eslint:{ignoreDuringBuilds:true},serverExternalPackages:['better-sqlite3']};");
-    writeFileSync(join(base,'pages/index.js'),"export default function Home(){return <main>PALACO DATABASE DEMO</main>}");
+    writeFileSync(join(base,'pages/index.js'),[
+      "import {useState} from 'react';",
+      "export default function Home(){",
+      "const [status,setStatus]=useState('READY');const [busy,setBusy]=useState(false);",
+      "async function save(){setBusy(true);try{const r=await fetch('/api/demo',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:'DEMO-001',invalid:false})});const b=await r.json();setStatus(r.status===201&&b.committed===true?'SAVED':r.status===409?'DUPLICATE':'FAILED');}catch{setStatus('FAILED');}finally{setBusy(false);}}",
+      "return <main><h1>PALACO DATABASE DEMO</h1><button id='save-demo' disabled={busy} onClick={save}>Save demonstration</button><output id='demo-status' role='status' aria-live='polite'>{status}</output></main>}"
+    ].join('\n'));
     writeFileSync(join(base,'pages/api/demo.js'),[
       "import Database from 'better-sqlite3';",
       "import {join} from 'node:path';",
@@ -67,13 +73,32 @@ test('phase 328.3 actual Next API SQLite transaction rollback and restart persis
       while(Date.now()<deadline){
         if(failure)throw failure;
         if(child.exitCode!==null||child.signalCode!==null)throw Error('API runtime exited');
-        try{const response=await request();if(response.status===200)return request;}catch{}
+        try{const response=await request();if(response.status===200){request.origin='http://127.0.0.1:'+port;return request;}}catch{}
         await new Promise(r=>setTimeout(r,100));
       }
       throw Error('API runtime readiness deadline');
     }
     const first=await start();
     assert.deepEqual(await first(),{status:200,data:{rows:[],receipts:[]}});
+    const page=await fetch(first.origin+'/',{redirect:'error',signal:AbortSignal.timeout(2000)});
+    assert.equal(page.status,200);
+    assert.match(page.headers.get('content-type'),/^text\/html\b/);
+    const markup=await page.text();
+    assert.ok(Buffer.byteLength(markup)<=2*1024*1024);
+    assert.match(markup,/<button[^>]*id="save-demo"[^>]*>Save demonstration<\/button>/);
+    assert.match(markup,/<output[^>]*id="demo-status"[^>]*>READY<\/output>/);
+    const scripts=[...markup.matchAll(/<script[^>]+src="(\/_next\/static\/[^"]+\.js)"[^>]*>/g)].map(m=>m[1]);
+    assert.ok(scripts.length>0&&scripts.length<=32);
+    let scriptBytes=0;
+    for(const src of new Set(scripts)){
+      assert.match(src,/^\/_next\/static\/[A-Za-z0-9_./-]+\.js$/);
+      assert.ok(!src.split('/').includes('..'));
+      const asset=await fetch(first.origin+src,{redirect:'error',signal:AbortSignal.timeout(2000)});
+      assert.equal(asset.status,200);assert.match(asset.headers.get('content-type'),/javascript/);
+      const bytes=Buffer.from(await asset.arrayBuffer());scriptBytes+=bytes.length;
+      assert.ok(scriptBytes<=8*1024*1024);
+    }
+    console.log(JSON.stringify({diagnostic:'ACTUAL_NEXT_FIXTURE_UI_DELIVERY',htmlDigest:sha(markup),scriptCount:new Set(scripts).size,scriptBytes,interaction:'NOT_EXECUTED_IN_BROWSER',authorization:'DENY'}));
     assert.deepEqual(await first('POST',{id:'DEMO-001',invalid:false}),{status:201,data:{committed:true}});
     assert.deepEqual(await first('POST',{id:'DEMO-002',invalid:true}),{status:409,data:{committed:false}});
     assert.deepEqual(await first('POST',{id:'DEMO-001',invalid:false}),{status:409,data:{committed:false}});
@@ -102,6 +127,6 @@ test('phase 328.3 actual Next API SQLite transaction rollback and restart persis
       assert.deepEqual(db.prepare('SELECT * FROM demo ORDER BY id').all(),expected.rows);
       assert.deepEqual(db.prepare('SELECT * FROM receipt ORDER BY id').all(),expected.receipts);
     }finally{db.close();}
-    console.log(JSON.stringify({diagnostic:'ACTUAL_NEXT_SQLITE_API_RESTART',digest:sha(JSON.stringify([1,expected.rows,expected.receipts])),commit:'PASS',rollback:'PASS',duplicate:'PASS',restart:'PASS',integrity:'PASS',rejectedInputs:rejected.length+2,rejectedDatabaseBytes:'UNCHANGED',browserInteraction:'NOT_TESTED',networkIsolation:'NOT_ENFORCED',authorization:'DENY'}));
+    console.log(JSON.stringify({diagnostic:'ACTUAL_NEXT_SQLITE_API_RESTART',digest:sha(JSON.stringify([1,expected.rows,expected.receipts])),commit:'PASS',rollback:'PASS',duplicate:'PASS',restart:'PASS',integrity:'PASS',rejectedInputs:rejected.length+2,rejectedDatabaseBytes:'UNCHANGED',uiDelivery:'HTML_AND_SCRIPT_HTTP_TEST',browserInteraction:'NOT_TESTED',networkIsolation:'NOT_ENFORCED',authorization:'DENY'}));
   }finally{await stop();rmSync(base,{recursive:true,force:true});}
 });
