@@ -54,7 +54,7 @@ test('phase 344 staged package identities persist across both content passes',{s
   const bytes=archive(entry('package/lib/run.js','export {};')),pin=sha512(bytes);
   const report=inspectVerifiedPackageArchive(bytes,pin,'fixture','1.0.0');
   const stage=()=>stageVerifiedPackageArchive(bytes,pin,'fixture','1.0.0',report.digest,parent);
-  const realMkdtemp=fs.mkdtempSync,realReaddir=fs.readdirSync;
+  const realMkdtemp=fs.mkdtempSync,realOpenDir=fs.opendirSync;
   try{
     const original=stage();
     function mutateAtSecondPass(mutate){
@@ -64,9 +64,9 @@ test('phase 344 staged package identities persist across both content passes',{s
         if(prefix===join(parent,'palaco-package-review-'))root=directory;
         return directory;
       };
-      fs.readdirSync=function(path,...options){
+      fs.opendirSync=function(path,...options){
         if(path===root&&++visits===2)mutate(join(root,'package/lib/run.js'));
-        return realReaddir(path,...options);
+        return realOpenDir(path,...options);
       };
       syncBuiltinESMExports();
       try{
@@ -74,7 +74,7 @@ test('phase 344 staged package identities persist across both content passes',{s
         assert.equal(visits,2);
         assert.equal(readFileSync(join(root,'package/lib/run.js'),'utf8'),'export {};');
       }finally{
-        fs.mkdtempSync=realMkdtemp;fs.readdirSync=realReaddir;syncBuiltinESMExports();
+        fs.mkdtempSync=realMkdtemp;fs.opendirSync=realOpenDir;syncBuiltinESMExports();
       }
     }
     mutateAtSecondPass(file=>{
@@ -96,7 +96,7 @@ test('phase 345 final identity reconciliation detects late changes to already-re
   const bytes=archive(entry('package/a','first'),entry('package/z','last')),pin=sha512(bytes);
   const report=inspectVerifiedPackageArchive(bytes,pin,'fixture','1.0.0');
   const stage=()=>stageVerifiedPackageArchive(bytes,pin,'fixture','1.0.0',report.digest,parent);
-  const realOpen=fs.openSync,realMkdtemp=fs.mkdtempSync,realReaddir=fs.readdirSync;
+  const realOpen=fs.openSync,realMkdtemp=fs.mkdtempSync,realOpenDir=fs.opendirSync;
   try{
     const original=stage();
     let root,lastReads=0,firstReads=0,mutated=false;
@@ -105,9 +105,15 @@ test('phase 345 final identity reconciliation detects late changes to already-re
       if(prefix===join(parent,'palaco-package-review-'))root=directory;
       return directory;
     };
-    fs.readdirSync=function(path,...options){
-      const entries=realReaddir(path,...options);
-      return root&&path===join(root,'package')?entries.sort():entries;
+    fs.opendirSync=function(path,...options){
+      const handle=realOpenDir(path,...options);
+      if(!root||path!==join(root,'package'))return handle;
+      // Order only the small controlled test fixture, not production enumeration.
+      const entries=[];
+      for(let entry;(entry=handle.readSync())!==null;)entries.push(entry);
+      entries.sort((a,b)=>a.name<b.name?-1:a.name>b.name?1:0);
+      let index=0;
+      return {readSync:()=>entries[index++]??null,closeSync:()=>handle.closeSync()};
     };
     fs.openSync=function(path,flags,...options){
       if(root&&typeof flags==='number'&&(flags&fs.constants.O_NOFOLLOW)!==0&&
@@ -129,9 +135,54 @@ test('phase 345 final identity reconciliation detects late changes to already-re
       assert.equal(lastReads,2);
       assert.equal(readFileSync(join(root,'package/a'),'utf8'),'first');
     }finally{
-      fs.openSync=realOpen;fs.mkdtempSync=realMkdtemp;fs.readdirSync=realReaddir;
+      fs.openSync=realOpen;fs.mkdtempSync=realMkdtemp;fs.opendirSync=realOpenDir;
       syncBuiltinESMExports();
     }
     assert.equal(stage().digest,original.digest);
+  }finally{rmSync(parent,{recursive:true,force:true});}
+});
+
+test('phase 346 staged tree directory enumeration is bounded and closes handles on failure',{skip:process.platform!=='linux'},()=>{
+  const parent=mkdtempSync(join(tmpdir(),'palaco-stage-enumeration-'));
+  const bytes=archive(entry('package/a','first')),pin=sha512(bytes);
+  const report=inspectVerifiedPackageArchive(bytes,pin,'fixture','1.0.0');
+  const stage=()=>stageVerifiedPackageArchive(bytes,pin,'fixture','1.0.0',report.digest,parent);
+  const realOpenDir=fs.opendirSync;
+  try{
+    const original=stage();
+    function observe(kind){
+      let opens=0,closes=0,reads=0,root;
+      fs.opendirSync=function(path,options){
+        assert.equal(options.bufferSize,32);
+        const handle=realOpenDir(path,options);opens++;
+        if(!root)root=path;
+        let first;
+        return {
+          readSync(){
+            reads++;
+            if(path===root){
+              if(kind==='failure')throw Error('fixture enumeration failure');
+              if(kind==='extra')return {name:'unexpected'};
+              if(kind==='duplicate')return first??(first=handle.readSync());
+            }
+            return handle.readSync();
+          },
+          closeSync(){closes++;handle.closeSync();}
+        };
+      };
+      syncBuiltinESMExports();
+      try{
+        if(kind==='stable')assert.equal(stage().digest,original.digest);
+        else assert.throws(stage,kind==='failure'?/fixture enumeration failure/:/Unexpected staged package entry/);
+        assert.equal(opens,closes);
+        return {opens,reads};
+      }finally{fs.opendirSync=realOpenDir;syncBuiltinESMExports();}
+    }
+    assert.deepEqual(observe('extra'),{opens:1,reads:1});
+    assert.deepEqual(observe('failure'),{opens:1,reads:1});
+    const duplicate=observe('duplicate');
+    assert.equal(duplicate.opens,2);
+    assert.ok(duplicate.reads<=5);
+    assert.equal(observe('stable').opens,4);
   }finally{rmSync(parent,{recursive:true,force:true});}
 });

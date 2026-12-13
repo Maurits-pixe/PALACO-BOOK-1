@@ -1,7 +1,7 @@
 // Phase 323: private staging from the original verified archive parser.
 // Trusted, non-shared output parent and stable filesystem required. No installation.
 import {createHash} from 'node:crypto';
-import {realpathSync,lstatSync,fstatSync,mkdtempSync,mkdirSync,openSync,closeSync,writeFileSync,readSync,fsyncSync,fchmodSync,readdirSync,constants} from 'node:fs';
+import {realpathSync,lstatSync,fstatSync,mkdtempSync,mkdirSync,openSync,closeSync,writeFileSync,readSync,fsyncSync,fchmodSync,opendirSync,constants} from 'node:fs';
 import {join,isAbsolute} from 'node:path';
 import {captureVerifiedPackagePayloads} from './verified-package-archive-contents.mjs';
 const sha=v=>createHash('sha256').update(v).digest('hex');
@@ -38,12 +38,20 @@ function verifyTree(root,expected){
       (before.mode&0o7777n)!==0o700n||realpathSync(dir)!==dir)
       throw Error('Staged package directory mode mismatch');
     identities.set(prefix?prefix.slice(0,-1):'',before);
-    for(const name of readdirSync(dir)){
-      const path=prefix+name,row=expected.get(path);
-      if(!row||seen.has(path))throw Error('Unexpected staged package entry');
-      seen.add(path);const full=join(dir,name);
-      if(row[1]==='DIRECTORY')walk(full,path+'/');else identities.set(path,inspectFile(full,row));
-    }
+    // Keep enumeration memory independent of unexpected directory contents.
+    const handle=opendirSync(dir,{bufferSize:32});
+    try{
+      for(;;){
+        const entry=handle.readSync();
+        if(entry===null)break;
+        const path=prefix+entry.name,row=expected.get(path);
+        if(!row||seen.has(path))throw Error('Unexpected staged package entry');
+        if(row[1]==='DIRECTORY'?!entry.isDirectory():!entry.isFile())
+          throw Error('Unexpected staged package entry type');
+        seen.add(path);const full=join(dir,entry.name);
+        if(row[1]==='DIRECTORY')walk(full,path+'/');else identities.set(path,inspectFile(full,row));
+      }
+    }finally{handle.closeSync();}
     if(!same(before,lstatSync(dir,{bigint:true})))throw Error('Staged package directory changed');
   }
   walk(root,'');
