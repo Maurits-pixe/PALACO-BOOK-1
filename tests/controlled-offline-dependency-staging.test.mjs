@@ -201,14 +201,14 @@ test('phase 325 original Git lock, cache, archive and tool measurements produce 
     // Phase 343: bind the newly created private root, not just its parent.
     const realOpen=fs.openSync;
     function rootMutation(kind,diagnostic,expectedPackageRoots){
-      let stagingRoot,packageRoots=0,mutated=false;
+      let stagingRoot,packageRoot,packageRoots=0,mutated=false;
       fs.mkdtempSync=function(prefix,...options){
         const directory=realMkdtemp(prefix,...options);
         if(prefix===join(out,'palaco-dependency-review-')){
           stagingRoot=directory;
           if(kind==='unsafe-initial-mode')chmodSync(stagingRoot,0o750);
         }else if(stagingRoot&&prefix===join(stagingRoot,'palaco-package-review-')){
-          packageRoots++;
+          packageRoots++;packageRoot=directory;
           if(kind==='during-extraction')chmodSync(stagingRoot,0o750);
         }
         return directory;
@@ -231,6 +231,12 @@ test('phase 325 original Git lock, cache, archive and tool measurements produce 
         assert.ok(stagingRoot);
         assert.equal(packageRoots,expectedPackageRoots);
         if(expectedPackageRoots===0)assert.deepEqual(readdirSync(stagingRoot),[]);
+        if(kind==='during-extraction'){
+          // Phase 349 detects the changed parent immediately after mkdtemp,
+          // before any package directory or payload has been written.
+          assert.ok(packageRoot);
+          assert.deepEqual(readdirSync(packageRoot),[]);
+        }
       }finally{
         fs.mkdtempSync=realMkdtemp;fs.openSync=realOpen;syncBuiltinESMExports();
         if(stagingRoot){
@@ -242,7 +248,7 @@ test('phase 325 original Git lock, cache, archive and tool measurements produce 
     rootMutation('unsafe-initial-mode',/Unsafe dependency staging root/,0);
     rootMutation('before-extraction',/Dependency staging root changed/,0);
     rootMutation('replace-root',/Dependency staging root changed/,0);
-    rootMutation('during-extraction',/Dependency staging root changed/,1);
+    rootMutation('during-extraction',/Package staging write ancestor changed/,1);
     assert.deepEqual(readdirSync(out),[]);
     const a=stage(),b=stage();
     assert.equal(a.digest,b.digest);assert.notEqual(a.directory,b.directory);
