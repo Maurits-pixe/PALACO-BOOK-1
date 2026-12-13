@@ -62,6 +62,44 @@ async function discoverBrowserTarget(profile,browser,readError,budget=15000){
   throw Error('Browser DevTools readiness deadline',{cause:lastError});
 }
 
+// One command at a time; no automatic replay of browser mutations.
+function sendBrowserCommand(ws,id,method,params={},timeout=2000){
+  return new Promise((resolve,reject)=>{
+    if(ws.readyState!==1){reject(Error('CDP connection not open'));return;}
+    let timer,finished=false;
+    function finish(error,result){
+      if(finished)return;
+      finished=true;clearTimeout(timer);
+      ws.removeEventListener('message',onMessage);
+      ws.removeEventListener('close',onClose);
+      ws.removeEventListener('error',onError);
+      if(error)reject(error);else resolve(result);
+    }
+    function onClose(){finish(Error('CDP connection closed'));}
+    function onError(){finish(Error('CDP connection error'));}
+    function onMessage(event){
+      try{
+        if(typeof event.data!=='string'||Buffer.byteLength(event.data)>256*1024)
+          throw Error('CDP message budget or type');
+        const response=JSON.parse(event.data);
+        if(!response||typeof response!=='object'||Array.isArray(response))
+          throw Error('Invalid CDP message');
+        if(response.id!==id)return;
+        if(Object.hasOwn(response,'error'))throw Error('CDP command rejected: '+method);
+        if(!Object.hasOwn(response,'result')||!response.result||
+          typeof response.result!=='object'||Array.isArray(response.result))
+          throw Error('Invalid CDP command result');
+        finish(null,response.result);
+      }catch(error){finish(error);}
+    }
+    ws.addEventListener('message',onMessage);
+    ws.addEventListener('close',onClose);
+    ws.addEventListener('error',onError);
+    timer=setTimeout(()=>finish(Error('CDP timeout '+method)),timeout);
+    try{ws.send(JSON.stringify({id,method,params}));}catch(error){finish(error);}
+  });
+}
+
 test('phase 328.5 actual Next API SQLite transaction rollback and restart persistence',{skip:process.platform!=='linux',timeout:80000},async()=>{
   const base=mkdtempSync(join(realpathSync(tmpdir()),'palaco-api-db-'));
   let child=null;
@@ -164,12 +202,7 @@ test('phase 328.5 actual Next API SQLite transaction rollback and restart persis
         await new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('CDP connection timeout')),2000);ws.addEventListener('open',()=>{clearTimeout(timer);resolve();},{once:true});ws.addEventListener('error',()=>{clearTimeout(timer);reject(Error('CDP connection failed'));},{once:true});});
         let id=0;
         function command(method,params={}){
-          return new Promise((resolve,reject)=>{
-            const key=++id;
-            const timer=setTimeout(()=>{ws.removeEventListener('message',onMessage);reject(Error('CDP timeout '+method));},2000);
-            function onMessage(event){const response=JSON.parse(event.data);if(response.id!==key)return;clearTimeout(timer);ws.removeEventListener('message',onMessage);if(response.error)reject(Error(response.error.message));else resolve(response.result);}
-            ws.addEventListener('message',onMessage);ws.send(JSON.stringify({id:key,method,params}));
-          });
+          return sendBrowserCommand(ws,++id,method,params);
         }
         async function evaluate(expression){
           const result=await command('Runtime.evaluate',{expression,returnByValue:true});
@@ -288,4 +321,49 @@ test('phase 355 fixture responses enforce decoded-byte budgets while streaming',
   await assert.rejects(readBoundedResponse(new Response(null),-1,'Invalid'),/Invalid response budget/);
   const unicode=new Response('é');
   await assert.rejects(readBoundedResponse(unicode,1,'UTF-8'),/UTF-8 response budget/);
+});
+
+test('phase 356 CDP command settlement removes listeners and never replays requests',async()=>{
+  class FixtureSocket extends EventTarget{
+    readyState=1;
+    sent=[];
+    listeners=new Map();
+    addEventListener(type,fn,...options){
+      if(!this.listeners.has(type))this.listeners.set(type,new Set());
+      this.listeners.get(type).add(fn);super.addEventListener(type,fn,...options);
+    }
+    removeEventListener(type,fn,...options){
+      this.listeners.get(type)?.delete(fn);super.removeEventListener(type,fn,...options);
+    }
+    send(data){this.sent.push(JSON.parse(data));}
+    message(data){this.dispatchEvent(new MessageEvent('message',{data}));}
+    count(){return [...this.listeners.values()].reduce((n,set)=>n+set.size,0);}
+  }
+  async function scenario(action,expected){
+    const ws=new FixtureSocket();
+    const result=sendBrowserCommand(ws,7,'Runtime.evaluate',{expression:'1'},100);
+    action(ws);
+    if(expected instanceof RegExp)await assert.rejects(result,expected);
+    else assert.deepEqual(await result,expected);
+    assert.equal(ws.count(),0);assert.equal(ws.sent.length,1);
+  }
+  await scenario(ws=>{
+    ws.message(JSON.stringify({method:'Page.loadEventFired',params:{}}));
+    ws.message(JSON.stringify({id:6,result:{ignored:true}}));
+    assert.equal(ws.count(),3);
+    ws.message(JSON.stringify({id:7,result:{value:1}}));
+  },{value:1});
+  await scenario(ws=>ws.dispatchEvent(new Event('close')),/CDP connection closed/);
+  await scenario(ws=>ws.dispatchEvent(new Event('error')),/CDP connection error/);
+  await scenario(ws=>ws.message('{'),/JSON|Expected|Unexpected/);
+  await scenario(ws=>ws.message('x'.repeat(256*1024+1)),/CDP message budget or type/);
+  await scenario(ws=>ws.message(JSON.stringify({id:7,error:{message:'failure'}})),/CDP command rejected/);
+  await scenario(ws=>ws.message(JSON.stringify({id:7,result:null})),/Invalid CDP command result/);
+  await scenario(()=>{},/CDP timeout/);
+  const closed=new FixtureSocket();closed.readyState=3;
+  await assert.rejects(sendBrowserCommand(closed,8,'Page.enable'),/CDP connection not open/);
+  assert.equal(closed.count(),0);assert.equal(closed.sent.length,0);
+  const broken=new FixtureSocket();broken.send=()=>{throw Error('fixture send failure');};
+  await assert.rejects(sendBrowserCommand(broken,9,'Page.enable'),/fixture send failure/);
+  assert.equal(broken.count(),0);
 });
