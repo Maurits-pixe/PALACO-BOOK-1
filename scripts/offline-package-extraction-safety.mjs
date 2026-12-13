@@ -92,6 +92,15 @@ export function stageVerifiedPackageArchive(bytes,compressedPin,name,version,con
     if(!second.has(path)||!same(identity,second.get(path)))
       throw Error('Staged package identity changed between passes');
   }
+  // A file checked early in the second traversal may change while a later
+  // file is read. Reconcile all named identities once more, children first.
+  // This is an observation boundary, not an atomic filesystem snapshot.
+  for(const [path,identity] of [...second].reverse()){
+    const full=path?join(root,path):root;
+    const current=lstatSync(full,{bigint:true});
+    if(!same(identity,current)||realpathSync(full)!==full)
+      throw Error('Staged package identity changed after verification');
+  }
   const encoded=JSON.stringify([1,compressedPin,contentsPin,ordered,'PRIVATE_NONEXECUTABLE_STAGING']);
   return Object.freeze({directory:root,encoded,digest:sha('PALACO-BOOK1-PACKAGE-STAGING-V1\0'+encoded),
     compressedDigest:compressedPin,contentsDigest:contentsPin,fileCount:payloads.length,objectCount:ordered.length,

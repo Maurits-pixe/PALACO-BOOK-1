@@ -90,3 +90,48 @@ test('phase 344 staged package identities persist across both content passes',{s
     assert.equal(stage().digest,original.digest);
   }finally{rmSync(parent,{recursive:true,force:true});}
 });
+
+test('phase 345 final identity reconciliation detects late changes to already-read files',{skip:process.platform!=='linux'},()=>{
+  const parent=mkdtempSync(join(tmpdir(),'palaco-stage-final-'));
+  const bytes=archive(entry('package/a','first'),entry('package/z','last')),pin=sha512(bytes);
+  const report=inspectVerifiedPackageArchive(bytes,pin,'fixture','1.0.0');
+  const stage=()=>stageVerifiedPackageArchive(bytes,pin,'fixture','1.0.0',report.digest,parent);
+  const realOpen=fs.openSync,realMkdtemp=fs.mkdtempSync,realReaddir=fs.readdirSync;
+  try{
+    const original=stage();
+    let root,lastReads=0,firstReads=0,mutated=false;
+    fs.mkdtempSync=function(prefix,...options){
+      const directory=realMkdtemp(prefix,...options);
+      if(prefix===join(parent,'palaco-package-review-'))root=directory;
+      return directory;
+    };
+    fs.readdirSync=function(path,...options){
+      const entries=realReaddir(path,...options);
+      return root&&path===join(root,'package')?entries.sort():entries;
+    };
+    fs.openSync=function(path,flags,...options){
+      if(root&&typeof flags==='number'&&(flags&fs.constants.O_NOFOLLOW)!==0&&
+        (flags&(fs.constants.O_WRONLY|fs.constants.O_RDWR))===fs.constants.O_RDONLY){
+        if(path===join(root,'package/a'))firstReads++;
+        if(path===join(root,'package/z')&&++lastReads===2){
+          assert.equal(firstReads,2);
+          const earlier=join(root,'package/a'),before=lstatSync(earlier);
+          fs.utimesSync(earlier,before.atime,new Date(before.mtimeMs-10000));
+          mutated=true;
+        }
+      }
+      return realOpen(path,flags,...options);
+    };
+    syncBuiltinESMExports();
+    try{
+      assert.throws(stage,/Staged package identity changed after verification/);
+      assert.equal(mutated,true);
+      assert.equal(lastReads,2);
+      assert.equal(readFileSync(join(root,'package/a'),'utf8'),'first');
+    }finally{
+      fs.openSync=realOpen;fs.mkdtempSync=realMkdtemp;fs.readdirSync=realReaddir;
+      syncBuiltinESMExports();
+    }
+    assert.equal(stage().digest,original.digest);
+  }finally{rmSync(parent,{recursive:true,force:true});}
+});
