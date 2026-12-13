@@ -24,6 +24,21 @@ async function readBoundedResponse(response,limit,label){
   }
   return Buffer.concat(chunks,total);
 }
+// Bind the selected page to its exact, canonical loopback debugger URL.
+function selectBrowserEndpoint(targets,port){
+  if(!Number.isInteger(port)||port<1||port>65535||
+    !Array.isArray(targets)||targets.length>256)throw Error('Invalid DevTools target inventory');
+  const pages=targets.filter(t=>t?.type==='page'&&t.url==='about:blank');
+  if(pages.length!==1)throw Error('Browser page target missing or ambiguous');
+  const target=pages[0];
+  if(typeof target.id!=='string'||target.id.length<1||target.id.length>128||
+    /[^A-Za-z0-9_-]/.test(target.id))throw Error('Invalid DevTools target identity');
+  if(targets.filter(t=>t?.id===target.id).length!==1)
+    throw Error('Duplicate DevTools target identity');
+  const canonical='ws://127.0.0.1:'+port+'/devtools/page/'+target.id;
+  if(target.webSocketDebuggerUrl!==canonical)throw Error('Invalid local DevTools endpoint');
+  return new URL(canonical);
+}
 // A DevTools port file can appear before Chrome serves its target inventory.
 // Retry read-only discovery within a single monotonic deadline; never replay UI writes.
 async function discoverBrowserTarget(profile,browser,readError,budget=15000){
@@ -45,14 +60,7 @@ async function discoverBrowserTarget(profile,browser,readError,budget=15000){
       });
       if(response.status!==200){await response.body?.cancel();throw Error('DevTools HTTP '+response.status);}
       const targets=JSON.parse((await readBoundedResponse(response,65536,'DevTools discovery')).toString('utf8'));
-      if(!Array.isArray(targets))throw Error('Invalid DevTools target inventory');
-      const target=targets.find(t=>t?.type==='page'&&t.url==='about:blank');
-      if(!target)throw Error('Browser page target not ready');
-      const endpoint=new URL(target.webSocketDebuggerUrl);
-      if(endpoint.protocol!=='ws:'||endpoint.hostname!=='127.0.0.1'||
-        Number(endpoint.port)!==port||endpoint.username||endpoint.password||
-        !endpoint.pathname.startsWith('/devtools/page/')||endpoint.search||endpoint.hash)
-        throw Error('Invalid local DevTools endpoint');
+      const endpoint=selectBrowserEndpoint(targets,port);
       if(performance.now()>=deadline)break;
       return endpoint;
     }catch(error){lastError=error;}
@@ -304,7 +312,7 @@ test('phase 354 DevTools discovery tolerates a published port before target read
     res.setHeader('Content-Type','application/json');
     if(requests===2){res.statusCode=503;res.end('{}');return;}
     if(requests===3){res.end('[]');return;}
-    res.end(JSON.stringify([{type:'page',url:'about:blank',
+    res.end(JSON.stringify([{id:'fixture',type:'page',url:'about:blank',
       webSocketDebuggerUrl:'ws://127.0.0.1:'+server.address().port+'/devtools/page/fixture'}]));
   });
   try{
@@ -442,4 +450,31 @@ test('phase 357 CDP opening settles exactly once and releases every listener',as
   };
   await awaitBrowserSocketOpen(changed);
   assert.equal(changed.count(),0);
+});
+
+test('phase 358 DevTools discovery binds one unique page to its canonical endpoint',()=>{
+  const port=9222,canonical='ws://127.0.0.1:'+port+'/devtools/page/fixture';
+  const page={id:'fixture',type:'page',url:'about:blank',webSocketDebuggerUrl:canonical};
+  assert.equal(selectBrowserEndpoint([page],port).href,canonical);
+  assert.equal(selectBrowserEndpoint([{id:'worker',type:'worker'},page],port).href,canonical);
+  for(const inventory of [null,{},Array(257).fill(null)])
+    assert.throws(()=>selectBrowserEndpoint(inventory,port),/Invalid DevTools target inventory/);
+  for(const badPort of [0,65536,'9222',1.5])
+    assert.throws(()=>selectBrowserEndpoint([page],badPort),/Invalid DevTools target inventory/);
+  assert.throws(()=>selectBrowserEndpoint([],port),/Browser page target missing or ambiguous/);
+  assert.throws(()=>selectBrowserEndpoint([page,{...page,id:'second'}],port),/Browser page target missing or ambiguous/);
+  assert.throws(()=>selectBrowserEndpoint([page,{id:'fixture',type:'worker'}],port),/Duplicate DevTools target identity/);
+  for(const id of [undefined,'','a/b','a%2fb','fixture\n','a'.repeat(129)])
+    assert.throws(()=>selectBrowserEndpoint([{...page,id}],port),/Invalid DevTools target identity/);
+  for(const endpoint of [
+    'ws://127.0.0.1:9222/devtools/page/other',
+    'ws://127.0.0.1:9223/devtools/page/fixture',
+    'ws://localhost:9222/devtools/page/fixture',
+    'ws://127.1:9222/devtools/page/fixture',
+    'ws://127.0.0.1:9222/devtools/page/%66ixture',
+    'ws://127.0.0.1:9222/devtools/page/../page/fixture',
+    canonical+'?x=1',canonical+'#x',canonical+'\n',
+    'ws://user@127.0.0.1:9222/devtools/page/fixture',
+    canonical.replace('ws:','wss:')
+  ])assert.throws(()=>selectBrowserEndpoint([{...page,webSocketDebuggerUrl:endpoint}],port),/Invalid local DevTools endpoint/);
 });
