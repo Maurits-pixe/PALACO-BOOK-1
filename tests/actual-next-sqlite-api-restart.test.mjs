@@ -62,6 +62,35 @@ async function discoverBrowserTarget(profile,browser,readError,budget=15000){
   throw Error('Browser DevTools readiness deadline',{cause:lastError});
 }
 
+// Observe one opening attempt, including early closure and listener cleanup.
+function awaitBrowserSocketOpen(ws,timeout=2000){
+  return new Promise((resolve,reject)=>{
+    if(ws.readyState===1){resolve();return;}
+    if(ws.readyState!==0){reject(Error('CDP connection not opening'));return;}
+    let timer,finished=false;
+    function finish(error){
+      if(finished)return;
+      finished=true;clearTimeout(timer);
+      ws.removeEventListener('open',onOpen);
+      ws.removeEventListener('close',onClose);
+      ws.removeEventListener('error',onError);
+      if(error)reject(error);else resolve();
+    }
+    function onOpen(){
+      finish(ws.readyState===1?null:Error('CDP connection not open'));
+    }
+    function onClose(){finish(Error('CDP connection closed during opening'));}
+    function onError(){finish(Error('CDP connection failed'));}
+    ws.addEventListener('open',onOpen);
+    ws.addEventListener('close',onClose);
+    ws.addEventListener('error',onError);
+    timer=setTimeout(()=>finish(Error('CDP connection timeout')),timeout);
+    // Reconcile state after registration, before awaiting an event.
+    if(ws.readyState===1)onOpen();
+    else if(ws.readyState!==0)onClose();
+  });
+}
+
 // One command at a time; no automatic replay of browser mutations.
 function sendBrowserCommand(ws,id,method,params={},timeout=2000){
   return new Promise((resolve,reject)=>{
@@ -199,7 +228,7 @@ test('phase 328.5 actual Next API SQLite transaction rollback and restart persis
       try{
         const endpoint=await discoverBrowserTarget(profile,browser,()=>browserError);
         ws=new WebSocket(endpoint);
-        await new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('CDP connection timeout')),2000);ws.addEventListener('open',()=>{clearTimeout(timer);resolve();},{once:true});ws.addEventListener('error',()=>{clearTimeout(timer);reject(Error('CDP connection failed'));},{once:true});});
+        await awaitBrowserSocketOpen(ws);
         let id=0;
         function command(method,params={}){
           return sendBrowserCommand(ws,++id,method,params);
@@ -366,4 +395,51 @@ test('phase 356 CDP command settlement removes listeners and never replays reque
   const broken=new FixtureSocket();broken.send=()=>{throw Error('fixture send failure');};
   await assert.rejects(sendBrowserCommand(broken,9,'Page.enable'),/fixture send failure/);
   assert.equal(broken.count(),0);
+});
+
+test('phase 357 CDP opening settles exactly once and releases every listener',async()=>{
+  class OpeningSocket extends EventTarget{
+    readyState=0;
+    listeners=new Map();
+    addEventListener(type,fn,...options){
+      if(!this.listeners.has(type))this.listeners.set(type,new Set());
+      this.listeners.get(type).add(fn);super.addEventListener(type,fn,...options);
+    }
+    removeEventListener(type,fn,...options){
+      this.listeners.get(type)?.delete(fn);super.removeEventListener(type,fn,...options);
+    }
+    count(){return [...this.listeners.values()].reduce((n,set)=>n+set.size,0);}
+  }
+  async function scenario(action,expected){
+    const ws=new OpeningSocket();
+    const result=awaitBrowserSocketOpen(ws,100);
+    assert.equal(ws.count(),3);
+    action(ws);
+    if(expected)await assert.rejects(result,expected);
+    else await result;
+    assert.equal(ws.count(),0);
+    ws.dispatchEvent(new Event('error'));
+    ws.dispatchEvent(new Event('close'));
+    assert.equal(ws.count(),0);
+  }
+  await scenario(ws=>{ws.readyState=1;ws.dispatchEvent(new Event('open'));});
+  await scenario(ws=>{ws.readyState=3;ws.dispatchEvent(new Event('close'));},/CDP connection closed during opening/);
+  await scenario(ws=>ws.dispatchEvent(new Event('error')),/CDP connection failed/);
+  await scenario(ws=>ws.dispatchEvent(new Event('open')),/CDP connection not open/);
+  await scenario(()=>{},/CDP connection timeout/);
+  const ready=new OpeningSocket();ready.readyState=1;
+  await awaitBrowserSocketOpen(ready);assert.equal(ready.count(),0);
+  for(const state of [2,3]){
+    const closed=new OpeningSocket();closed.readyState=state;
+    await assert.rejects(awaitBrowserSocketOpen(closed),/CDP connection not opening/);
+    assert.equal(closed.count(),0);
+  }
+  const changed=new OpeningSocket();
+  const add=changed.addEventListener.bind(changed);
+  changed.addEventListener=(type,fn,...options)=>{
+    add(type,fn,...options);
+    if(type==='error')changed.readyState=1;
+  };
+  await awaitBrowserSocketOpen(changed);
+  assert.equal(changed.count(),0);
 });
