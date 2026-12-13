@@ -65,7 +65,16 @@ export function stageVerifiedPackageArchive(bytes,compressedPin,name,version,con
   const named=lstatSync(outputParent,{bigint:true});
   if(!named.isDirectory()||(named.mode&0o022n)!==0n||named.uid!==BigInt(process.getuid()))
     throw Error('Staging parent must be privately controlled');
-  const parent=realpathSync(outputParent),{report,payloads}=captureVerifiedPackagePayloads(bytes,compressedPin,name,version);
+  const parent=realpathSync(outputParent);
+  if(parent!==outputParent)throw Error('Noncanonical package staging parent');
+  const stableDirectoryFields=['dev','ino','mode','uid','gid'];
+  function verifyDirectory(path,identity){
+    const current=lstatSync(path,{bigint:true});
+    if(!identity||!current.isDirectory()||realpathSync(path)!==path||
+      stableDirectoryFields.some(k=>current[k]!==identity[k]))
+      throw Error('Package staging write ancestor changed');
+  }
+  const {report,payloads}=captureVerifiedPackagePayloads(bytes,compressedPin,name,version);
   if(report.digest!==contentsPin)throw Error('Package contents commitment mismatch');
   const expected=new Map(),rows=JSON.parse(report.encoded)[4];
   for(const [path,kind,mode,size,digest] of rows){
@@ -82,9 +91,20 @@ export function stageVerifiedPackageArchive(bytes,compressedPin,name,version,con
     const b=data.get(row[0]);if(!b||b.length!==row[2]||sha(b)!==row[3])throw Error('Captured payload mismatch');
   }
   const ordered=[...expected.values()].sort((a,b)=>a[0]<b[0]?-1:1);
+  verifyDirectory(parent,named);
   const root=mkdtempSync(join(parent,'palaco-package-review-'));
+  verifyDirectory(parent,named);
   // Bind the original written objects, not just two later observations.
-  const created=new Map(),stableDirectoryFields=['dev','ino','mode','uid','gid'];
+  const created=new Map();
+  function verifyWriteAncestors(key){
+    verifyDirectory(parent,named);
+    verifyDirectory(root,created.get(''));
+    const parts=key.split('/');
+    for(let i=1;i<parts.length;i++){
+      const prefix=parts.slice(0,i).join('/');
+      verifyDirectory(join(root,prefix),created.get(prefix));
+    }
+  }
   function rememberDirectory(path,key){
     const identity=lstatSync(path,{bigint:true});
     if(!identity.isDirectory()||identity.uid!==BigInt(process.getuid())||
@@ -96,8 +116,10 @@ export function stageVerifiedPackageArchive(bytes,compressedPin,name,version,con
   // Failure leaves a private incomplete staging tree, never published or reused.
   for(const row of ordered){
     const path=join(root,row[0]);
+    verifyWriteAncestors(row[0]);
     if(row[1]==='DIRECTORY'){
-      mkdirSync(path,{mode:0o700});rememberDirectory(path,row[0]);continue;
+      mkdirSync(path,{mode:0o700});rememberDirectory(path,row[0]);
+      verifyWriteAncestors(row[0]);continue;
     }
     const fd=openSync(path,constants.O_WRONLY|constants.O_CREAT|constants.O_EXCL|constants.O_NOFOLLOW,0o600);
     try{
@@ -114,7 +136,9 @@ export function stageVerifiedPackageArchive(bytes,compressedPin,name,version,con
         stableFileFields.some(k=>opened[k]!==ready[k])||
         !same(ready,lstatSync(path,{bigint:true}))||realpathSync(path)!==path)
         throw Error('Newly opened package file changed before write');
+      verifyWriteAncestors(row[0]);
       writeFileSync(fd,data.get(row[0]));fsyncSync(fd);
+      verifyWriteAncestors(row[0]);
       const identity=fstatSync(fd,{bigint:true});
       if(!identity.isFile()||identity.nlink!==1n||identity.uid!==BigInt(process.getuid())||
         stableFileFields.some(k=>opened[k]!==identity[k])||
@@ -154,6 +178,7 @@ export function stageVerifiedPackageArchive(bytes,compressedPin,name,version,con
     if(!same(identity,current)||realpathSync(full)!==full)
       throw Error('Staged package identity changed after verification');
   }
+  verifyDirectory(parent,named);
   const encoded=JSON.stringify([1,compressedPin,contentsPin,ordered,'PRIVATE_NONEXECUTABLE_STAGING']);
   return Object.freeze({directory:root,encoded,digest:sha('PALACO-BOOK1-PACKAGE-STAGING-V1\0'+encoded),
     compressedDigest:compressedPin,contentsDigest:contentsPin,fileCount:payloads.length,objectCount:ordered.length,

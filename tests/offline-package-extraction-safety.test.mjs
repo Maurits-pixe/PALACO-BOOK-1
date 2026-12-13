@@ -197,23 +197,22 @@ test('phase 347 written package identities bind the first content verification',
     const original=stage();
     function mutateBeforeFirstPass(mutate){
       let root,visits=0;
-      const realLstat=fs.lstatSync;
       fs.mkdtempSync=function(prefix,...options){
         const directory=realMkdtemp(prefix,...options);
         if(prefix===join(parent,'palaco-package-review-'))root=directory;
         return directory;
       };
-      fs.lstatSync=function(path,...options){
-        if(path===root&&options[0]?.bigint===true&&++visits===2)mutate(root);
-        return realLstat(path,...options);
+      fs.opendirSync=function(path,...options){
+        if(path===root&&++visits===1)mutate(root);
+        return realOpenDir(path,...options);
       };
       syncBuiltinESMExports();
       try{
         assert.throws(stage,/Staged package creation identity changed/);
-        assert.ok(visits>=2);
+        assert.equal(visits,1);
         assert.equal(readFileSync(join(root,'package/lib/run.js'),'utf8'),'export {};');
       }finally{
-        fs.mkdtempSync=realMkdtemp;fs.lstatSync=realLstat;syncBuiltinESMExports();
+        fs.mkdtempSync=realMkdtemp;fs.opendirSync=realOpenDir;syncBuiltinESMExports();
       }
     }
     mutateBeforeFirstPass(root=>{
@@ -288,6 +287,50 @@ test('phase 348 exclusive empty file identity is checked before payload writes',
     mutate('hardlink',/Unsafe newly opened package file/);
     mutate('nonempty',/Unsafe newly opened package file/);
     mutate('after-chmod',/Newly opened package file changed before write/);
+    assert.equal(stage().digest,original.digest);
+  }finally{rmSync(parent,{recursive:true,force:true});}
+});
+
+test('phase 349 original staging ancestors bind payload writes',{skip:process.platform!=='linux'},()=>{
+  const parent=mkdtempSync(join(tmpdir(),'palaco-stage-ancestors-'));
+  const bytes=archive(entry('package/a','payload')),pin=sha512(bytes);
+  const report=inspectVerifiedPackageArchive(bytes,pin,'fixture','1.0.0');
+  const stage=(dir=parent)=>stageVerifiedPackageArchive(bytes,pin,'fixture','1.0.0',report.digest,dir);
+  const realOpen=fs.openSync,realWrite=fs.writeFileSync;
+  try{
+    const original=stage();
+    for(const dir of [parent+'/',parent+'/.'])
+      assert.throws(()=>stage(dir),/Noncanonical package staging parent/);
+    function mutate(kind){
+      let file,descriptor,writes=0,changed=false;
+      fs.openSync=function(path,flags,...options){
+        if(typeof path==='string'&&path.endsWith('/package/a')&&typeof flags==='number'&&
+          (flags&fs.constants.O_EXCL)!==0){
+          file=path;
+          const pkg=path.slice(0,-2),root=pkg.slice(0,-8);
+          if(kind==='mode')chmodSync(pkg,0o750);
+          if(kind==='package'){
+            fs.renameSync(pkg,pkg+'.original');mkdirSync(pkg,{mode:0o700});
+          }
+          if(kind==='root'){
+            fs.renameSync(root,root+'.original');mkdirSync(root,{mode:0o700});mkdirSync(pkg,{mode:0o700});
+          }
+          changed=true;
+          descriptor=realOpen(path,flags,...options);return descriptor;
+        }
+        return realOpen(path,flags,...options);
+      };
+      fs.writeFileSync=function(target,...options){
+        if(target===descriptor)writes++;
+        return realWrite(target,...options);
+      };
+      syncBuiltinESMExports();
+      try{
+        assert.throws(stage,/Package staging write ancestor changed/);
+        assert.equal(changed,true);assert.equal(writes,0);assert.equal(lstatSync(file).size,0);
+      }finally{fs.openSync=realOpen;fs.writeFileSync=realWrite;syncBuiltinESMExports();}
+    }
+    for(const kind of ['mode','package','root'])mutate(kind);
     assert.equal(stage().digest,original.digest);
   }finally{rmSync(parent,{recursive:true,force:true});}
 });
