@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,realpathSync,symlinkSync,rmSync} from 'node:fs';
+import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,realpathSync,symlinkSync,rmSync,existsSync} from 'node:fs';
 import {join,dirname} from 'node:path';
 import {tmpdir} from 'node:os';
 import {createRequire} from 'node:module';
@@ -11,7 +11,7 @@ import {createHash} from 'node:crypto';
 const require=createRequire(import.meta.url);
 const sha=b=>createHash('sha256').update(b).digest('hex');
 // Test-only application. No production data, credentials or public listener.
-test('phase 328.4 actual Next API SQLite transaction rollback and restart persistence',{skip:process.platform!=='linux',timeout:80000},async()=>{
+test('phase 328.5 actual Next API SQLite transaction rollback and restart persistence',{skip:process.platform!=='linux',timeout:80000},async()=>{
   const base=mkdtempSync(join(realpathSync(tmpdir()),'palaco-api-db-'));
   let child=null;
   const env={PATH:'/usr/bin:/bin',HOME:base,CI:'true',NEXT_TELEMETRY_DISABLED:'1',NODE_ENV:'production',TZ:'UTC',LANG:'C.UTF-8'};
@@ -31,11 +31,11 @@ test('phase 328.4 actual Next API SQLite transaction rollback and restart persis
     writeFileSync(join(base,'package.json'),JSON.stringify({name:'palaco-api-fixture',version:'1.0.0',private:true}));
     writeFileSync(join(base,'next.config.js'),"module.exports={experimental:{cpus:1},eslint:{ignoreDuringBuilds:true},serverExternalPackages:['better-sqlite3']};");
     writeFileSync(join(base,'pages/index.js'),[
-      "import {useState} from 'react';",
+      "import {useState,useEffect} from 'react';",
       "export default function Home(){",
-      "const [status,setStatus]=useState('READY');const [busy,setBusy]=useState(false);",
+      "const [status,setStatus]=useState('READY');const [busy,setBusy]=useState(false);const [hydrated,setHydrated]=useState(false);useEffect(()=>setHydrated(true),[]);",
       "async function save(){setBusy(true);try{const r=await fetch('/api/demo',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:'DEMO-001',invalid:false})});const b=await r.json();setStatus(r.status===201&&b.committed===true?'SAVED':r.status===409?'DUPLICATE':'FAILED');}catch{setStatus('FAILED');}finally{setBusy(false);}}",
-      "return <main><h1>PALACO DATABASE DEMO</h1><button id='save-demo' disabled={busy} onClick={save}>Save demonstration</button><output id='demo-status' role='status' aria-live='polite'>{status}</output></main>}"
+      "return <main><h1>PALACO DATABASE DEMO</h1><button id='save-demo' disabled={busy||!hydrated} onClick={save}>Save demonstration</button><output id='demo-status' role='status' aria-live='polite'>{status}</output></main>}"
     ].join('\n'));
     writeFileSync(join(base,'pages/api/demo.js'),[
       "import Database from 'better-sqlite3';",
@@ -99,7 +99,72 @@ test('phase 328.4 actual Next API SQLite transaction rollback and restart persis
       assert.ok(scriptBytes<=8*1024*1024);
     }
     console.log(JSON.stringify({diagnostic:'ACTUAL_NEXT_FIXTURE_UI_DELIVERY',htmlDigest:sha(markup),scriptCount:new Set(scripts).size,scriptBytes,interaction:'NOT_EXECUTED_IN_BROWSER',authorization:'DENY'}));
-    assert.deepEqual(await first('POST',{id:'DEMO-001',invalid:false}),{status:201,data:{committed:true}});
+    // Real browser, using Node 22 WebSocket and Chrome DevTools Protocol.
+    // No installation, no --no-sandbox, no public debugger.
+    const chrome=['/usr/bin/google-chrome','/usr/bin/google-chrome-stable','/usr/bin/chromium'].find(existsSync);
+    let browserVerified=false;
+    if(chrome){
+      const profile=join(base,'chrome-profile');mkdirSync(profile,{mode:0o700});
+      const browser=spawn(chrome,['--headless=new','--remote-debugging-port=0','--remote-debugging-address=127.0.0.1','--user-data-dir='+profile,'--no-first-run','--disable-background-networking','--disable-extensions','about:blank'],{env,detached:true,stdio:['ignore','ignore','ignore']});
+      let browserError=null;browser.on('error',e=>{browserError=e;});
+      let ws;
+      const delay=()=>new Promise(r=>setTimeout(r,100));
+      try{
+        const deadline=Date.now()+15000;
+        const portFile=join(profile,'DevToolsActivePort');
+        while(!existsSync(portFile)&&Date.now()<deadline){
+          if(browserError)throw browserError;
+          if(browser.exitCode!==null||browser.signalCode!==null)throw Error('Browser exited');
+          await delay();
+        }
+        const port=Number(readFileSync(portFile,'utf8').split('\n')[0]);
+        assert.ok(Number.isInteger(port)&&port>0&&port<=65535);
+        const targets=await (await fetch('http://127.0.0.1:'+port+'/json/list',{signal:AbortSignal.timeout(2000),redirect:'error'})).json();
+        const target=targets.find(t=>t.type==='page'&&t.url==='about:blank');
+        assert.ok(target);
+        const endpoint=new URL(target.webSocketDebuggerUrl);
+        assert.equal(endpoint.protocol,'ws:');assert.equal(endpoint.hostname,'127.0.0.1');assert.equal(Number(endpoint.port),port);
+        ws=new WebSocket(endpoint);
+        await new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('CDP connection timeout')),2000);ws.addEventListener('open',()=>{clearTimeout(timer);resolve();},{once:true});ws.addEventListener('error',()=>{clearTimeout(timer);reject(Error('CDP connection failed'));},{once:true});});
+        let id=0;
+        function command(method,params={}){
+          return new Promise((resolve,reject)=>{
+            const key=++id;
+            const timer=setTimeout(()=>{ws.removeEventListener('message',onMessage);reject(Error('CDP timeout '+method));},2000);
+            function onMessage(event){const response=JSON.parse(event.data);if(response.id!==key)return;clearTimeout(timer);ws.removeEventListener('message',onMessage);if(response.error)reject(Error(response.error.message));else resolve(response.result);}
+            ws.addEventListener('message',onMessage);ws.send(JSON.stringify({id:key,method,params}));
+          });
+        }
+        async function evaluate(expression){
+          const result=await command('Runtime.evaluate',{expression,returnByValue:true});
+          assert.ok(!result.exceptionDetails,'Browser evaluation exception');return result.result.value;
+        }
+        async function waitFor(expression){
+          const until=Date.now()+5000;
+          while(Date.now()<until){if(await evaluate(expression))return;await delay();}
+          throw Error('Browser state deadline');
+        }
+        await command('Page.enable');
+        await command('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
+        await command('Page.navigate',{url:first.origin+'/'});
+        await waitFor("document.querySelector('#save-demo')?.disabled===false");
+        assert.equal(await evaluate("document.querySelector('#demo-status').textContent"),'READY');
+        await evaluate("document.querySelector('#save-demo').click()");
+        await waitFor("document.querySelector('#demo-status')?.textContent==='SAVED' && !document.querySelector('#save-demo').disabled");
+        assert.equal((await first()).data.rows.length,1);
+        await evaluate("document.querySelector('#save-demo').click()");
+        await waitFor("document.querySelector('#demo-status')?.textContent==='DUPLICATE' && !document.querySelector('#save-demo').disabled");
+        assert.equal((await first()).data.receipts.length,1);
+        browserVerified=true;
+        console.log(JSON.stringify({diagnostic:'ACTUAL_CHROME_FIXTURE_INTERACTION',viewport:[390,844],hydration:'PASS',save:'PASS',duplicate:'PASS',inputMode:'DOM_CLICK',authorization:'DENY'}));
+      }finally{
+        if(ws)ws.close();
+        if(browser.pid&&browser.exitCode===null&&browser.signalCode===null){const closed=once(browser,'close');try{process.kill(-browser.pid,'SIGKILL');}catch(e){if(e.code!=='ESRCH')throw e;}await closed;}
+      }
+    }else{
+      console.log(JSON.stringify({diagnostic:'BROWSER_ACCEPTANCE_UNAVAILABLE',reason:'NO_PREINSTALLED_CHROME',authorization:'DENY'}));
+      assert.deepEqual(await first('POST',{id:'DEMO-001',invalid:false}),{status:201,data:{committed:true}});
+    }
     assert.deepEqual(await first('POST',{id:'DEMO-002',invalid:true}),{status:409,data:{committed:false}});
     assert.deepEqual(await first('POST',{id:'DEMO-001',invalid:false}),{status:409,data:{committed:false}});
     const expected={rows:[{id:'DEMO-001',value:'PALACO FIXTURE'}],receipts:[{id:'R-DEMO-001',demo_id:'DEMO-001'}]};
@@ -127,6 +192,6 @@ test('phase 328.4 actual Next API SQLite transaction rollback and restart persis
       assert.deepEqual(db.prepare('SELECT * FROM demo ORDER BY id').all(),expected.rows);
       assert.deepEqual(db.prepare('SELECT * FROM receipt ORDER BY id').all(),expected.receipts);
     }finally{db.close();}
-    console.log(JSON.stringify({diagnostic:'ACTUAL_NEXT_SQLITE_API_RESTART',digest:sha(JSON.stringify([1,expected.rows,expected.receipts])),commit:'PASS',rollback:'PASS',duplicate:'PASS',restart:'PASS',integrity:'PASS',rejectedInputs:rejected.length+2,rejectedDatabaseBytes:'UNCHANGED',uiDelivery:'HTML_AND_SCRIPT_HTTP_TEST',browserInteraction:'NOT_TESTED',networkIsolation:'NOT_ENFORCED',authorization:'DENY'}));
+    console.log(JSON.stringify({diagnostic:'ACTUAL_NEXT_SQLITE_API_RESTART',digest:sha(JSON.stringify([1,expected.rows,expected.receipts])),commit:'PASS',rollback:'PASS',duplicate:'PASS',restart:'PASS',integrity:'PASS',rejectedInputs:rejected.length+2,rejectedDatabaseBytes:'UNCHANGED',uiDelivery:'HTML_AND_SCRIPT_HTTP_TEST',browserInteraction:browserVerified?'DOM_CLICK_PASS':'NOT_TESTED',networkIsolation:'NOT_ENFORCED',authorization:'DENY'}));
   }finally{await stop();rmSync(base,{recursive:true,force:true});}
 });
