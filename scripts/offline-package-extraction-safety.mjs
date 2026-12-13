@@ -7,9 +7,23 @@ import {captureVerifiedPackagePayloads} from './verified-package-archive-content
 const sha=v=>createHash('sha256').update(v).digest('hex');
 const fields=['dev','ino','size','mtimeNs','ctimeNs','mode','nlink','uid','gid'];
 const same=(a,b)=>fields.every(k=>a[k]===b[k]);
-function syncDir(path){
+const stableDirectoryFields=['dev','ino','mode','uid','gid'];
+function syncDir(path,expected){
+  const before=lstatSync(path,{bigint:true});
+  if(!expected||!before.isDirectory()||realpathSync(path)!==path||
+    stableDirectoryFields.some(k=>before[k]!==expected[k]))
+    throw Error('Package directory identity changed before synchronization');
   const fd=openSync(path,constants.O_RDONLY|constants.O_DIRECTORY|constants.O_NOFOLLOW);
-  try{fsyncSync(fd);}finally{closeSync(fd);}
+  try{
+    const opened=fstatSync(fd,{bigint:true});
+    if(!opened.isDirectory()||!same(opened,before)||
+      !same(opened,lstatSync(path,{bigint:true}))||realpathSync(path)!==path)
+      throw Error('Package directory descriptor changed before synchronization');
+    fsyncSync(fd);
+    if(!same(opened,fstatSync(fd,{bigint:true}))||
+      !same(opened,lstatSync(path,{bigint:true}))||realpathSync(path)!==path)
+      throw Error('Package directory changed during synchronization');
+  }finally{closeSync(fd);}
 }
 function inspectFile(path,row){
   const st=lstatSync(path,{bigint:true});
@@ -67,7 +81,6 @@ export function stageVerifiedPackageArchive(bytes,compressedPin,name,version,con
     throw Error('Staging parent must be privately controlled');
   const parent=realpathSync(outputParent);
   if(parent!==outputParent)throw Error('Noncanonical package staging parent');
-  const stableDirectoryFields=['dev','ino','mode','uid','gid'];
   function verifyDirectory(path,identity){
     const current=lstatSync(path,{bigint:true});
     if(!identity||!current.isDirectory()||realpathSync(path)!==path||
@@ -148,8 +161,11 @@ export function stageVerifiedPackageArchive(bytes,compressedPin,name,version,con
       created.set(row[0],identity);
     }finally{closeSync(fd);}
   }
-  for(const row of [...ordered].reverse())if(row[1]==='DIRECTORY')syncDir(join(root,row[0]));
-  syncDir(root);syncDir(parent);
+  for(const row of [...ordered].reverse())if(row[1]==='DIRECTORY'){
+    verifyWriteAncestors(row[0]);syncDir(join(root,row[0]),created.get(row[0]));
+  }
+  verifyDirectory(parent,named);
+  syncDir(root,created.get(''));syncDir(parent,named);
   // Bind local identities across the two independent content checks without
   // incorporating machine-specific inode metadata into portable evidence.
   const first=verifyTree(root,expected);

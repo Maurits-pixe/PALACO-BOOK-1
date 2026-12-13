@@ -334,3 +334,52 @@ test('phase 349 original staging ancestors bind payload writes',{skip:process.pl
     assert.equal(stage().digest,original.digest);
   }finally{rmSync(parent,{recursive:true,force:true});}
 });
+
+test('phase 351 directory synchronization binds original directory descriptors',{skip:process.platform!=='linux'},()=>{
+  const parent=mkdtempSync(join(tmpdir(),'palaco-stage-sync-'));
+  const bytes=archive(entry('package/a','payload')),pin=sha512(bytes);
+  const report=inspectVerifiedPackageArchive(bytes,pin,'fixture','1.0.0');
+  const stage=()=>stageVerifiedPackageArchive(bytes,pin,'fixture','1.0.0',report.digest,parent);
+  const realOpen=fs.openSync,realSync=fs.fsyncSync,realClose=fs.closeSync;
+  try{
+    const original=stage();
+    function mutate(kind,diagnostic,expectedSyncs){
+      let dir,descriptor,syncs=0,closes=0;
+      fs.openSync=function(path,flags,...options){
+        if(typeof path==='string'&&path.endsWith('/package')&&typeof flags==='number'&&
+          (flags&fs.constants.O_DIRECTORY)!==0){
+          dir=path;
+          if(kind==='replace'){
+            fs.renameSync(dir,dir+'.original');mkdirSync(dir,{mode:0o700});
+          }
+          descriptor=realOpen(path,flags,...options);return descriptor;
+        }
+        return realOpen(path,flags,...options);
+      };
+      fs.fsyncSync=function(fd){
+        if(fd===descriptor){
+          syncs++;
+          realSync(fd);
+          if(kind==='mode')chmodSync(dir,0o750);
+          return;
+        }
+        return realSync(fd);
+      };
+      fs.closeSync=function(fd){
+        if(fd===descriptor)closes++;
+        return realClose(fd);
+      };
+      syncBuiltinESMExports();
+      try{
+        assert.throws(stage,diagnostic);
+        assert.ok(dir);assert.equal(syncs,expectedSyncs);assert.equal(closes,1);
+      }finally{
+        fs.openSync=realOpen;fs.fsyncSync=realSync;fs.closeSync=realClose;
+        syncBuiltinESMExports();
+      }
+    }
+    mutate('replace',/Package directory descriptor changed before synchronization/,0);
+    mutate('mode',/Package directory changed during synchronization/,1);
+    assert.equal(stage().digest,original.digest);
+  }finally{rmSync(parent,{recursive:true,force:true});}
+});
