@@ -217,7 +217,12 @@ test('phase 328.5 actual Next API SQLite transaction rollback and restart persis
       throw Error('API runtime readiness deadline');
     }
     const first=await start();
+    const expected={rows:[{id:'DEMO-001',value:'PALACO FIXTURE'}],receipts:[{id:'R-DEMO-001',demo_id:'DEMO-001'}]};
+    const databasePath=join(base,'fixture.sqlite');
+    const databaseDigest=()=>sha(readFileSync(databasePath));
+    const verifyCommittedState=async()=>assert.deepEqual(await first(),{status:200,data:expected});
     assert.deepEqual(await first(),{status:200,data:{rows:[],receipts:[]}});
+    const emptyDigest=databaseDigest();
     const page=await fetch(first.origin+'/',{redirect:'error',signal:AbortSignal.timeout(2000)});
     assert.equal(page.status,200);
     assert.match(page.headers.get('content-type'),/^text\/html\b/);
@@ -279,10 +284,13 @@ test('phase 328.5 actual Next API SQLite transaction rollback and restart persis
         }
         await clickSave();
         await waitFor("document.querySelector('#demo-status')?.textContent==='SAVED' && !document.querySelector('#save-demo').disabled");
-        assert.equal((await first()).data.rows.length,1);
+        await verifyCommittedState();
+        const savedDigest=databaseDigest();
+        assert.notEqual(savedDigest,emptyDigest,'Successful UI save did not change database bytes');
         await clickSave();
         await waitFor("document.querySelector('#demo-status')?.textContent==='DUPLICATE' && !document.querySelector('#save-demo').disabled");
-        assert.equal((await first()).data.receipts.length,1);
+        await verifyCommittedState();
+        assert.equal(databaseDigest(),savedDigest,'Duplicate UI save changed database bytes');
         browserVerified=true;
         console.log(JSON.stringify({diagnostic:'ACTUAL_CHROME_FIXTURE_INTERACTION',viewport:[390,844],hydration:'PASS',save:'PASS',duplicate:'PASS',inputMode:'DOM_CLICK',authorization:'DENY'}));
       }finally{
@@ -293,12 +301,16 @@ test('phase 328.5 actual Next API SQLite transaction rollback and restart persis
       console.log(JSON.stringify({diagnostic:'BROWSER_ACCEPTANCE_UNAVAILABLE',reason:'NO_PREINSTALLED_CHROME',authorization:'DENY'}));
       assert.deepEqual(await first('POST',{id:'DEMO-001',invalid:false}),{status:201,data:{committed:true}});
     }
+    await verifyCommittedState();
+    const committedDigest=databaseDigest();
+    assert.notEqual(committedDigest,emptyDigest,'Successful save did not change database bytes');
     assert.deepEqual(await first('POST',{id:'DEMO-002',invalid:true}),{status:409,data:{committed:false}});
+    await verifyCommittedState();
+    assert.equal(databaseDigest(),committedDigest,'Rolled-back transaction changed database bytes');
     assert.deepEqual(await first('POST',{id:'DEMO-001',invalid:false}),{status:409,data:{committed:false}});
-    const expected={rows:[{id:'DEMO-001',value:'PALACO FIXTURE'}],receipts:[{id:'R-DEMO-001',demo_id:'DEMO-001'}]};
-    assert.deepEqual(await first(),{status:200,data:expected});
-    const databasePath=join(base,'fixture.sqlite');
-    const beforeRejected=sha(readFileSync(databasePath));
+    await verifyCommittedState();
+    assert.equal(databaseDigest(),committedDigest,'Duplicate API save changed database bytes');
+    const beforeRejected=databaseDigest();
     const rejected=[null,[],{},'DEMO-002',{id:'DEMO-002'},{id:'DEMO-003',invalid:false},{id:'DEMO-002',invalid:'false'},{id:'DEMO-002',invalid:false,extra:true}];
     for(const input of rejected){
       assert.deepEqual(await first('POST',input),{status:400,data:null});
@@ -308,9 +320,12 @@ test('phase 328.5 actual Next API SQLite transaction rollback and restart persis
     assert.deepEqual(await first('DELETE'),{status:405,data:null});
     assert.equal(sha(readFileSync(databasePath)),beforeRejected,'Rejected method or media type changed database bytes');
     assert.deepEqual(await first(),{status:200,data:expected});
+    assert.equal(databaseDigest(),committedDigest,'Rejected operations changed committed database bytes');
     await stop();
+    assert.equal(databaseDigest(),committedDigest,'Server stop changed committed database bytes');
     const second=await start();
     assert.deepEqual(await second(),{status:200,data:expected});
+    assert.equal(databaseDigest(),committedDigest,'Server restart changed committed database bytes');
     await stop();
     const Database=require('better-sqlite3');
     const db=new Database(join(base,'fixture.sqlite'),{readonly:true,fileMustExist:true});
