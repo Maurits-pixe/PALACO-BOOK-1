@@ -57,31 +57,65 @@ function verifyBrowserNavigation(result){
 // Retry read-only discovery within a single monotonic deadline; never replay UI writes.
 async function discoverBrowserTarget(profile,browser,readError,budget=15000){
   const deadline=performance.now()+budget,portFile=join(profile,'DevToolsActivePort');
-  let lastError;
+  let lastError,lastStage='NOT_STARTED',attempts=0;
   while(performance.now()<deadline){
     const failure=readError();
     if(failure)throw failure;
     if(browser.exitCode!==null||browser.signalCode!==null)throw Error('Browser exited during discovery');
     try{
+      attempts++;lastStage='PORT_FILE';
       const lines=readFileSync(portFile,'utf8').split('\n'),raw=lines[0];
+      lastStage='PORT_VALIDATION';
       if(!/^[1-9][0-9]{0,4}$/.test(raw))throw Error('DevTools port not ready');
       const port=Number(raw);
       if(port>65535)throw Error('DevTools port out of range');
       const remaining=Math.floor(deadline-performance.now());
       if(remaining<=0)break;
+      lastStage='HTTP_DISCOVERY';
       const response=await fetch('http://127.0.0.1:'+port+'/json/list',{
         signal:AbortSignal.timeout(Math.min(2000,remaining)),redirect:'error'
       });
+      lastStage='HTTP_STATUS';
       if(response.status!==200){await response.body?.cancel();throw Error('DevTools HTTP '+response.status);}
-      const targets=JSON.parse((await readBoundedResponse(response,65536,'DevTools discovery')).toString('utf8'));
+      lastStage='RESPONSE_BODY';
+      const body=await readBoundedResponse(response,65536,'DevTools discovery');
+      lastStage='TARGET_JSON';
+      const targets=JSON.parse(body.toString('utf8'));
+      lastStage='TARGET_IDENTITY';
       const endpoint=selectBrowserEndpoint(targets,port);
       if(performance.now()>=deadline)break;
+      lastStage='PROCESS_CONTINUITY';
+      const lateFailure=readError();
+      if(lateFailure)throw lateFailure;
+      if(browser.exitCode!==null||browser.signalCode!==null)
+        throw Error('Browser exited during discovery');
       return endpoint;
-    }catch(error){lastError=error;}
+    }catch(error){
+      if(lastStage==='PROCESS_CONTINUITY')throw error;
+      lastError=error;
+    }
     const remaining=deadline-performance.now();
     if(remaining>0)await new Promise(r=>setTimeout(r,Math.min(100,remaining)));
   }
-  throw Error('Browser DevTools readiness deadline: '+(lastError?.message||'no discovery response'),{cause:lastError});
+  // Report only bounded, known diagnostic categories, never profile paths,
+  // raw response bodies or arbitrary errors supplied by the peer.
+  const allowedCodes=new Set(['ENOENT','EACCES','ECONNREFUSED','ECONNRESET','ETIMEDOUT','UND_ERR_SOCKET','UND_ERR_CONNECT_TIMEOUT']);
+  const candidate=lastError?.cause?.code??lastError?.code;
+  const code=allowedCodes.has(candidate)?candidate:
+    lastError?.name==='TimeoutError'?'TIMEOUT':
+    lastError?.name==='SyntaxError'?'INVALID_JSON':'UNCLASSIFIED';
+  const knownReasons=new Map([
+    ['DevTools port not ready','PORT_NOT_READY'],
+    ['DevTools port out of range','PORT_OUT_OF_RANGE'],
+    ['Browser page target missing or ambiguous','PAGE_MISSING_OR_AMBIGUOUS'],
+    ['Invalid DevTools target inventory','INVALID_INVENTORY'],
+    ['Invalid DevTools target identity','INVALID_TARGET_ID'],
+    ['Duplicate DevTools target identity','DUPLICATE_TARGET_ID'],
+    ['Invalid local DevTools endpoint','ENDPOINT_MISMATCH'],
+    ['DevTools discovery response budget','RESPONSE_BUDGET']
+  ]);
+  const reason=knownReasons.get(lastError?.message)??code;
+  throw Error('Browser DevTools readiness deadline: stage='+lastStage+' reason='+reason+' attempts='+attempts);
 }
 
 // Observe one opening attempt, including early closure and listener cleanup.
@@ -249,9 +283,15 @@ test('phase 328.5 actual Next API SQLite transaction rollback and restart persis
     if(chrome){
       const profile=join(base,'chrome-profile');mkdirSync(profile,{mode:0o700});
       const browser=spawn(chrome,['--headless=new','--remote-debugging-port=0','--remote-debugging-address=127.0.0.1','--user-data-dir='+profile,'--no-first-run','--disable-background-networking','--disable-extensions','--disable-component-update','--no-default-browser-check','about:blank'],{env,detached:true,stdio:['ignore','ignore','pipe']});
-      let browserLogBytes=0;
-      browser.stderr.on('data',chunk=>{browserLogBytes+=chunk.length;if(browserLogBytes>1024*1024){try{process.kill(-browser.pid,'SIGKILL');}catch{}}});
-      let browserError=null;browser.on('error',e=>{browserError=e;});
+      let browserLogBytes=0,browserError=null;
+      browser.stderr.on('data',chunk=>{
+        browserLogBytes+=chunk.length;
+        if(browserLogBytes>1024*1024&&!browserError){
+          browserError=Error('Browser runtime log budget');
+          try{process.kill(-browser.pid,'SIGKILL');}catch{}
+        }
+      });
+      browser.on('error',e=>{browserError??=e;});
       let ws;
       const delay=()=>new Promise(r=>setTimeout(r,100));
       try{
@@ -531,4 +571,41 @@ test('phase 359 live browser target and navigation must match before UI mutation
     {frameId:'a'.repeat(129)},{frameId:'frame-1',errorText:'net::ERR_ABORTED'},
     {frameId:'frame-1',isDownload:true},{frameId:'frame-1',isDownload:'false'}])
     assert.throws(()=>verifyBrowserNavigation(result),/Browser navigation not confirmed/);
+});
+
+test('phase 361 DevTools readiness diagnostics and late browser exit remain fail-closed',{timeout:10000},async()=>{
+  const profile=mkdtempSync(join(realpathSync(tmpdir()),'palaco-devtools-diagnostics-'));
+  const browser={exitCode:null,signalCode:null};
+  let mode='invalid',requests=0;
+  const server=createHttpServer((req,res)=>{
+    requests++;
+    res.setHeader('Content-Type','application/json');
+    const endpoint='ws://127.0.0.1:'+server.address().port+'/devtools/page/fixture';
+    if(mode==='exit')browser.exitCode=1;
+    res.end(JSON.stringify([{id:'fixture',type:'page',url:'about:blank',
+      webSocketDebuggerUrl:mode==='invalid'?endpoint+'?private-marker=not-for-logs':endpoint}]));
+  });
+  try{
+    await assert.rejects(discoverBrowserTarget(profile,browser,()=>null,200),error=>{
+      assert.match(error.message,/stage=PORT_FILE reason=ENOENT attempts=\d+/);
+      assert.ok(!error.message.includes(profile));return true;
+    });
+    server.listen(0,'127.0.0.1');await once(server,'listening');
+    writeFileSync(join(profile,'DevToolsActivePort'),String(server.address().port)+'\n/devtools/browser/fixture\n');
+    await assert.rejects(discoverBrowserTarget(profile,browser,()=>null,500),error=>{
+      assert.match(error.message,/stage=TARGET_IDENTITY reason=ENDPOINT_MISMATCH attempts=\d+/);
+      assert.ok(!error.message.includes('private-marker'));return true;
+    });
+    assert.ok(requests>0);
+    mode='exit';requests=0;
+    await assert.rejects(discoverBrowserTarget(profile,browser,()=>null,2000),/Browser exited during discovery/);
+    assert.equal(requests,1);
+    browser.exitCode=null;mode='valid';requests=0;
+    assert.equal((await discoverBrowserTarget(profile,browser,()=>null,2000)).pathname,'/devtools/page/fixture');
+    assert.equal(requests,1);
+  }finally{
+    server.closeAllConnections();
+    if(server.listening)await new Promise(resolve=>server.close(resolve));
+    rmSync(profile,{recursive:true,force:true});
+  }
 });
