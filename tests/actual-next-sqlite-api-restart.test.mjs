@@ -705,7 +705,8 @@ test('phase 365 port file descriptor continuity under real filesystem mutations'
       writeFileSync(path,valid);
       let descriptor,reads=0,closes=0,mutated=false;
       fs.openSync=function(name,...args){
-        if(name!==path)return real.open(name,...args);
+        if(name!==path||typeof args[0]!=='number'||!(args[0]&constants.O_NOFOLLOW))
+          return real.open(name,...args);
         if(mode==='replace-before-open'){
           fs.renameSync(path,alias);
           writeFileSync(path,valid);
