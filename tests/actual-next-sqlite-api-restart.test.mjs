@@ -39,6 +39,20 @@ function selectBrowserEndpoint(targets,port){
   if(target.webSocketDebuggerUrl!==canonical)throw Error('Invalid local DevTools endpoint');
   return new URL(canonical);
 }
+// Reconcile the live CDP session with the page selected during discovery.
+function verifyConnectedBrowserTarget(result,endpoint){
+  const target=result?.targetInfo;
+  const expected=endpoint.pathname.slice('/devtools/page/'.length);
+  if(!target||target.targetId!==expected||target.type!=='page'||target.url!=='about:blank')
+    throw Error('Connected DevTools target identity mismatch');
+}
+function verifyBrowserNavigation(result){
+  if(!result||typeof result.frameId!=='string'||result.frameId.length<1||
+    result.frameId.length>128||/[^A-Za-z0-9_-]/.test(result.frameId)||
+    Object.hasOwn(result,'errorText')||
+    (Object.hasOwn(result,'isDownload')&&result.isDownload!==false))
+    throw Error('Browser navigation not confirmed');
+}
 // A DevTools port file can appear before Chrome serves its target inventory.
 // Retry read-only discovery within a single monotonic deadline; never replay UI writes.
 async function discoverBrowserTarget(profile,browser,readError,budget=15000){
@@ -250,15 +264,23 @@ test('phase 328.5 actual Next API SQLite transaction rollback and restart persis
           while(Date.now()<until){if(await evaluate(expression))return;await delay();}
           throw Error('Browser state deadline');
         }
+        verifyConnectedBrowserTarget(await command('Target.getTargetInfo'),endpoint);
         await command('Page.enable');
         await command('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
-        await command('Page.navigate',{url:first.origin+'/'});
+        const expectedPage=first.origin+'/';
+        verifyBrowserNavigation(await command('Page.navigate',{url:expectedPage}));
         await waitFor("document.querySelector('#save-demo')?.disabled===false");
+        assert.equal(await evaluate('location.href'),expectedPage);
         assert.equal(await evaluate("document.querySelector('#demo-status').textContent"),'READY');
-        await evaluate("document.querySelector('#save-demo').click()");
+        // Check the page and perform each mutation in the same evaluation.
+        async function clickSave(){
+          const clicked=await evaluate(`(()=>{if(location.href!==${JSON.stringify(expectedPage)})return false;const button=document.querySelector('#save-demo');if(!button||button.disabled)return false;button.click();return true;})()`);
+          assert.equal(clicked,true,'Browser page or save control changed');
+        }
+        await clickSave();
         await waitFor("document.querySelector('#demo-status')?.textContent==='SAVED' && !document.querySelector('#save-demo').disabled");
         assert.equal((await first()).data.rows.length,1);
-        await evaluate("document.querySelector('#save-demo').click()");
+        await clickSave();
         await waitFor("document.querySelector('#demo-status')?.textContent==='DUPLICATE' && !document.querySelector('#save-demo').disabled");
         assert.equal((await first()).data.receipts.length,1);
         browserVerified=true;
@@ -477,4 +499,19 @@ test('phase 358 DevTools discovery binds one unique page to its canonical endpoi
     'ws://user@127.0.0.1:9222/devtools/page/fixture',
     canonical.replace('ws:','wss:')
   ])assert.throws(()=>selectBrowserEndpoint([{...page,webSocketDebuggerUrl:endpoint}],port),/Invalid local DevTools endpoint/);
+});
+
+test('phase 359 live browser target and navigation must match before UI mutations',()=>{
+  const endpoint=new URL('ws://127.0.0.1:9222/devtools/page/fixture');
+  const targetInfo={targetId:'fixture',type:'page',url:'about:blank'};
+  assert.doesNotThrow(()=>verifyConnectedBrowserTarget({targetInfo},endpoint));
+  for(const result of [null,{}, {targetInfo:{...targetInfo,targetId:'other'}},
+    {targetInfo:{...targetInfo,type:'worker'}},{targetInfo:{...targetInfo,url:'http://127.0.0.1:1234/'}}])
+    assert.throws(()=>verifyConnectedBrowserTarget(result,endpoint),/Connected DevTools target identity mismatch/);
+  assert.doesNotThrow(()=>verifyBrowserNavigation({frameId:'frame-1',loaderId:'loader-1'}));
+  assert.doesNotThrow(()=>verifyBrowserNavigation({frameId:'frame-1',isDownload:false}));
+  for(const result of [null,{}, {frameId:''},{frameId:1},{frameId:'bad/frame'},
+    {frameId:'a'.repeat(129)},{frameId:'frame-1',errorText:'net::ERR_ABORTED'},
+    {frameId:'frame-1',isDownload:true},{frameId:'frame-1',isDownload:'false'}])
+    assert.throws(()=>verifyBrowserNavigation(result),/Browser navigation not confirmed/);
 });
