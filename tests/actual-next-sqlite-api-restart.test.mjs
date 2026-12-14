@@ -57,48 +57,51 @@ function verifyBrowserNavigation(result){
 // Retry read-only discovery within a single monotonic deadline; never replay UI writes.
 async function discoverBrowserTarget(profile,browser,readError,budget=15000){
   const deadline=performance.now()+budget,portFile=join(profile,'DevToolsActivePort');
-  let lastError,lastStage='NOT_STARTED',attempts=0;
+  let lastFailure=null,stage='NOT_STARTED',attempts=0;
   while(performance.now()<deadline){
     const failure=readError();
     if(failure)throw failure;
     if(browser.exitCode!==null||browser.signalCode!==null)throw Error('Browser exited during discovery');
     try{
-      attempts++;lastStage='PORT_FILE';
+      attempts++;stage='PORT_FILE';
       const lines=readFileSync(portFile,'utf8').split('\n'),raw=lines[0];
-      lastStage='PORT_VALIDATION';
+      stage='PORT_VALIDATION';
       if(!/^[1-9][0-9]{0,4}$/.test(raw))throw Error('DevTools port not ready');
       const port=Number(raw);
       if(port>65535)throw Error('DevTools port out of range');
       const remaining=Math.floor(deadline-performance.now());
       if(remaining<=0)break;
-      lastStage='HTTP_DISCOVERY';
+      stage='HTTP_DISCOVERY';
       const response=await fetch('http://127.0.0.1:'+port+'/json/list',{
         signal:AbortSignal.timeout(Math.min(2000,remaining)),redirect:'error'
       });
-      lastStage='HTTP_STATUS';
+      stage='HTTP_STATUS';
       if(response.status!==200){await response.body?.cancel();throw Error('DevTools HTTP '+response.status);}
-      lastStage='RESPONSE_BODY';
+      stage='RESPONSE_BODY';
       const body=await readBoundedResponse(response,65536,'DevTools discovery');
-      lastStage='TARGET_JSON';
+      stage='TARGET_JSON';
       const targets=JSON.parse(body.toString('utf8'));
-      lastStage='TARGET_IDENTITY';
+      stage='TARGET_IDENTITY';
       const endpoint=selectBrowserEndpoint(targets,port);
       if(performance.now()>=deadline)break;
-      lastStage='PROCESS_CONTINUITY';
+      stage='PROCESS_CONTINUITY';
       const lateFailure=readError();
       if(lateFailure)throw lateFailure;
       if(browser.exitCode!==null||browser.signalCode!==null)
         throw Error('Browser exited during discovery');
       return endpoint;
     }catch(error){
-      if(lastStage==='PROCESS_CONTINUITY')throw error;
-      lastError=error;
+      if(stage==='PROCESS_CONTINUITY')throw error;
+      // Capture the stage and error together. A later unfinished attempt
+      // must not change the attribution of a previously observed failure.
+      lastFailure={stage,error,attempt:attempts};
     }
     const remaining=deadline-performance.now();
     if(remaining>0)await new Promise(r=>setTimeout(r,Math.min(100,remaining)));
   }
   // Report only bounded, known diagnostic categories, never profile paths,
   // raw response bodies or arbitrary errors supplied by the peer.
+  const lastError=lastFailure?.error;
   const allowedCodes=new Set(['ENOENT','EACCES','ECONNREFUSED','ECONNRESET','ETIMEDOUT','UND_ERR_SOCKET','UND_ERR_CONNECT_TIMEOUT']);
   const candidate=lastError?.cause?.code??lastError?.code;
   const code=allowedCodes.has(candidate)?candidate:
@@ -114,8 +117,9 @@ async function discoverBrowserTarget(profile,browser,readError,budget=15000){
     ['Invalid local DevTools endpoint','ENDPOINT_MISMATCH'],
     ['DevTools discovery response budget','RESPONSE_BUDGET']
   ]);
-  const reason=knownReasons.get(lastError?.message)??code;
-  throw Error('Browser DevTools readiness deadline: stage='+lastStage+' reason='+reason+' attempts='+attempts);
+  const reason=lastFailure?(knownReasons.get(lastError?.message)??code):'NO_COMPLETED_FAILURE';
+  throw Error('Browser DevTools readiness deadline: stage='+(lastFailure?.stage??'NONE')+
+    ' reason='+reason+' attempts='+attempts+' failedAttempt='+(lastFailure?.attempt??0));
 }
 
 // Observe one opening attempt, including early closure and listener cleanup.
@@ -590,10 +594,15 @@ test('phase 361 DevTools readiness diagnostics and late browser exit remain fail
       assert.match(error.message,/stage=PORT_FILE reason=ENOENT attempts=\d+/);
       assert.ok(!error.message.includes(profile));return true;
     });
+    // No attempt completed when the initial deadline is already exhausted.
+    await assert.rejects(discoverBrowserTarget(profile,browser,()=>null,0),
+      /stage=NONE reason=NO_COMPLETED_FAILURE attempts=0 failedAttempt=0/);
     server.listen(0,'127.0.0.1');await once(server,'listening');
     writeFileSync(join(profile,'DevToolsActivePort'),String(server.address().port)+'\n/devtools/browser/fixture\n');
     await assert.rejects(discoverBrowserTarget(profile,browser,()=>null,500),error=>{
-      assert.match(error.message,/stage=TARGET_IDENTITY reason=ENDPOINT_MISMATCH attempts=\d+/);
+      assert.match(error.message,/stage=TARGET_IDENTITY reason=ENDPOINT_MISMATCH attempts=\d+ failedAttempt=\d+/);
+      const [,attempts,failedAttempt]=error.message.match(/attempts=(\d+) failedAttempt=(\d+)/);
+      assert.ok(Number(failedAttempt)>=1&&Number(failedAttempt)<=Number(attempts));
       assert.ok(!error.message.includes('private-marker'));return true;
     });
     assert.ok(requests>0);
