@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,realpathSync,symlinkSync,rmSync,existsSync} from 'node:fs';
+import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,realpathSync,symlinkSync,rmSync,existsSync,lstatSync,fstatSync,openSync,readSync,closeSync,constants} from 'node:fs';
 import {join,dirname} from 'node:path';
 import {tmpdir} from 'node:os';
 import {createRequire} from 'node:module';
@@ -53,6 +53,32 @@ function verifyBrowserNavigation(result){
     (Object.hasOwn(result,'isDownload')&&result.isDownload!==false))
     throw Error('Browser navigation not confirmed');
 }
+// Read a small, regular port file from the private browser profile.
+// Do not follow symlinks or block on special files substituted at open.
+function readDevToolsPortFile(path){
+  const before=lstatSync(path,{bigint:true});
+  if(!before.isFile()||before.nlink!==1n)throw Error('Invalid DevTools port file type');
+  if(before.size<1n)throw Error('DevTools port not ready');
+  if(before.size>1024n)throw Error('DevTools port file budget');
+  const fd=openSync(path,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
+  const fields=['dev','ino','size','mode','nlink','uid','gid','mtimeNs','ctimeNs'];
+  const same=(a,b)=>a.isFile()&&b.isFile()&&fields.every(k=>a[k]===b[k]);
+  try{
+    const opened=fstatSync(fd,{bigint:true});
+    if(!same(before,opened))throw Error('DevTools port file changed');
+    const bytes=Buffer.alloc(Number(opened.size));let offset=0;
+    while(offset<bytes.length){
+      const count=readSync(fd,bytes,offset,bytes.length-offset,null);
+      if(!count)throw Error('DevTools port file changed');
+      offset+=count;
+    }
+    if(readSync(fd,Buffer.alloc(1),0,1,null))throw Error('DevTools port file changed');
+    const finalDescriptor=fstatSync(fd,{bigint:true}),finalName=lstatSync(path,{bigint:true});
+    if(!same(opened,finalDescriptor)||!same(opened,finalName))
+      throw Error('DevTools port file changed');
+    return bytes.toString('utf8');
+  }finally{closeSync(fd);}
+}
 // A DevTools port file can appear before Chrome serves its target inventory.
 // Retry read-only discovery within a single monotonic deadline; never replay UI writes.
 async function discoverBrowserTarget(profile,browser,readError,budget=15000,now=()=>performance.now()){
@@ -64,7 +90,7 @@ async function discoverBrowserTarget(profile,browser,readError,budget=15000,now=
     if(browser.exitCode!==null||browser.signalCode!==null)throw Error('Browser exited during discovery');
     try{
       attempts++;stage='PORT_FILE';
-      const lines=readFileSync(portFile,'utf8').split('\n'),raw=lines[0];
+      const lines=readDevToolsPortFile(portFile).split('\n'),raw=lines[0];
       stage='PORT_VALIDATION';
       if(!/^[1-9][0-9]{0,4}$/.test(raw))throw Error('DevTools port not ready');
       const port=Number(raw);
@@ -110,6 +136,9 @@ async function discoverBrowserTarget(profile,browser,readError,budget=15000,now=
     lastError?.name==='SyntaxError'?'INVALID_JSON':'UNCLASSIFIED';
   const knownReasons=new Map([
     ['DevTools port not ready','PORT_NOT_READY'],
+    ['Invalid DevTools port file type','PORT_FILE_TYPE'],
+    ['DevTools port file budget','PORT_FILE_BUDGET'],
+    ['DevTools port file changed','PORT_FILE_CHANGED'],
     ['DevTools port out of range','PORT_OUT_OF_RANGE'],
     ['Browser page target missing or ambiguous','PAGE_MISSING_OR_AMBIGUOUS'],
     ['Invalid DevTools target inventory','INVALID_INVENTORY'],
@@ -632,4 +661,28 @@ test('phase 361 DevTools readiness diagnostics and late browser exit remain fail
     if(server.listening)await new Promise(resolve=>server.close(resolve));
     rmSync(profile,{recursive:true,force:true});
   }
+});
+
+test('phase 364 DevTools port file reads are bounded and reject unsafe file types',{skip:process.platform!=='linux'},()=>{
+  const profile=mkdtempSync(join(realpathSync(tmpdir()),'palaco-devtools-port-'));
+  const path=join(profile,'DevToolsActivePort'),original=join(profile,'original');
+  try{
+    assert.throws(()=>readDevToolsPortFile(path),{code:'ENOENT'});
+    mkdirSync(path);
+    assert.throws(()=>readDevToolsPortFile(path),/Invalid DevTools port file type/);
+    rmSync(path,{recursive:true});
+    writeFileSync(original,'9222\n/devtools/browser/fixture\n');
+    symlinkSync(original,path);
+    assert.throws(()=>readDevToolsPortFile(path),/Invalid DevTools port file type/);
+    rmSync(path);
+    writeFileSync(path,'');
+    assert.throws(()=>readDevToolsPortFile(path),/DevTools port not ready/);
+    writeFileSync(path,Buffer.alloc(1025,65));
+    assert.throws(()=>readDevToolsPortFile(path),/DevTools port file budget/);
+    writeFileSync(path,Buffer.alloc(1024,65));
+    assert.equal(Buffer.byteLength(readDevToolsPortFile(path)),1024);
+    const valid='9222\n/devtools/browser/fixture\n';
+    writeFileSync(path,valid);
+    assert.equal(readDevToolsPortFile(path),valid);
+  }finally{rmSync(profile,{recursive:true,force:true});}
 });
