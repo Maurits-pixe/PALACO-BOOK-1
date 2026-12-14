@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,realpathSync,symlinkSync,rmSync,existsSync,lstatSync,fstatSync,openSync,readSync,closeSync,constants} from 'node:fs';
 import {join,dirname} from 'node:path';
 import {tmpdir} from 'node:os';
-import {createRequire} from 'node:module';
+import {createRequire,syncBuiltinESMExports} from 'node:module';
+import fs from 'node:fs';
 import {spawn,spawnSync} from 'node:child_process';
 import {createServer} from 'node:net';
 import {createServer as createHttpServer} from 'node:http';
@@ -685,4 +686,67 @@ test('phase 364 DevTools port file reads are bounded and reject unsafe file type
     writeFileSync(path,valid);
     assert.equal(readDevToolsPortFile(path),valid);
   }finally{rmSync(profile,{recursive:true,force:true});}
+});
+
+test('phase 365 port file descriptor continuity under real filesystem mutations',{skip:process.platform!=='linux'},()=>{
+  const profile=mkdtempSync(join(realpathSync(tmpdir()),'palaco-devtools-port-race-'));
+  const path=join(profile,'DevToolsActivePort'),alias=join(profile,'alias');
+  const valid='9222\n/devtools/browser/fixture\n';
+  const real={open:fs.openSync,read:fs.readSync,close:fs.closeSync};
+  function restore(){
+    fs.openSync=real.open;fs.readSync=real.read;fs.closeSync=real.close;syncBuiltinESMExports();
+  }
+  try{
+    writeFileSync(path,valid);
+    fs.linkSync(path,alias);
+    assert.throws(()=>readDevToolsPortFile(path),/Invalid DevTools port file type/);
+    rmSync(alias);
+    for(const mode of ['replace-before-open','replace-after-read','truncate','grow','mtime','read-error','partial-read']){
+      writeFileSync(path,valid);
+      let descriptor,reads=0,closes=0,mutated=false;
+      fs.openSync=function(name,...args){
+        if(name!==path)return real.open(name,...args);
+        if(mode==='replace-before-open'){
+          fs.renameSync(path,alias);
+          writeFileSync(path,valid);
+          mutated=true;
+        }
+        descriptor=real.open(name,...args);return descriptor;
+      };
+      fs.readSync=function(fd,buffer,offset,length,position){
+        if(fd!==descriptor)return real.read(fd,buffer,offset,length,position);
+        reads++;
+        if(mode==='read-error')throw Error('fixture read failure');
+        if(mode==='partial-read')return real.read(fd,buffer,offset,Math.min(length,3),position);
+        if(reads===1&&mode==='truncate'){
+          fs.truncateSync(path,0);mutated=true;
+        }
+        const count=real.read(fd,buffer,offset,length,position);
+        if(reads===1){
+          if(mode==='replace-after-read'){
+            fs.renameSync(path,alias);writeFileSync(path,valid);mutated=true;
+          }else if(mode==='grow'){
+            fs.appendFileSync(path,'extra');mutated=true;
+          }else if(mode==='mtime'){
+            fs.utimesSync(path,1,1);mutated=true;
+          }
+        }
+        return count;
+      };
+      fs.closeSync=function(fd){if(fd===descriptor)closes++;return real.close(fd);};
+      syncBuiltinESMExports();
+      try{
+        if(mode==='partial-read'){
+          assert.equal(readDevToolsPortFile(path),valid);
+          assert.ok(reads>2);
+        }else{
+          assert.throws(()=>readDevToolsPortFile(path),mode==='read-error'?/fixture read failure/:/DevTools port file changed/);
+          if(mode==='replace-before-open')assert.equal(reads,0);
+          else assert.ok(reads>=1);
+          if(mode!=='read-error')assert.equal(mutated,true);
+        }
+        assert.equal(closes,1,'Descriptor must close exactly once: '+mode);
+      }finally{restore();if(existsSync(alias))rmSync(alias);}
+    }
+  }finally{restore();rmSync(profile,{recursive:true,force:true});}
 });
