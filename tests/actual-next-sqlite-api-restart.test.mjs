@@ -81,7 +81,7 @@ async function discoverBrowserTarget(profile,browser,readError,budget=15000){
     const remaining=deadline-performance.now();
     if(remaining>0)await new Promise(r=>setTimeout(r,Math.min(100,remaining)));
   }
-  throw Error('Browser DevTools readiness deadline',{cause:lastError});
+  throw Error('Browser DevTools readiness deadline: '+(lastError?.message||'no discovery response'),{cause:lastError});
 }
 
 // Observe one opening attempt, including early closure and listener cleanup.
@@ -248,12 +248,14 @@ test('phase 328.5 actual Next API SQLite transaction rollback and restart persis
     let browserVerified=false;
     if(chrome){
       const profile=join(base,'chrome-profile');mkdirSync(profile,{mode:0o700});
-      const browser=spawn(chrome,['--headless=new','--remote-debugging-port=0','--remote-debugging-address=127.0.0.1','--user-data-dir='+profile,'--no-first-run','--disable-background-networking','--disable-extensions','about:blank'],{env,detached:true,stdio:['ignore','ignore','ignore']});
+      const browser=spawn(chrome,['--headless=new','--remote-debugging-port=0','--remote-debugging-address=127.0.0.1','--user-data-dir='+profile,'--no-first-run','--disable-background-networking','--disable-extensions','--disable-component-update','--no-default-browser-check','about:blank'],{env,detached:true,stdio:['ignore','ignore','pipe']});
+      let browserLogBytes=0;
+      browser.stderr.on('data',chunk=>{browserLogBytes+=chunk.length;if(browserLogBytes>1024*1024){try{process.kill(-browser.pid,'SIGKILL');}catch{}}});
       let browserError=null;browser.on('error',e=>{browserError=e;});
       let ws;
       const delay=()=>new Promise(r=>setTimeout(r,100));
       try{
-        const endpoint=await discoverBrowserTarget(profile,browser,()=>browserError);
+        const endpoint=await discoverBrowserTarget(profile,browser,()=>browserError,25000);
         ws=new WebSocket(endpoint);
         await awaitBrowserSocketOpen(ws);
         let id=0;
