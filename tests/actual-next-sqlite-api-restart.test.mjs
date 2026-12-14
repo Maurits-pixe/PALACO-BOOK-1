@@ -55,10 +55,10 @@ function verifyBrowserNavigation(result){
 }
 // A DevTools port file can appear before Chrome serves its target inventory.
 // Retry read-only discovery within a single monotonic deadline; never replay UI writes.
-async function discoverBrowserTarget(profile,browser,readError,budget=15000){
-  const deadline=performance.now()+budget,portFile=join(profile,'DevToolsActivePort');
+async function discoverBrowserTarget(profile,browser,readError,budget=15000,now=()=>performance.now()){
+  const deadline=now()+budget,portFile=join(profile,'DevToolsActivePort');
   let lastFailure=null,stage='NOT_STARTED',attempts=0;
-  while(performance.now()<deadline){
+  while(now()<deadline){
     const failure=readError();
     if(failure)throw failure;
     if(browser.exitCode!==null||browser.signalCode!==null)throw Error('Browser exited during discovery');
@@ -69,7 +69,7 @@ async function discoverBrowserTarget(profile,browser,readError,budget=15000){
       if(!/^[1-9][0-9]{0,4}$/.test(raw))throw Error('DevTools port not ready');
       const port=Number(raw);
       if(port>65535)throw Error('DevTools port out of range');
-      const remaining=Math.floor(deadline-performance.now());
+      const remaining=Math.floor(deadline-now());
       if(remaining<=0)break;
       stage='HTTP_DISCOVERY';
       const response=await fetch('http://127.0.0.1:'+port+'/json/list',{
@@ -83,12 +83,13 @@ async function discoverBrowserTarget(profile,browser,readError,budget=15000){
       const targets=JSON.parse(body.toString('utf8'));
       stage='TARGET_IDENTITY';
       const endpoint=selectBrowserEndpoint(targets,port);
-      if(performance.now()>=deadline)break;
+      if(now()>=deadline)break;
       stage='PROCESS_CONTINUITY';
       const lateFailure=readError();
       if(lateFailure)throw lateFailure;
       if(browser.exitCode!==null||browser.signalCode!==null)
         throw Error('Browser exited during discovery');
+      if(now()>=deadline)break;
       return endpoint;
     }catch(error){
       if(stage==='PROCESS_CONTINUITY')throw error;
@@ -96,7 +97,7 @@ async function discoverBrowserTarget(profile,browser,readError,budget=15000){
       // must not change the attribution of a previously observed failure.
       lastFailure={stage,error,attempt:attempts};
     }
-    const remaining=deadline-performance.now();
+    const remaining=deadline-now();
     if(remaining>0)await new Promise(r=>setTimeout(r,Math.min(100,remaining)));
   }
   // Report only bounded, known diagnostic categories, never profile paths,
@@ -599,17 +600,31 @@ test('phase 361 DevTools readiness diagnostics and late browser exit remain fail
       /stage=NONE reason=NO_COMPLETED_FAILURE attempts=0 failedAttempt=0/);
     server.listen(0,'127.0.0.1');await once(server,'listening');
     writeFileSync(join(profile,'DevToolsActivePort'),String(server.address().port)+'\n/devtools/browser/fixture\n');
-    await assert.rejects(discoverBrowserTarget(profile,browser,()=>null,500),error=>{
-      assert.match(error.message,/stage=TARGET_IDENTITY reason=ENDPOINT_MISMATCH attempts=\d+ failedAttempt=\d+/);
-      const [,attempts,failedAttempt]=error.message.match(/attempts=(\d+) failedAttempt=(\d+)/);
-      assert.ok(Number(failedAttempt)>=1&&Number(failedAttempt)<=Number(attempts));
+    // Force the phase 362 race without relying on runner scheduling:
+    // first HTTP response fails identity validation; second attempt runs
+    // out of monotonic time before opening another HTTP connection.
+    let clock=0,checks=0;
+    await assert.rejects(discoverBrowserTarget(profile,browser,()=>{
+      if(++checks===2)clock=5000;
+      return null;
+    },5000,()=>clock),error=>{
+      assert.match(error.message,/stage=TARGET_IDENTITY reason=ENDPOINT_MISMATCH attempts=2 failedAttempt=1$/);
       assert.ok(!error.message.includes('private-marker'));return true;
     });
-    assert.ok(requests>0);
+    assert.equal(checks,2);assert.equal(requests,1);
     mode='exit';requests=0;
     await assert.rejects(discoverBrowserTarget(profile,browser,()=>null,2000),/Browser exited during discovery/);
     assert.equal(requests,1);
     browser.exitCode=null;mode='valid';requests=0;
+    // A valid response arriving before the deadline is still rejected if
+    // the final process continuity check consumes the remaining time.
+    clock=0;checks=0;
+    await assert.rejects(discoverBrowserTarget(profile,browser,()=>{
+      if(++checks===2)clock=5000;
+      return null;
+    },5000,()=>clock),/stage=NONE reason=NO_COMPLETED_FAILURE attempts=1 failedAttempt=0$/);
+    assert.equal(requests,1);assert.equal(checks,2);
+    requests=0;
     assert.equal((await discoverBrowserTarget(profile,browser,()=>null,2000)).pathname,'/devtools/page/fixture');
     assert.equal(requests,1);
   }finally{
