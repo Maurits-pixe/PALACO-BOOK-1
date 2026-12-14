@@ -56,14 +56,14 @@ function verifyBrowserNavigation(result){
 }
 // Read a small, regular port file from the private browser profile.
 // Do not follow symlinks or block on special files substituted at open.
-function readDevToolsPortFile(path){
+const portFileFields=['dev','ino','size','mode','nlink','uid','gid','mtimeNs','ctimeNs'];
+function readDevToolsPortSnapshot(path){
   const before=lstatSync(path,{bigint:true});
   if(!before.isFile()||before.nlink!==1n)throw Error('Invalid DevTools port file type');
   if(before.size<1n)throw Error('DevTools port not ready');
   if(before.size>1024n)throw Error('DevTools port file budget');
   const fd=openSync(path,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
-  const fields=['dev','ino','size','mode','nlink','uid','gid','mtimeNs','ctimeNs'];
-  const same=(a,b)=>a.isFile()&&b.isFile()&&fields.every(k=>a[k]===b[k]);
+  const same=(a,b)=>a.isFile()&&b.isFile()&&portFileFields.every(k=>a[k]===b[k]);
   try{
     const opened=fstatSync(fd,{bigint:true});
     if(!same(before,opened))throw Error('DevTools port file changed');
@@ -77,8 +77,15 @@ function readDevToolsPortFile(path){
     const finalDescriptor=fstatSync(fd,{bigint:true}),finalName=lstatSync(path,{bigint:true});
     if(!same(opened,finalDescriptor)||!same(opened,finalName))
       throw Error('DevTools port file changed');
-    return bytes.toString('utf8');
+    return Object.freeze({text:bytes.toString('utf8'),
+      identity:Object.freeze(portFileFields.map(k=>opened[k]))});
   }finally{closeSync(fd);}
+}
+function readDevToolsPortFile(path){return readDevToolsPortSnapshot(path).text;}
+function verifyDevToolsPortContinuity(path,initial){
+  const final=readDevToolsPortSnapshot(path);
+  if(final.text!==initial.text||final.identity.some((v,i)=>v!==initial.identity[i]))
+    throw Error('DevTools port file changed during discovery');
 }
 // A DevTools port file can appear before Chrome serves its target inventory.
 // Retry read-only discovery within a single monotonic deadline; never replay UI writes.
@@ -91,7 +98,8 @@ async function discoverBrowserTarget(profile,browser,readError,budget=15000,now=
     if(browser.exitCode!==null||browser.signalCode!==null)throw Error('Browser exited during discovery');
     try{
       attempts++;stage='PORT_FILE';
-      const lines=readDevToolsPortFile(portFile).split('\n'),raw=lines[0];
+      const portSnapshot=readDevToolsPortSnapshot(portFile);
+      const lines=portSnapshot.text.split('\n'),raw=lines[0];
       stage='PORT_VALIDATION';
       if(!/^[1-9][0-9]{0,4}$/.test(raw))throw Error('DevTools port not ready');
       const port=Number(raw);
@@ -111,6 +119,8 @@ async function discoverBrowserTarget(profile,browser,readError,budget=15000,now=
       stage='TARGET_IDENTITY';
       const endpoint=selectBrowserEndpoint(targets,port);
       if(now()>=deadline)break;
+      stage='PORT_CONTINUITY';
+      verifyDevToolsPortContinuity(portFile,portSnapshot);
       stage='PROCESS_CONTINUITY';
       const lateFailure=readError();
       if(lateFailure)throw lateFailure;
@@ -140,6 +150,7 @@ async function discoverBrowserTarget(profile,browser,readError,budget=15000,now=
     ['Invalid DevTools port file type','PORT_FILE_TYPE'],
     ['DevTools port file budget','PORT_FILE_BUDGET'],
     ['DevTools port file changed','PORT_FILE_CHANGED'],
+    ['DevTools port file changed during discovery','PORT_FILE_CONTINUITY'],
     ['DevTools port out of range','PORT_OUT_OF_RANGE'],
     ['Browser page target missing or ambiguous','PAGE_MISSING_OR_AMBIGUOUS'],
     ['Invalid DevTools target inventory','INVALID_INVENTORY'],
@@ -750,4 +761,41 @@ test('phase 365 port file descriptor continuity under real filesystem mutations'
       }finally{restore();if(existsSync(alias))rmSync(alias);}
     }
   }finally{restore();rmSync(profile,{recursive:true,force:true});}
+});
+
+test('phase 366 browser discovery rejects a replaced or modified port snapshot',{skip:process.platform!=='linux',timeout:10000},async()=>{
+  const profile=mkdtempSync(join(realpathSync(tmpdir()),'palaco-devtools-port-continuity-'));
+  const path=join(profile,'DevToolsActivePort'),old=join(profile,'old-port');
+  const browser={exitCode:null,signalCode:null};
+  let requests=0,mode='replace',valid;
+  const server=createHttpServer((req,res)=>{
+    requests++;
+    if(requests===1){
+      if(mode==='replace'){fs.renameSync(path,old);writeFileSync(path,valid);}
+      else if(mode==='mtime')fs.utimesSync(path,1,1);
+    }
+    res.setHeader('Content-Type','application/json');
+    res.end(JSON.stringify([{id:'fixture',type:'page',url:'about:blank',
+      webSocketDebuggerUrl:'ws://127.0.0.1:'+server.address().port+'/devtools/page/fixture'}]));
+  });
+  try{
+    server.listen(0,'127.0.0.1');await once(server,'listening');
+    valid=String(server.address().port)+'\n/devtools/browser/fixture\n';
+    for(const variant of ['replace','mtime','stable']){
+      mode=variant;requests=0;
+      writeFileSync(path,valid);
+      const initial=readDevToolsPortSnapshot(path);
+      assert.ok(Object.isFrozen(initial)&&Object.isFrozen(initial.identity));
+      const endpoint=await discoverBrowserTarget(profile,browser,()=>null,5000);
+      assert.equal(endpoint.pathname,'/devtools/page/fixture');
+      assert.equal(requests,variant==='stable'?1:2);
+      if(variant==='stable')assert.doesNotThrow(()=>verifyDevToolsPortContinuity(path,initial));
+      else assert.throws(()=>verifyDevToolsPortContinuity(path,initial),/DevTools port file changed during discovery/);
+      if(existsSync(old))rmSync(old);
+    }
+  }finally{
+    server.closeAllConnections();
+    if(server.listening)await new Promise(resolve=>server.close(resolve));
+    rmSync(profile,{recursive:true,force:true});
+  }
 });
