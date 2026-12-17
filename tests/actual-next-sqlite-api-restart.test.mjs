@@ -127,7 +127,7 @@ async function discoverBrowserTarget(profile,browser,readError,budget=15000,now=
       if(browser.exitCode!==null||browser.signalCode!==null)
         throw Error('Browser exited during discovery');
       if(now()>=deadline)break;
-      return endpoint;
+      return Object.freeze({endpointHref:endpoint.href,portSnapshot});
     }catch(error){
       if(stage==='PROCESS_CONTINUITY')throw error;
       // Capture the stage and error together. A later unfinished attempt
@@ -162,6 +162,20 @@ async function discoverBrowserTarget(profile,browser,readError,budget=15000,now=
   const reason=lastFailure?(knownReasons.get(lastError?.message)??code):'NO_COMPLETED_FAILURE';
   throw Error('Browser DevTools readiness deadline: stage='+(lastFailure?.stage??'NONE')+
     ' reason='+reason+' attempts='+attempts+' failedAttempt='+(lastFailure?.attempt??0));
+}
+
+// Keep the successful discovery snapshot across the socket handoff.
+// A changed handoff fails the acceptance test; do not reconnect or replay.
+function verifyBrowserHandoff(profile,browser,readError,discovery){
+  const checkProcess=()=>{
+    const failure=readError();
+    if(failure)throw failure;
+    if(browser.exitCode!==null||browser.signalCode!==null)
+      throw Error('Browser exited during connection handoff');
+  };
+  checkProcess();
+  verifyDevToolsPortContinuity(join(profile,'DevToolsActivePort'),discovery.portSnapshot);
+  checkProcess();
 }
 
 // Observe one opening attempt, including early closure and listener cleanup.
@@ -341,9 +355,13 @@ test('phase 328.5 actual Next API SQLite transaction rollback and restart persis
       let ws;
       const delay=()=>new Promise(r=>setTimeout(r,100));
       try{
-        const endpoint=await discoverBrowserTarget(profile,browser,()=>browserError,25000);
+        const discovery=await discoverBrowserTarget(profile,browser,()=>browserError,25000);
+        const verifyHandoff=()=>verifyBrowserHandoff(profile,browser,()=>browserError,discovery);
+        const endpoint=new URL(discovery.endpointHref);
+        verifyHandoff();
         ws=new WebSocket(endpoint);
         await awaitBrowserSocketOpen(ws);
+        verifyHandoff();
         let id=0;
         function command(method,params={}){
           return sendBrowserCommand(ws,++id,method,params);
@@ -358,6 +376,7 @@ test('phase 328.5 actual Next API SQLite transaction rollback and restart persis
           throw Error('Browser state deadline');
         }
         verifyConnectedBrowserTarget(await command('Target.getTargetInfo'),endpoint);
+        verifyHandoff();
         await command('Page.enable');
         await command('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
         const expectedPage=first.origin+'/';
@@ -443,7 +462,8 @@ test('phase 354 DevTools discovery tolerates a published port before target read
   try{
     server.listen(0,'127.0.0.1');await once(server,'listening');
     writeFileSync(join(profile,'DevToolsActivePort'),String(server.address().port)+'\n/devtools/browser/fixture\n');
-    const endpoint=await discoverBrowserTarget(profile,browser,()=>null,5000);
+    const discovery=await discoverBrowserTarget(profile,browser,()=>null,5000);
+    const endpoint=new URL(discovery.endpointHref);
     assert.equal(endpoint.pathname,'/devtools/page/fixture');assert.equal(requests,4);
     browser.exitCode=1;
     await assert.rejects(discoverBrowserTarget(profile,browser,()=>null,1000),/Browser exited during discovery/);
@@ -666,7 +686,7 @@ test('phase 361 DevTools readiness diagnostics and late browser exit remain fail
     },5000,()=>clock),/stage=NONE reason=NO_COMPLETED_FAILURE attempts=1 failedAttempt=0$/);
     assert.equal(requests,1);assert.equal(checks,2);
     requests=0;
-    assert.equal((await discoverBrowserTarget(profile,browser,()=>null,2000)).pathname,'/devtools/page/fixture');
+    assert.equal(new URL((await discoverBrowserTarget(profile,browser,()=>null,2000)).endpointHref).pathname,'/devtools/page/fixture');
     assert.equal(requests,1);
   }finally{
     server.closeAllConnections();
@@ -786,11 +806,59 @@ test('phase 366 browser discovery rejects a replaced or modified port snapshot',
       writeFileSync(path,valid);
       const initial=readDevToolsPortSnapshot(path);
       assert.ok(Object.isFrozen(initial)&&Object.isFrozen(initial.identity));
-      const endpoint=await discoverBrowserTarget(profile,browser,()=>null,5000);
+      const discovery=await discoverBrowserTarget(profile,browser,()=>null,5000);
+      const endpoint=new URL(discovery.endpointHref);
       assert.equal(endpoint.pathname,'/devtools/page/fixture');
       assert.equal(requests,variant==='stable'?1:2);
       if(variant==='stable')assert.doesNotThrow(()=>verifyDevToolsPortContinuity(path,initial));
       else assert.throws(()=>verifyDevToolsPortContinuity(path,initial),/DevTools port file changed during discovery/);
+      if(existsSync(old))rmSync(old);
+    }
+  }finally{
+    server.closeAllConnections();
+    if(server.listening)await new Promise(resolve=>server.close(resolve));
+    rmSync(profile,{recursive:true,force:true});
+  }
+});
+
+test('phase 367 discovery handoff retains the original immutable port identity',{skip:process.platform!=='linux',timeout:10000},async()=>{
+  const profile=mkdtempSync(join(realpathSync(tmpdir()),'palaco-devtools-handoff-'));
+  const path=join(profile,'DevToolsActivePort'),old=join(profile,'old-port');
+  const browser={exitCode:null,signalCode:null};
+  let requests=0;
+  const server=createHttpServer((req,res)=>{
+    requests++;
+    res.setHeader('Content-Type','application/json');
+    res.end(JSON.stringify([{id:'fixture',type:'page',url:'about:blank',
+      webSocketDebuggerUrl:'ws://127.0.0.1:'+server.address().port+'/devtools/page/fixture'}]));
+  });
+  try{
+    server.listen(0,'127.0.0.1');await once(server,'listening');
+    const valid=String(server.address().port)+'\n/devtools/browser/fixture\n';
+    for(const mode of ['stable','replace','mtime','exit','signal','error','late-exit']){
+      writeFileSync(path,valid);requests=0;
+      browser.exitCode=null;browser.signalCode=null;
+      const discovery=await discoverBrowserTarget(profile,browser,()=>null,5000);
+      assert.ok(Object.isFrozen(discovery)&&Object.isFrozen(discovery.portSnapshot)&&Object.isFrozen(discovery.portSnapshot.identity));
+      assert.throws(()=>{discovery.endpointHref='ws://127.0.0.1:1/devtools/page/other';},TypeError);
+      assert.doesNotThrow(()=>verifyBrowserHandoff(profile,browser,()=>null,discovery));
+      let checks=0;
+      const readError=()=>{
+        checks++;
+        if(mode==='error')return Error('fixture browser error');
+        if(mode==='late-exit'&&checks===2)browser.exitCode=1;
+        return null;
+      };
+      if(mode==='replace'){fs.renameSync(path,old);writeFileSync(path,valid);}
+      if(mode==='mtime')fs.utimesSync(path,1,1);
+      if(mode==='exit')browser.exitCode=1;
+      if(mode==='signal')browser.signalCode='SIGTERM';
+      const verify=()=>verifyBrowserHandoff(profile,browser,readError,discovery);
+      if(mode==='stable'){assert.doesNotThrow(verify);assert.equal(checks,2);}
+      else if(mode==='replace'||mode==='mtime')assert.throws(verify,/DevTools port file changed during discovery/);
+      else if(mode==='error')assert.throws(verify,/fixture browser error/);
+      else assert.throws(verify,/Browser exited during connection handoff/);
+      assert.equal(requests,1,'Handoff must not repeat discovery');
       if(existsSync(old))rmSync(old);
     }
   }finally{
