@@ -207,6 +207,20 @@ function awaitBrowserSocketOpen(ws,timeout=2000){
   });
 }
 
+// Keep discovery identity and browser continuity bound to every CDP command.
+// A post-send failure is terminal: the command may have executed; never replay it.
+async function sendVerifiedBrowserCommand(ws,discovery,verifyHandoff,id,method,params={},timeout=2000){
+  const verify=()=>{
+    verifyHandoff();
+    if(ws.url!==discovery.endpointHref)throw Error('CDP socket endpoint mismatch');
+    if(ws.readyState!==1)throw Error('CDP connection not open');
+  };
+  verify();
+  const result=await sendBrowserCommand(ws,id,method,params,timeout);
+  verify();
+  return result;
+}
+
 // One command at a time; no automatic replay of browser mutations.
 function sendBrowserCommand(ws,id,method,params={},timeout=2000){
   return new Promise((resolve,reject)=>{
@@ -364,7 +378,7 @@ test('phase 328.5 actual Next API SQLite transaction rollback and restart persis
         verifyHandoff();
         let id=0;
         function command(method,params={}){
-          return sendBrowserCommand(ws,++id,method,params);
+          return sendVerifiedBrowserCommand(ws,discovery,verifyHandoff,++id,method,params);
         }
         async function evaluate(expression){
           const result=await command('Runtime.evaluate',{expression,returnByValue:true});
@@ -866,4 +880,60 @@ test('phase 367 discovery handoff retains the original immutable port identity',
     if(server.listening)await new Promise(resolve=>server.close(resolve));
     rmSync(profile,{recursive:true,force:true});
   }
+});
+
+test('phase 368 CDP command boundary verifies socket and original port before and after each command',{skip:process.platform!=='linux'},async()=>{
+  const profile=mkdtempSync(join(realpathSync(tmpdir()),'palaco-devtools-command-'));
+  const path=join(profile,'DevToolsActivePort'),old=join(profile,'old-port');
+  const endpointHref='ws://127.0.0.1:12345/devtools/page/fixture';
+  const valid='12345\n/devtools/browser/fixture\n';
+  class FixtureSocket extends EventTarget{
+    url=endpointHref;
+    readyState=1;
+    sent=[];
+    onSend=()=>{};
+    send(data){
+      const request=JSON.parse(data);
+      this.sent.push(request);
+      this.onSend();
+      this.dispatchEvent(new MessageEvent('message',{data:JSON.stringify({id:request.id,result:{ok:true}})}));
+    }
+  }
+  const scenarios=[
+    ['stable',null,null],
+    ['url-before',ws=>{ws.url=endpointHref+'/other';},/CDP socket endpoint mismatch/],
+    ['closed-before',ws=>{ws.readyState=3;},/CDP connection not open/],
+    ['port-before',()=>{fs.renameSync(path,old);writeFileSync(path,valid);},/DevTools port file changed during discovery/],
+    ['mtime-before',()=>{fs.utimesSync(path,1,1);},/DevTools port file changed during discovery/],
+    ['exit-before',(_ws,b)=>{b.exitCode=1;},/Browser exited during connection handoff/],
+    ['url-after',ws=>{ws.url=endpointHref+'/other';},/CDP socket endpoint mismatch/],
+    ['closed-after',ws=>{ws.readyState=3;},/CDP connection not open/],
+    ['port-after',()=>{fs.renameSync(path,old);writeFileSync(path,valid);},/DevTools port file changed during discovery/],
+    ['mtime-after',()=>{fs.utimesSync(path,1,1);},/DevTools port file changed during discovery/],
+    ['signal-after',(_ws,b)=>{b.signalCode='SIGTERM';},/Browser exited during connection handoff/],
+    ['error-after',(_ws,_b,setError)=>setError(Error('fixture browser failure')),/fixture browser failure/]
+  ];
+  try{
+    for(const [mode,mutate,expected] of scenarios){
+      writeFileSync(path,valid);
+      const discovery=Object.freeze({endpointHref,portSnapshot:readDevToolsPortSnapshot(path)});
+      const browser={exitCode:null,signalCode:null},ws=new FixtureSocket();
+      let error=null,checks=0;
+      const verifyHandoff=()=>{
+        checks++;
+        verifyBrowserHandoff(profile,browser,()=>error,discovery);
+      };
+      const change=()=>mutate(ws,browser,value=>{error=value;});
+      if(mode.endsWith('-before'))change();
+      if(mode.endsWith('-after'))ws.onSend=change;
+      const result=sendVerifiedBrowserCommand(ws,discovery,verifyHandoff,17,'Runtime.evaluate',{expression:'1'},100);
+      if(expected)await assert.rejects(result,expected,mode);
+      else assert.deepEqual(await result,{ok:true});
+      const sent=mode.endsWith('-before')?0:1;
+      assert.equal(ws.sent.length,sent,mode+' command must not be replayed');
+      assert.equal(checks,sent+1,mode+' boundary checks');
+      if(sent)assert.deepEqual(ws.sent[0],{id:17,method:'Runtime.evaluate',params:{expression:'1'}});
+      if(existsSync(old))rmSync(old);
+    }
+  }finally{rmSync(profile,{recursive:true,force:true});}
 });
