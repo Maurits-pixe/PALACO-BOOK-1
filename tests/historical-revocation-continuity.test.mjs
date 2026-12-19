@@ -1,0 +1,44 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createHash, generateKeyPairSync, sign } from 'node:crypto';
+import { encodeExternalAnchorRegistry } from '../scripts/external-trust-anchor-registry.mjs';
+import { encodeRevocationSnapshot, verifyRevocationAdvance, verifyUnrevokedAnchor } from '../scripts/historical-revocation-continuity.mjs';
+const sha=v=>createHash('sha256').update(v).digest('hex');
+function pair(role){
+  const {publicKey,privateKey}=generateKeyPairSync('ed25519');
+  const der=publicKey.export({format:'der',type:'spki'});
+  return {privateKey,entry:{role,fingerprint:sha(der),publicKeyHex:der.toString('hex')}};
+}
+const signature=(body,p)=>sign(null,Buffer.from(body),p.privateKey).toString('hex');
+test('phase 236 preserves signed historical revocations and rejects reactivation or incorrect key roles',()=>{
+  const authority=pair('CUSTODY'),checkpoint=pair('CHECKPOINT'),custody=pair('CUSTODY'),transition=pair('TRANSITION');
+  const registry=encodeExternalAnchorRegistry(1,[checkpoint.entry,custody.entry,transition.entry]);
+  const rd=sha(registry),rs=signature(registry,authority);
+  const a=checkpoint.entry.fingerprint,b=custody.entry.fingerprint,c=transition.entry.fingerprint;
+  const previous=encodeRevocationSnapshot(1,'0'.repeat(64),rd,[a]);
+  const pin=sha(previous);
+  const make=(revoked=[a,b],generation=2,predecessor=pin,registryDigest=rd)=>encodeRevocationSnapshot(generation,predecessor,registryDigest,revoked);
+  const next=make();
+  const inputs=(body=next,sig=signature(body,authority),anchor=pin)=>[previous,anchor,body,sig,registry,rd,1,authority.entry.publicKeyHex,authority.entry.fingerprint,rs];
+  const check=(...args)=>verifyRevocationAdvance(...inputs(...args));
+  const result=check();
+  assert.equal(result.authorization,'DENY');
+  assert.equal(result.recoveryExecution,'BLOCKED');
+  assert.ok(Object.isFrozen(result.revoked));
+  assert.deepEqual(result.revoked,[a,b].sort());
+  assert.equal(make([b,a]),next);
+  assert.throws(()=>check(make([b])),/reactivation/);
+  assert.throws(()=>check(make([a,b,'0'.repeat(64)])),/Unknown newly/);
+  assert.throws(()=>check(make([a,authority.entry.fingerprint])),/authority revoked/);
+  assert.throws(()=>check(make([a,b],3)),/succession/);
+  assert.throws(()=>check(make([a,b],2,'0'.repeat(64))),/succession/);
+  assert.throws(()=>check(make([a,b],2,pin,'0'.repeat(64))),/registry mismatch/);
+  assert.throws(()=>check(next,'0'.repeat(128)),/signature/);
+  assert.throws(()=>check(next,signature(next,authority),'0'.repeat(64)),/anchor mismatch/);
+  assert.throws(()=>make([a,a]),/Duplicate/);
+  assert.throws(()=>make(new Proxy([a,b],{})),/entries/);
+  assert.throws(()=>verifyUnrevokedAnchor(a,'CHECKPOINT',...inputs()),/revoked/);
+  assert.throws(()=>verifyUnrevokedAnchor(c,'CUSTODY',...inputs()),/role/);
+  assert.equal(verifyUnrevokedAnchor(c,'TRANSITION',...inputs()).eligibility,'NOT_REVOKED_IN_SUPPLIED_SNAPSHOT');
+  assert.equal(verifyUnrevokedAnchor(c,'TRANSITION',...inputs()).authorization,'DENY');
+});

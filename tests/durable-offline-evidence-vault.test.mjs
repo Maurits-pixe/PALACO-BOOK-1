@@ -1,0 +1,45 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
+import {mkdtempSync,writeFileSync,readFileSync,rmSync,existsSync,symlinkSync} from 'node:fs';
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
+import {appendOfflineVaultEvidence,inspectOfflineEvidenceVault,encodeVaultReceipt} from '../scripts/durable-offline-evidence-vault.mjs';
+const sha=v=>createHash('sha256').update(v).digest('hex');
+test('phase 308 durable vault replays pinned receipts and rejects incomplete or altered inventory',{skip:process.platform!=='linux'},()=>{
+  const root=mkdtempSync(join(tmpdir(),'palaco-vault-')),ctx='a'.repeat(64),zero='0'.repeat(64);
+  const a=Buffer.from('first evidence'),b=Buffer.from('second evidence'),lock=join(root,'.palaco-shared-writer-v1');
+  const append=(pins,data)=>appendOfflineVaultEvidence(root,ctx,pins,data,sha(data));
+  try{
+    assert.equal(inspectOfflineEvidenceVault(root,ctx,[]).head,zero);
+    const first=append([],a);
+    assert.equal(first.receiptDigest,sha(encodeVaultReceipt(1,zero,ctx,sha(a),a.length)));
+    const second=append(first.historyPins,b);
+    const report=inspectOfflineEvidenceVault(root,ctx,second.historyPins);
+    assert.equal(report.count,2);assert.equal(report.head,second.receiptDigest);
+    assert.equal(report.totalBytes,a.length+b.length);assert.equal(report.authorization,'DENY');
+    assert.equal(report.digest,inspectOfflineEvidenceVault(root,ctx,second.historyPins).digest);
+    assert.deepEqual(readFileSync(join(root,sha(a)+'.vault-object')),a);
+    assert.throws(()=>append(second.historyPins,a),/Duplicate vault object/);
+    assert.equal(existsSync(lock),false);
+    assert.throws(()=>inspectOfflineEvidenceVault(root,ctx,first.historyPins),/unexpected or incomplete inventory/);
+    assert.throws(()=>inspectOfflineEvidenceVault(root,ctx,[zero,second.receiptDigest]),/receipt commitment mismatch/);
+    assert.throws(()=>inspectOfflineEvidenceVault(root,zero,second.historyPins),/receipt continuity mismatch/);
+    assert.throws(()=>appendOfflineVaultEvidence(root,ctx,second.historyPins,b,zero),/payload pin mismatch/);
+    assert.throws(()=>append(second.historyPins,Buffer.alloc(0)),/Invalid vault payload/);
+    const extra=join(root,'orphan.vault-object');writeFileSync(extra,'uncommitted');
+    assert.throws(()=>inspectOfflineEvidenceVault(root,ctx,second.historyPins),/unexpected or incomplete inventory/);
+    assert.throws(()=>append(second.historyPins,Buffer.from('third')),/unexpected or incomplete inventory/);
+    assert.equal(existsSync(lock),false);rmSync(extra);
+    const object=join(root,sha(a)+'.vault-object');writeFileSync(object,'tampered');
+    assert.throws(()=>inspectOfflineEvidenceVault(root,ctx,second.historyPins),/object integrity mismatch/);
+    writeFileSync(object,a);
+    rmSync(object);symlinkSync(join(root,sha(b)+'.vault-object'),object);
+    assert.throws(()=>inspectOfflineEvidenceVault(root,ctx,second.historyPins),/Invalid vault file/);
+    rmSync(object);writeFileSync(object,a);
+    writeFileSync(lock,'interrupted');
+    assert.throws(()=>inspectOfflineEvidenceVault(root,ctx,second.historyPins),/busy or interrupted/);
+    assert.throws(()=>append(second.historyPins,Buffer.from('third')),/EEXIST/);
+    assert.equal(readFileSync(lock,'utf8'),'interrupted');
+  }finally{rmSync(root,{recursive:true,force:true});}
+});

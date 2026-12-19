@@ -1,0 +1,26 @@
+name: Portable evidence compatibility
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  portable:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - name: Portable cryptographic evidence tests
+        run: node --test tests/cross-platform-crypto-vectors.test.mjs tests/cross-platform-evidence-compatibility.test.mjs tests/independent-external-trust-anchor-custody.test.mjs tests/offline-distribution-integrity.test.mjs

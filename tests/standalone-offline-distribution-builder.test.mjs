@@ -1,0 +1,48 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createHash,generateKeyPairSync,sign} from 'node:crypto';
+import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,rmSync,readdirSync} from 'node:fs';
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
+import {execFileSync} from 'node:child_process';
+import {collectDistributionSource,verifyDistributionSourceEquivalence} from '../scripts/distribution-source-equivalence.mjs';
+import {buildOfflineSourceDistribution} from '../scripts/standalone-offline-distribution-builder.mjs';
+const sha=v=>createHash('sha256').update(v).digest('hex');
+test('phase 302 builds exact committed source in separate unsigned draft packages',{skip:process.platform!=='linux'},()=>{
+  const root=mkdtempSync(join(tmpdir(),'palaco-builder-')),repo=join(root,'repo'),out=join(root,'out');
+  const git=(...args)=>execFileSync('/usr/bin/git',['-C',repo,...args],{encoding:'utf8',env:{PATH:'/usr/bin:/bin',GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:'/dev/null'}});
+  try{
+    mkdirSync(repo);mkdirSync(out);git('init','-q');
+    mkdirSync(join(repo,'scripts'));
+    const bytes=Buffer.from('export const x=1;\n');
+    writeFileSync(join(repo,'scripts/main.mjs'),bytes);
+    writeFileSync(join(repo,'README.txt'),'outside scope');
+    git('add','.');git('-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-qm','fixture');
+    const commit=git('rev-parse','HEAD').trim(),source=collectDistributionSource(repo,commit);
+    const {publicKey,privateKey}=generateKeyPairSync('ed25519'),der=publicKey.export({format:'der',type:'spki'}),signer=sha(der),zero='0'.repeat(64);
+    const build=(pin=source.digest,parent=out)=>buildOfflineSourceDistribution(repo,commit,pin,parent,1,'portable',zero,signer);
+    writeFileSync(join(repo,'scripts/main.mjs'),'uncommitted modification');
+    assert.throws(()=>build(zero),/Builder source pin mismatch/);
+    assert.deepEqual(readdirSync(out),[]);
+    assert.throws(()=>build(source.digest,repo),/inside source repository/);
+    const a=build(),b=build();
+    assert.notEqual(a.directory,b.directory);
+    assert.equal(a.digest,b.digest);
+    assert.equal(a.manifest,b.manifest);
+    assert.equal(a.state,'UNSIGNED_DRAFT');
+    assert.equal(a.authorization,'DENY');
+    assert.deepEqual(readFileSync(join(a.payload,'scripts/main.mjs')),bytes);
+    assert.deepEqual(readFileSync(join(b.payload,'scripts/main.mjs')),bytes);
+    assert.deepEqual(readdirSync(a.payload),['scripts']);
+    assert.equal(readFileSync(join(a.directory,'manifest.txt'),'utf8'),a.manifest);
+    assert.equal(readFileSync(join(a.directory,'source-inventory.json'),'utf8'),source.encoded);
+    assert.equal(JSON.parse(readFileSync(join(a.directory,'build-completion.json'),'utf8'))[5],'UNSIGNED_DRAFT');
+    const signature=sign(null,Buffer.from(a.manifest),privateKey).toString('hex');
+    const inputs=[a.manifest,a.manifestDigest,1,'portable',zero,signer,der.toString('hex'),signature];
+    const verified=verifyDistributionSourceEquivalence(repo,commit,source.digest,a.payload,inputs);
+    assert.equal(verified.equivalence,'EXACT_SOURCE_FILE_BYTES');
+    assert.equal(verified.authorization,'DENY');
+    writeFileSync(join(a.payload,'scripts/main.mjs'),'modified package');
+    assert.throws(()=>verifyDistributionSourceEquivalence(repo,commit,source.digest,a.payload,inputs),/inventory mismatch/);
+  }finally{rmSync(root,{recursive:true,force:true});}
+});

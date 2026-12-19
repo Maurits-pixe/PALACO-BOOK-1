@@ -1,0 +1,43 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
+import {mkdtempSync,mkdirSync,writeFileSync,rmSync,symlinkSync} from 'node:fs';
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
+import {execFileSync} from 'node:child_process';
+import {collectApplicationSourceInventory,verifyApplicationSourceInventory} from '../scripts/application-source-inventory.mjs';
+const sha=v=>createHash('sha256').update(v).digest('hex');
+test('phase 312 all tracked files, modes and historical bytes are committed to the inventory',{skip:process.platform!=='linux'},()=>{
+  const root=mkdtempSync(join(tmpdir(),'palaco-app-source-'));
+  const git=(...args)=>execFileSync('/usr/bin/git',['-C',root,...args],{encoding:'utf8',env:{PATH:'/usr/bin:/bin',GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:'/dev/null'}});
+  const commit=()=>{git('add','.');git('-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-qm','fixture');return git('rev-parse','HEAD').trim();};
+  try{
+    git('init','-q');mkdirSync(join(root,'app'));mkdirSync(join(root,'.github'));
+    writeFileSync(join(root,'app/page.tsx'),'export default function Page(){return null;}');
+    writeFileSync(join(root,'.github/config.yml'),'name: fixture');
+    writeFileSync(join(root,'package.json'),'{}');
+    writeFileSync(join(root,'empty.txt'),'');
+    writeFileSync(join(root,'asset.bin'),Buffer.from([0,255,1]));
+    writeFileSync(join(root,'run.sh'),'#!/bin/sh\nexit 0\n');
+    git('add','.');git('update-index','--chmod=+x','run.sh');
+    git('-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-qm','initial');
+    const head=git('rev-parse','HEAD').trim(),a=collectApplicationSourceInventory(root,head);
+    assert.equal(a.fileCount,6);assert.equal(a.executableCount,1);
+    assert.equal(a.rows.find(r=>r[0]==='asset.bin')[3],sha(Buffer.from([0,255,1])));
+    assert.equal(a.rows.find(r=>r[0]==='empty.txt')[2],0);
+    assert.equal(a.rows.find(r=>r[0]==='run.sh')[1],'100755');
+    assert.equal(a.authorization,'DENY');assert.equal(a.dependencyClosure,'UNVERIFIED');
+    assert.equal(verifyApplicationSourceInventory(root,head,a.digest).digest,a.digest);
+    assert.throws(()=>verifyApplicationSourceInventory(root,head,'0'.repeat(64)),/inventory commitment mismatch/);
+    assert.throws(()=>collectApplicationSourceInventory(root,'HEAD'),/Invalid application source pin/);
+    writeFileSync(join(root,'app/page.tsx'),'changed');writeFileSync(join(root,'untracked.txt'),'not included');
+    assert.equal(collectApplicationSourceInventory(root,head).digest,a.digest);
+    const changed=commit();assert.notEqual(collectApplicationSourceInventory(root,changed).digest,a.digest);
+    writeFileSync(join(root,'app/PAGE.tsx'),'collision');
+    assert.throws(()=>collectApplicationSourceInventory(root,commit()),/path collision/);
+    rmSync(join(root,'app/PAGE.tsx'));symlinkSync('package.json',join(root,'link'));
+    assert.throws(()=>collectApplicationSourceInventory(root,commit()),/Unsupported application source tree entry/);
+    rmSync(join(root,'link'));writeFileSync(join(root,'CON.txt'),'reserved');
+    assert.throws(()=>collectApplicationSourceInventory(root,commit()),/Invalid application source path/);
+  }finally{rmSync(root,{recursive:true,force:true});}
+});
