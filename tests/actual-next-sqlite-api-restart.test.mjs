@@ -221,6 +221,30 @@ async function sendVerifiedBrowserCommand(ws,discovery,verifyHandoff,id,method,p
   return result;
 }
 
+// Latch the session after any failed command or overlapping invocation.
+// A restored transport does not establish that an earlier mutation was harmless.
+function createVerifiedBrowserCommandSession(ws,discovery,verifyHandoff,timeout=2000){
+  let id=0,pending=false,halted=false;
+  return async function command(method,params={}){
+    if(halted)throw Error('CDP session halted');
+    if(pending){
+      halted=true;
+      throw Error('CDP concurrent command rejected');
+    }
+    pending=true;
+    try{
+      const result=await sendVerifiedBrowserCommand(ws,discovery,verifyHandoff,++id,method,params,timeout);
+      if(halted)throw Error('CDP session halted');
+      return result;
+    }catch(error){
+      halted=true;
+      throw error;
+    }finally{
+      pending=false;
+    }
+  };
+}
+
 // One command at a time; no automatic replay of browser mutations.
 function sendBrowserCommand(ws,id,method,params={},timeout=2000){
   return new Promise((resolve,reject)=>{
@@ -376,10 +400,7 @@ test('phase 328.5 actual Next API SQLite transaction rollback and restart persis
         ws=new WebSocket(endpoint);
         await awaitBrowserSocketOpen(ws);
         verifyHandoff();
-        let id=0;
-        function command(method,params={}){
-          return sendVerifiedBrowserCommand(ws,discovery,verifyHandoff,++id,method,params);
-        }
+        const command=createVerifiedBrowserCommandSession(ws,discovery,verifyHandoff);
         async function evaluate(expression){
           const result=await command('Runtime.evaluate',{expression,returnByValue:true});
           assert.ok(!result.exceptionDetails,'Browser evaluation exception');return result.result.value;
@@ -936,4 +957,62 @@ test('phase 368 CDP command boundary verifies socket and original port before an
       if(existsSync(old))rmSync(old);
     }
   }finally{rmSync(profile,{recursive:true,force:true});}
+});
+
+test('phase 369 CDP command session is single-flight and permanently halts on uncertainty',async()=>{
+  const discovery=Object.freeze({endpointHref:'ws://127.0.0.1:12345/devtools/page/fixture'});
+  class FixtureSocket extends EventTarget{
+    url=discovery.endpointHref;
+    readyState=1;
+    sent=[];
+    onSend=request=>this.respond(request.id);
+    respond(id){this.dispatchEvent(new MessageEvent('message',{data:JSON.stringify({id,result:{ok:true}})}));}
+    send(data){
+      const request=JSON.parse(data);
+      this.sent.push(request);
+      this.onSend(request);
+    }
+  }
+  const scenarios=[
+    ['endpoint-before',ws=>{ws.url+='-changed';},/CDP socket endpoint mismatch/,0],
+    ['closed-before',ws=>{ws.readyState=3;},/CDP connection not open/,0],
+    ['handoff-before',(_ws,setFailure)=>setFailure(Error('fixture handoff failure')),/fixture handoff failure/,0],
+    ['endpoint-after',ws=>{ws.onSend=request=>{ws.url+='-changed';ws.respond(request.id);};},/CDP socket endpoint mismatch/,1],
+    ['handoff-after',(ws,setFailure)=>{ws.onSend=request=>{setFailure(Error('fixture handoff failure'));ws.respond(request.id);};},/fixture handoff failure/,1],
+    ['transport-error',ws=>{ws.onSend=()=>ws.dispatchEvent(new Event('error'));},/CDP connection error/,1],
+    ['transport-close',ws=>{ws.onSend=()=>ws.dispatchEvent(new Event('close'));},/CDP connection closed/,1],
+    ['send-throws',ws=>{ws.onSend=()=>{throw Error('fixture send failure');};},/fixture send failure/,1],
+    ['protocol-error',ws=>{ws.onSend=request=>ws.dispatchEvent(new MessageEvent('message',{data:JSON.stringify({id:request.id,error:{message:'failure'}})}));},/CDP command rejected/,1],
+    ['timeout',ws=>{ws.onSend=()=>{};},/CDP timeout/,1]
+  ];
+  for(const [mode,configure,expected,sent] of scenarios){
+    const ws=new FixtureSocket();
+    let failure=null,checks=0;
+    const command=createVerifiedBrowserCommandSession(ws,discovery,()=>{
+      checks++;
+      if(failure)throw failure;
+    },30);
+    configure(ws,value=>{failure=value;});
+    await assert.rejects(command('Runtime.evaluate',{expression:'1'}),expected,mode);
+    assert.equal(ws.sent.length,sent,mode);
+    const failedChecks=checks;
+    // Even complete apparent recovery must not reopen an ambiguous session.
+    ws.url=discovery.endpointHref;ws.readyState=1;failure=null;ws.onSend=request=>ws.respond(request.id);
+    if(sent)ws.respond(ws.sent[0].id);
+    for(let i=0;i<2;i++)await assert.rejects(command('Runtime.evaluate',{expression:'2'}),/CDP session halted/,mode);
+    assert.equal(ws.sent.length,sent,mode+' no new or replayed command');
+    assert.equal(checks,failedChecks,mode+' no reopened verification');
+  }
+  const stable=new FixtureSocket(),command=createVerifiedBrowserCommandSession(stable,discovery,()=>{},100);
+  assert.deepEqual(await command('Page.enable'),{ok:true});
+  assert.deepEqual(await command('Runtime.evaluate',{expression:'1'}),{ok:true});
+  assert.deepEqual(stable.sent.map(request=>request.id),[1,2]);
+  const overlap=new FixtureSocket();overlap.onSend=()=>{};
+  const overlapping=createVerifiedBrowserCommandSession(overlap,discovery,()=>{},100);
+  const first=assert.rejects(overlapping('Page.enable'),/CDP session halted/);
+  const second=assert.rejects(overlapping('Runtime.evaluate'),/CDP concurrent command rejected/);
+  overlap.respond(1);
+  await Promise.all([first,second]);
+  await assert.rejects(overlapping('Page.enable'),/CDP session halted/);
+  assert.deepEqual(overlap.sent.map(request=>request.id),[1]);
 });
